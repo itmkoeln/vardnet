@@ -158,6 +158,7 @@ class StateStore:
                 "virtual_hub": os.getenv("SOFTETHER_HUB", "WG_PQC_HUB"),
                 "subnet_v4": os.getenv("SOFTETHER_SUBNET_V4", "10.120.0.0/24"),
                 "subnet_v6": os.getenv("SOFTETHER_SUBNET_V6", "fd10:120::/64"),
+                "cipher": os.getenv("SOFTETHER_CIPHER", "TLS_AES_256_GCM_SHA384"),
                 "enable_openvpn_clone": True,
                 "enable_sstp": True,
                 "enable_l2tp": False,
@@ -794,6 +795,9 @@ class StateStore:
                 se["subnet_v4"] = str(ipaddress.IPv4Network(updates["subnet_v4"].strip(), strict=False))
             if "subnet_v6" in updates and updates["subnet_v6"]:
                 se["subnet_v6"] = str(ipaddress.IPv6Network(updates["subnet_v6"].strip(), strict=False))
+            if "cipher" in updates and updates["cipher"]:
+                from gateway_manager import validate_softether_cipher
+                se["cipher"] = validate_softether_cipher(updates["cipher"])
             self._bump_revision()
             self._save()
             return json.loads(json.dumps(se))

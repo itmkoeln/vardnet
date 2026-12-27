@@ -9,6 +9,26 @@ from pathlib import Path
 from typing import Any
 
 
+SOFTETHER_SECURE_CIPHERS: tuple[str, ...] = (
+    "TLS_AES_256_GCM_SHA384",
+    "TLS_CHACHA20_POLY1305_SHA256",
+    "ECDHE-ECDSA-AES256-GCM-SHA384",
+    "ECDHE-RSA-AES256-GCM-SHA384",
+    "ECDHE-ECDSA-CHACHA20-POLY1305",
+    "ECDHE-RSA-CHACHA20-POLY1305",
+)
+DEFAULT_SOFTETHER_CIPHER = "TLS_AES_256_GCM_SHA384"
+
+
+def validate_softether_cipher(cipher: str | None) -> str:
+    val = (cipher or DEFAULT_SOFTETHER_CIPHER).strip()
+    if val not in SOFTETHER_SECURE_CIPHERS:
+        raise ValueError(
+            f"Insecure SoftEther cipher '{val}' rejected. Allowed AEAD/PFS ciphers: {', '.join(SOFTETHER_SECURE_CIPHERS)}"
+        )
+    return val
+
+
 def _run(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, text=True, capture_output=True, check=check)
 
@@ -225,13 +245,14 @@ class SpokeGatewayManager:
     ) -> str:
         se = gateways["softether"]
         return (
-            f"# Retkerno Spoke — SoftEther VPN Client Profile\n"
+            f"# VardNet Spoke — SoftEther VPN Client Profile\n"
             f"Virtual Hub : {se['virtual_hub']}\n"
             f"Server Host : {spoke_host}\n"
             f"Port (TCP)  : {se['port']}\n"
             f"Username    : {username}\n"
             f"Password    : {password}\n"
             f"Client Pool : {se['subnet_v4']} / {se['subnet_v6']}\n"
+            f"Cipher Suite: {validate_softether_cipher(se.get('cipher'))} (TLS 1.2/1.3 AEAD/PFS only)\n"
             f"Protocols   : SoftEther SSL-VPN, OpenVPN-Clone ({'ON' if se.get('enable_openvpn_clone') else 'OFF'}), "
             f"SSTP ({'ON' if se.get('enable_sstp') else 'OFF'}), L2TP/IPsec ({'ON' if se.get('enable_l2tp') else 'OFF'})\n"
         )
@@ -349,11 +370,15 @@ class SpokeGatewayManager:
         if not vpncmd:
             return
         vhub = se["virtual_hub"]
+        cipher = validate_softether_cipher(se.get("cipher"))
+        _run([vpncmd, "localhost", "/SERVER", "/CMD", "ServerCipherSet", cipher])
+        _run([vpncmd, "localhost", "/SERVER", "/CMD", "ProtoOptionsSet", "SSL", "/NAME:Tls_Disable1_0", "/VALUE:yes"])
+        _run([vpncmd, "localhost", "/SERVER", "/CMD", "ProtoOptionsSet", "SSL", "/NAME:Tls_Disable1_1", "/VALUE:yes"])
         _run([vpncmd, "localhost", "/SERVER", "/CMD", "HubCreate", vhub, "/PASSWORD:hubpass"])
         _run([vpncmd, "localhost", "/SERVER", "/CMD", "BridgeCreate", vhub, "/DEVICE:se", "/TAP:yes"])
         _run([vpncmd, "localhost", "/SERVER", "/CMD", "OpenVpnEnable", "yes" if se.get("enable_openvpn_clone") else "no", f"/PORTS:{se['port']}"])
         _run([vpncmd, "localhost", "/SERVER", "/CMD", "SstpEnable", "yes" if se.get("enable_sstp") else "no"])
-        _run([vpncmd, "localhost", "/SERVER", "/CMD", "IPsecEnable", f"/L2TP:{'yes' if se.get('enable_l2tp') else 'no'}", "/L2TPRAW:no", "/ETHERIP:no", "/PSK:retkerno-l2tp", f"/DEFAULTHUB:{vhub}"])
+        _run([vpncmd, "localhost", "/SERVER", "/CMD", "IPsecEnable", f"/L2TP:{'yes' if se.get('enable_l2tp') else 'no'}", "/L2TPRAW:no", "/ETHERIP:no", f"/PSK:{os.getenv('SOFTETHER_L2TP_PSK', 'vardnet-l2tp-change-me')}", f"/DEFAULTHUB:{vhub}"])
         for user in se.get("users", []):
             _run([vpncmd, "localhost", "/SERVER", f"/HUB:{vhub}", "/CMD", "UserCreate", user["username"], "/GROUP:none", "/REALNAME:none", "/NOTE:spoke"])
             _run([vpncmd, "localhost", "/SERVER", f"/HUB:{vhub}", "/CMD", "UserPasswordSet", user["username"], f"/PASSWORD:{user['password']}"])

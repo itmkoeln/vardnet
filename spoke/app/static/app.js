@@ -339,6 +339,7 @@ document.getElementById("sp-se-form").addEventListener("submit", async (e) => {
       port: parseInt(document.getElementById("sp-se-port").value, 10),
       subnet_v4: document.getElementById("sp-se-v4").value.trim(),
       subnet_v6: document.getElementById("sp-se-v6").value.trim(),
+      cipher: document.getElementById("sp-se-cipher")?.value || "TLS_AES_256_GCM_SHA384",
     }),
   });
   document.getElementById("sp-se-msg").textContent = "APPLIED.";

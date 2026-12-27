@@ -202,7 +202,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Vard网 (VardNet) — Dual-Stack Hub-and-Spoke PQC Console",
-    version="2026.7.0.0",
+    version="2026.7.0.3",
     lifespan=lifespan,
 )
 
@@ -317,6 +317,7 @@ class SoftEtherUpdateRequest(BaseModel):
     virtual_hub: str | None = None
     subnet_v4: str | None = None
     subnet_v6: str | None = None
+    cipher: str | None = None
     enable_openvpn_clone: bool | None = None
     enable_sstp: bool | None = None
     enable_l2tp: bool | None = None
@@ -1602,7 +1603,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-hub", "version": "2026.7.0.0", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active, "has_quorum": ha_mgr.can_write(), "setup_required": env_mgr.is_setup_required()}
+    return {"ok": True, "app": "vardnet-hub", "version": "2026.7.0.3", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active, "has_quorum": ha_mgr.can_write(), "setup_required": env_mgr.is_setup_required()}
 
 
 @app.get("/")

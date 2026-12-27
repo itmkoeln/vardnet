@@ -171,6 +171,17 @@
             <label class="hud-field"><span>PORT</span><input type="number" id="sp-se-port" value="5555" /></label>
             <label class="hud-field"><span>POOL IPV4</span><input type="text" id="sp-se-v4" value="10.210.0.0/24" /></label>
             <label class="hud-field"><span>POOL IPV6</span><input type="text" id="sp-se-v6" value="fd20:200::/64" /></label>
+            <label class="hud-field full-width">
+              <span>TLS CIPHER SUITE (SECURE AEAD / PFS ONLY)</span>
+              <select id="sp-se-cipher">
+                <option value="TLS_AES_256_GCM_SHA384">TLS_AES_256_GCM_SHA384 (TLS 1.3 AEAD)</option>
+                <option value="TLS_CHACHA20_POLY1305_SHA256">TLS_CHACHA20_POLY1305_SHA256 (TLS 1.3 AEAD)</option>
+                <option value="ECDHE-ECDSA-AES256-GCM-SHA384">ECDHE-ECDSA-AES256-GCM-SHA384 (TLS 1.2 PFS AEAD)</option>
+                <option value="ECDHE-RSA-AES256-GCM-SHA384">ECDHE-RSA-AES256-GCM-SHA384 (TLS 1.2 PFS AEAD)</option>
+                <option value="ECDHE-ECDSA-CHACHA20-POLY1305">ECDHE-ECDSA-CHACHA20-POLY1305 (TLS 1.2 PFS AEAD)</option>
+                <option value="ECDHE-RSA-CHACHA20-POLY1305">ECDHE-RSA-CHACHA20-POLY1305 (TLS 1.2 PFS AEAD)</option>
+              </select>
+            </label>
             <div class="full-width form-actions">
               <button type="submit" class="hud-btn primary sm">APPLY</button>
               <label class="hud-btn ghost sm" style="cursor:pointer">IMPORT<input type="file" id="sp-se-imp" accept=".json,.config,.txt" style="display:none" /></label>
@@ -297,7 +308,7 @@
       </div>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.7.0.2 "GRACIA GRUO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.7.0.3 "GRACIA GRUO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

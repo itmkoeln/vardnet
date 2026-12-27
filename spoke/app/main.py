@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, Field
 
-from gateway_manager import SpokeGatewayManager
+from gateway_manager import SpokeGatewayManager, validate_softether_cipher
 from install_env import SPOKE_EDITABLE_ENV_KEYS, InstallAndEnvManager
 from sso_manager import SpokeSSOVerifier
 from tcp_relay import SpokeTCPObfuscationClient
@@ -77,6 +77,7 @@ def _default_gateways() -> dict[str, Any]:
             "virtual_hub": os.getenv("SPOKE_SOFTETHER_HUB", f"SPOKE_{SPOKE_NAME.upper().replace('-', '_')}"),
             "subnet_v4": os.getenv("SPOKE_SOFTETHER_SUBNET_V4", "10.210.0.0/24"),
             "subnet_v6": os.getenv("SPOKE_SOFTETHER_SUBNET_V6", "fd20:200::/64"),
+            "cipher": os.getenv("SPOKE_SOFTETHER_CIPHER", "TLS_AES_256_GCM_SHA384"),
             "enable_openvpn_clone": True,
             "enable_sstp": True,
             "enable_l2tp": False,
@@ -612,7 +613,7 @@ async def lifespan(_app: FastAPI):
     await controller.stop()
 
 
-app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.7.0.0", lifespan=lifespan)
+app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.7.0.3", lifespan=lifespan)
 
 
 def _set_cookie(response: Response, username: str, role: str = "admin") -> None:
@@ -684,6 +685,7 @@ class SoftEtherUpdateReq(BaseModel):
     virtual_hub: str | None = None
     subnet_v4: str | None = None
     subnet_v6: str | None = None
+    cipher: str | None = None
     enable_openvpn_clone: bool | None = None
     enable_sstp: bool | None = None
     enable_l2tp: bool | None = None
@@ -1002,6 +1004,11 @@ def update_softether(body: SoftEtherUpdateReq, _u: str = Depends(_verify_session
             se[k] = str(ipaddress.IPv4Network(v.strip(), strict=False))
         elif k == "subnet_v6":
             se[k] = str(ipaddress.IPv6Network(v.strip(), strict=False))
+        elif k == "cipher":
+            try:
+                se[k] = validate_softether_cipher(v)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         else:
             se[k] = v
     _save_settings(controller.settings)
@@ -1214,7 +1221,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-spoke", "version": "2026.7.0.0", "spoke_name": SPOKE_NAME, "live": controller.live_mode, "setup_required": env_mgr.is_setup_required()}
+    return {"ok": True, "app": "vardnet-spoke", "version": "2026.7.0.3", "spoke_name": SPOKE_NAME, "live": controller.live_mode, "setup_required": env_mgr.is_setup_required()}
 
 
 @app.get("/")

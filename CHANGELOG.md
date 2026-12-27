@@ -7,6 +7,10 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.7.0.3] — *"Gracia Gruo"* (2026-12-27)
+### Security
+- **SoftEther Secure Ciphers Only (Hub & Spoke):** Enforced strict AEAD/PFS cipher whitelist (`TLS_AES_256_GCM_SHA384`, `TLS_CHACHA20_POLY1305_SHA256`, `ECDHE-ECDSA/RSA-AES256-GCM-SHA384`, `ECDHE-ECDSA/RSA-CHACHA20-POLY1305`) via `ServerCipherSet` + disabled TLS 1.0/1.1 (`ProtoOptionsSet`) in `hub/app/gateway_manager.py` and `spoke/app/gateway_manager.py`, rejecting all legacy/weak ciphers (RC4, 3DES, CBC, MD5, SHA1, NULL) with HTTP 400 and exposing the hardened cipher selector in both Web UIs.
+
 ## [2026.7.0.2] — *"Gracia Gruo"* (2026-12-27)
 ### Changed
 - Polished Hub & Spoke Web UI subtexts, login taglines, README headline, and GitHub repository description to *"The Quantum-Safe Mesh Beacon — Self-Healing WireGuard Dual-Stack VPN"*.

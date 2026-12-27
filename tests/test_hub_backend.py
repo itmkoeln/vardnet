@@ -629,6 +629,15 @@ class TestWireGuardPQCHub(unittest.TestCase):
             w_auto = elect_spoke_failover_winners(store.snapshot(), {sp_a["id"], sp_b["id"]})
             self.assertEqual(w_auto["berlin-hq"], sp_a["id"])
 
+    def test_softether_enforces_secure_aead_ciphers_only(self) -> None:
+        from gateway_manager import SOFTETHER_SECURE_CIPHERS, validate_softether_cipher
+
+        for strong in SOFTETHER_SECURE_CIPHERS:
+            self.assertEqual(validate_softether_cipher(strong), strong)
+        for weak in ("RC4-MD5", "DES-CBC3-SHA", "AES128-SHA", "DHE-RSA-AES128-SHA", "NULL-SHA"):
+            with self.assertRaises(ValueError):
+                validate_softether_cipher(weak)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

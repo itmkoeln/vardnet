@@ -1364,6 +1364,7 @@ document.getElementById("se-form").addEventListener("submit", async (e) => {
       port: parseInt(document.getElementById("se-port").value, 10),
       subnet_v4: document.getElementById("se-v4").value.trim(),
       subnet_v6: document.getElementById("se-v6").value.trim(),
+      cipher: document.getElementById("se-cipher")?.value || "TLS_AES_256_GCM_SHA384",
       enable_openvpn_clone: document.getElementById("se-ovpn-clone").checked,
       enable_sstp: document.getElementById("se-sstp").checked,
       enable_l2tp: document.getElementById("se-l2tp").checked,
