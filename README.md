@@ -1,6 +1,6 @@
 # Vard网 (VardNet) — Post-Quantum WireGuard Dual-Stack Hub & Spoke Mesh
 
-> **Vard网 (VardNet)** *(Norwegian `varde` = beacon/cairn + `网` = network)* — Release **2026.5.2.0 *"Elektra Elefanto"***
+> **Vard网 (VardNet)** *(Norwegian `varde` = beacon/cairn + `网` = network)* — Release **2026.6.0.0 *"Forta Falko"***
 >
 > Docker-based **WireGuard Dual-Stack Hub-and-Spoke** VPN platform for **IPv4 + IPv6 (ULA & GUA) LAN-to-LAN routing** on **Ubuntu 26.04 LTS**, featuring **Active/Active N-Node Hub HA (`wg-ha`)**, **Optional Direct Spoke-to-Spoke Links (`wg-direct`) with automatic Hub Failover**, **OpenVPN & SoftEther Cross-Protocol Gateways (Hub & Spokes)**, **Hub-to-Hub & Spoke SSO with RBAC**, **3D Rack & 2D Radar Telemetry Console**, **In-App Router Runbook** (Ubiquiti UDM Pro, OPNsense, FRITZ!Box, pfSense), and **Post-Quantum TLS 1.3** powered by Ubuntu 26.04's native OpenSSL 3.5.5 (**ML-KEM-1024**, **ML-KEM-768**, **ECDSA P-384**, and **ML-DSA-87**).
 
@@ -13,7 +13,7 @@
 
 ## Key Features & Architecture
 
-- **Base OS:** `ubuntu:26.04` (Ubuntu 26.04 LTS) for both Hub and Spoke containers, with native Docker `HEALTHCHECK` probes.
+- **Base OS & Multi-Arch:** `ubuntu:26.04` (Ubuntu 26.04 LTS) published as **Multi-Arch (`linux/amd64` + `linux/arm64`)** images for x86_64 servers, Raspberry Pi, and ARM64 routers, with native Docker `HEALTHCHECK` probes.
 - **Full Dual-Stack IPv4 + IPv6 (ULA & GUA):**
   - Native IPv4 & IPv6 LAN-to-LAN forwarding (`net.ipv6.conf.all.forwarding=1`) without NAT66.
   - Automatic classification and validation of `IPv4`, `IPv6 ULA (fc00::/7)`, and `IPv6 GUA (2000::/3)` subnets with CIDR overlap detection.
@@ -25,10 +25,12 @@
     - `hybrid-browser`: `MLKEM1024:SecP384r1MLKEM1024:X25519MLKEM768:MLKEM768:secp384r1:X25519`
   - Live-switchable certificate signatures between **ECDSA P-384 (`secp384r1`)** and **ML-DSA-87 (FIPS 204)**.
   - Every WireGuard tunnel is hardened with a **256-bit PresharedKey (PSK)** per Spoke.
-- **Active/Active N-Node Hub HA (`wg-ha`):**
+- **Active/Active N-Node Hub HA (`wg-ha`) with Majority Quorum Fencing:**
   - Run **3 or more HA Hubs** across separate physical hosts or datacenters over an internal WireGuard full-mesh sync network (`wg-ha`, UDP `51821`).
-  - Continuous state replication (`state.json`, synchronized Hub keys, Spokes, Direct Links, Gateways, and SSO), priority-based leader election (`HA_PRIORITY`), and automatic Cross-Hub Transit routing with 1-second handshake-timestamp ownership handoff.
-  - Every Spoke includes a **Multi-Hub Failover Watchdog** that seamlessly switches Hub endpoints on failure.
+  - Split-brain protection via **majority quorum (`> N/2`)**: partitioned minority Hubs automatically fence to read-only (`HTTP 503`) until quorum is restored.
+  - **Signed Live Config Push over `wg0`:** Push updated Spoke configs, Direct Links, and SSO keys directly to running Spokes with HMAC-SHA256 authentication.
+- **WireGuard UDP-over-TCP Obfuscation Relay (`:8449`):**
+  - Optional SHA-256 keystream-masked WireGuard-over-TCP transport on Hub & Spokes to bypass UDP-blocking firewalls and DPI.
 - **Optional Direct Spoke-to-Spoke Links (`wg-direct`, UDP `:51822`):**
   - For co-located Spokes at the same physical site, optionally configure a direct WireGuard tunnel (`wg-direct`, metric `50`) between two Spoke containers via the Hub or Spoke Web UI.
   - If the direct link goes down, the Spoke watchdog immediately withdraws the `wg-direct` routes so traffic fails over seamlessly through the HA Hubs (`wg0`, metric `200`) and fails back automatically upon recovery.
@@ -95,7 +97,8 @@ VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.5.2.0`). E
 - `2026.2.0.0` — ***Brila Bufalo*** (Brilliant Buffalo): Ubuntu 26.04 LTS, IPv6 ULA/GUA Dual-Stack & Full PQC Suite
 - `2026.3.0.0` — ***Certa Cervo*** (Steadfast Deer): Active/Active 3+ Node HA Mesh, 3D Rack View & Live Routing Matrix
 - `2026.4.0.0` — ***Densa Delfeno*** (Swift Dolphin): OpenVPN/SoftEther Gateways, Router Runbook & Full Config Import/Export
-- `2026.5.x.x` — ***Elektra Elefanto*** (Electric Elephant): Cluster/Spoke SSO, RBAC, Live RTT, Optional Direct Spoke Mesh & GitHub Release
+- `2026.5.x.x` — ***Elektra Elefanto*** (Electric Elephant): Cluster/Spoke SSO, RBAC, Live RTT, Optional Direct Spoke Mesh & English UI
+- `2026.6.0.0` — ***Forta Falko*** (Strong Falcon): HA Majority Quorum Fencing, Custom PEM/CA Upload, Signed Live Config Push over `wg0`, UDP-over-TCP Obfuscation & Multi-Arch (`amd64` + `arm64`)
 
 ---
 

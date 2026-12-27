@@ -156,7 +156,10 @@
               <div class="panel-eyebrow">ACTIVE PEER REGISTRY</div>
               <h2>SPOKE NODES &amp; LAN ROUTING MATRIX</h2>
             </div>
-            <span class="panel-note">LIVE SYNC: WG SYNCCONF · IP -4/-6 ROUTE · IPTABLES / IP6TABLES</span>
+            <div class="head-actions">
+              <button id="btn-push-all-spokes" class="hud-btn primary sm" type="button">PUSH LIVE CONFIG (WG0)</button>
+              <span id="push-spokes-msg" class="panel-note"></span>
+            </div>
           </div>
           <div class="table-wrap">
             <table class="hud-table">
@@ -257,6 +260,7 @@
               <h2>HUB HIGH-AVAILABILITY &amp; FAILOVER CONTROL</h2>
             </div>
             <div class="head-actions">
+              <span id="ha-quorum-badge" class="hud-tag cyan">QUORUM: —</span>
               <button id="btn-ha-push" class="hud-btn ghost">FORCE SYNC</button>
               <button id="btn-ha-promote" class="hud-btn primary">PROMOTE ACTIVE</button>
               <button id="btn-ha-demote" class="hud-btn warn">STEP DOWN STANDBY</button>
@@ -352,7 +356,39 @@
               </div>
             </form>
             <div id="pqc-details" class="kv-grid compact-top"></div>
+            <div class="panel-head compact-top"><h2>CUSTOM PEM CERTIFICATE / CA UPLOAD</h2></div>
+            <form id="custom-cert-form" class="form-grid">
+              <label class="hud-field full-width"><span>CERTIFICATE PEM (BEGIN CERTIFICATE)</span><textarea id="cert-pem-in" class="code-box" style="min-height:68px" placeholder="-----BEGIN CERTIFICATE-----"></textarea></label>
+              <label class="hud-field full-width"><span>PRIVATE KEY PEM (BEGIN PRIVATE KEY)</span><textarea id="key-pem-in" class="code-box" style="min-height:68px" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></label>
+              <label class="hud-field full-width"><span>CA CHAIN PEM (OPTIONAL)</span><textarea id="ca-pem-in" class="code-box" style="min-height:48px" placeholder="Optional intermediate / root CA PEM"></textarea></label>
+              <div class="full-width form-actions">
+                <button type="submit" class="hud-btn ghost sm">VALIDATE &amp; INSTALL CUSTOM CERT</button>
+                <span id="cert-upload-msg" class="panel-note"></span>
+              </div>
+            </form>
           </div>
+        </div>
+
+        <!-- WIREGUARD UDP-OVER-TCP OBFUSCATION RELAY -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">DPI BYPASS // RESTRICTIVE FIREWALLS // TCP RELAY</div>
+              <h2>WIREGUARD UDP-OVER-TCP OBFUSCATION (:8449)</h2>
+            </div>
+            <span id="obfs-status-tag" class="hud-tag muted">DISABLED</span>
+          </div>
+          <form id="obfs-form" class="form-grid">
+            <label class="checkbox-row full-width"><input type="checkbox" id="obfs-enabled" /><span>ENABLE WIREGUARD-OVER-TCP OBFUSCATION LISTENER (FORWARDS TO WG0)</span></label>
+            <label class="hud-field"><span>TCP LISTEN PORT</span><input type="number" id="obfs-port" value="8449" min="1" max="65535" /></label>
+            <label class="hud-field"><span>OBFUSCATION SHARED KEY</span><input type="password" id="obfs-secret" placeholder="leave blank to keep current key" /></label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary sm">APPLY TCP OBFUSCATION</button>
+              <span id="obfs-msg" class="panel-note"></span>
+            </div>
+          </form>
         </div>
 
         <!-- FULL CONFIG BACKUP & IMPORT (HUB + SPOKES + OPENVPN + SOFTETHER + PQC) -->
@@ -362,7 +398,7 @@
           <div class="panel-head">
             <div>
               <div class="panel-eyebrow">BACKUP &amp; RESTORE // HUB · SPOKES · OPENVPN · SOFTETHER · PQC</div>
-              <h2>KONFIGURATION IMPORTIEREN &amp; EXPORTIEREN</h2>
+              <h2>IMPORT &amp; EXPORT CONFIGURATION</h2>
             </div>
             <div class="head-actions">
               <button id="btn-export-full" class="hud-btn ghost sm" type="button">EXPORT FULL JSON</button>
@@ -584,7 +620,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.5.2.0 "ELEKTRA ELEFANTO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.6.0.0 "FORTA FALKO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

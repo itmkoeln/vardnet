@@ -7,6 +7,18 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.6.0.0] — *"Forta Falko"* (2026-12-27)
+*Strong Falcon — HA Majority Quorum Fencing, Custom PEM/CA Upload, Signed Live Config Push over `wg0`, UDP-over-TCP Obfuscation & Multi-Arch ARM64/AMD64*
+
+### Added
+- **HA Majority Quorum Fencing (`> N/2`):** Split-brain prevention in `hub/app/ha_manager.py` and `hub/app/main.py` — partitioned minority Hubs automatically fence themselves to read-only (`HTTP 503`) and refuse standby promotion until majority quorum is restored; live quorum badge in `02 // HUB FAILOVER`.
+- **Hybrid PQC & Custom PEM Certificate / CA Chain Upload:** `POST /api/pqc/cert-upload` validates PEM cert/key matching with OpenSSL 3.5.5, installs custom certificates + optional CA chains, and reloads Nginx with zero downtime; added `hybrid-browser` as first-class production default.
+- **Signed Live Config Push over `wg0`:** Zero-Touch Spoke updates (`POST /api/spokes/push-config` & `POST /api/spokes/{id}/push-config` → Spoke `POST /api/internal/config-push`) authenticated via `HMAC-SHA256` + replay-window timestamp over the encrypted WireGuard tunnel.
+- **WireGuard UDP-over-TCP Obfuscation Relay (`:8449`):** Pure-async SHA-256 keystream-masked WireGuard-over-TCP relay (`hub/app/tcp_relay.py`, `spoke/app/tcp_relay.py`) with Hub & Spoke Web UI controls to bypass UDP-blocking firewalls and DPI.
+- **Multi-Arch Docker Images (`linux/amd64` + `linux/arm64`):** GitHub Actions CI now builds and publishes native AMD64 & ARM64 images (Raspberry Pi, ARM routers, Graviton, Apple Silicon) to GHCR via QEMU + Buildx.
+
+---
+
 ## [2026.5.2.0] — *"Elektra Elefanto"* (2026-12-27)
 ### Added
 - **Full English UI & Documentation:** Translated all Hub & Spoke Web UI panels (including the Ubiquiti UDM Pro, OPNsense, FRITZ!Box & pfSense Router Runbooks and Direct Spoke-to-Spoke panels) and `README.md` into English, removing all remaining legacy branding.

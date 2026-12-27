@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from gateway_manager import SpokeGatewayManager
 from sso_manager import SpokeSSOVerifier
+from tcp_relay import SpokeTCPObfuscationClient
 
 DATA_DIR = Path(os.getenv("SPOKE_DATA_DIR", "/data"))
 WG_CONF_PATH = DATA_DIR / "wg0.conf"
@@ -39,6 +40,7 @@ SESSION_COOKIE = "wg_spoke_session"
 
 serializer = URLSafeTimedSerializer(SESSION_SECRET, salt="wg-spoke-auth")
 sso_verifier = SpokeSSOVerifier()
+tcp_relay = SpokeTCPObfuscationClient()
 
 
 def _run(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
@@ -572,6 +574,7 @@ class SpokeController:
             "last_error": self.last_error,
             "settings": safe_settings,
             "direct_links": direct_view,
+            "obfs": tcp_relay.status(),
             "sso": self.sanitized_sso(),
             "gateways": self.gw_mgr.status(self.settings["gateways"]),
             "has_wg_conf": WG_CONF_PATH.exists(),
@@ -598,11 +601,14 @@ controller = SpokeController()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     controller.start()
+    if tcp_relay.enabled and tcp_relay.remote_host:
+        await tcp_relay.apply(enabled=True)
     yield
+    await tcp_relay.stop()
     await controller.stop()
 
 
-app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.5.2.0", lifespan=lifespan)
+app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.6.0.0", lifespan=lifespan)
 
 
 def _set_cookie(response: Response, username: str, role: str = "admin") -> None:
@@ -1046,6 +1052,69 @@ def delete_spoke_direct_link(link_id: str, _u: str = Depends(_verify_session)) -
     return {"ok": True}
 
 
+class SpokeObfsReq(BaseModel):
+    enabled: bool | None = None
+    remote_host: str | None = None
+    remote_port: int | None = None
+    secret: str | None = None
+
+
+@app.post("/api/internal/config-push")
+async def receive_signed_config_push(
+    request: Request,
+    x_vardnet_timestamp: str = Header(default=""),
+    x_vardnet_signature: str = Header(default=""),
+) -> dict[str, Any]:
+    """Receive an HMAC-SHA256 signed live configuration bundle pushed from a Hub over wg0."""
+    shared_key = (controller.settings.get("sso") or {}).get("shared_key") or ""
+    if not shared_key:
+        raise HTTPException(status_code=503, detail="Spoke shared signing key not configured.")
+    try:
+        ts_int = int(x_vardnet_timestamp)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid X-VardNet-Timestamp header.") from exc
+    if abs(int(time.time()) - ts_int) > 90:
+        raise HTTPException(status_code=401, detail="Config push timestamp expired.")
+    raw_body = await request.body()
+    expected = hmac.new(
+        shared_key.encode("utf-8"),
+        x_vardnet_timestamp.encode("utf-8") + b"." + raw_body,
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(expected, x_vardnet_signature):
+        raise HTTPException(status_code=403, detail="Invalid HMAC-SHA256 config push signature.")
+
+    bundle = json.loads(raw_body.decode("utf-8"))
+    controller._apply_bundle_metadata(bundle)
+    if bundle.get("wg_conf"):
+        controller.apply_wg_conf(bundle["wg_conf"])
+    else:
+        controller.sync_direct_links()
+    controller._log("LIVE_CONFIG_PUSH", "Signed live config bundle applied from Hub over wg0")
+    return {"ok": True, "spoke_name": SPOKE_NAME, "direct_links": len(controller.settings.get("direct_links") or [])}
+
+
+@app.get("/api/obfs")
+def get_spoke_obfs(_u: str = Depends(_verify_session)) -> dict[str, Any]:
+    return tcp_relay.status()
+
+
+@app.put("/api/obfs")
+async def update_spoke_obfs(body: SpokeObfsReq, _u: str = Depends(_verify_session)) -> dict[str, Any]:
+    st = await tcp_relay.apply(
+        enabled=body.enabled,
+        remote_host=body.remote_host,
+        remote_port=body.remote_port,
+        secret=body.secret,
+    )
+    if controller.live_mode and controller.hub_public_key and shutil.which("wg"):
+        ep = tcp_relay.local_endpoint if (st["enabled"] and st["remote_host"]) else controller.active_endpoint
+        if ep:
+            _run(["wg", "set", WG_IFACE, "peer", controller.hub_public_key, "endpoint", ep])
+            controller._log("WG_OBFS_SWITCH", f"wg0 endpoint -> {ep} (TCP obfs={'ON' if st['enabled'] else 'OFF'})")
+    return st
+
+
 @app.post("/api/ping")
 def run_ping(body: PingReq, _u: str = Depends(_verify_session)) -> dict[str, Any]:
     target = body.target.strip()
@@ -1063,7 +1132,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-spoke", "version": "2026.5.2.0", "spoke_name": SPOKE_NAME, "live": controller.live_mode}
+    return {"ok": True, "app": "vardnet-spoke", "version": "2026.6.0.0", "spoke_name": SPOKE_NAME, "live": controller.live_mode}
 
 
 @app.get("/")

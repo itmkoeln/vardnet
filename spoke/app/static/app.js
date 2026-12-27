@@ -114,6 +114,16 @@ async function refresh() {
           .join("")
       : `<div class="panel-note">No optional direct links active (default: routing via HA Hubs).</div>`;
   }
+  const spObfsTag = document.getElementById("sp-obfs-tag");
+  if (spObfsTag && st.obfs) {
+    spObfsTag.textContent = !st.obfs.enabled ? "DISABLED" : st.obfs.connected ? `CONNECTED (${st.obfs.remote_host}:${st.obfs.remote_port})` : "CONNECTING...";
+    spObfsTag.className = `hud-tag ${st.obfs.connected ? "cyan" : st.obfs.enabled ? "amber" : "muted"}`;
+    if (document.activeElement?.closest("#sp-obfs-form") === null) {
+      document.getElementById("sp-obfs-en").checked = Boolean(st.obfs.enabled);
+      document.getElementById("sp-obfs-host").value = st.obfs.remote_host || "";
+      document.getElementById("sp-obfs-port").value = st.obfs.remote_port || 8449;
+    }
+  }
 }
 
 window.toggleSpDl = async (id, enabled) => { await api(`/api/direct-links/${id}`, { method: "PUT", body: JSON.stringify({ enabled }) }); refresh(); };
@@ -352,6 +362,31 @@ if (spDlForm) {
       spDlForm.reset();
       document.getElementById("sp-dl-ips").value = "10.220.0.1, 10.220.0.2";
       document.getElementById("sp-dl-fb").checked = true;
+      refresh();
+    } catch (err) {
+      msg.textContent = `ERR: ${err.message}`;
+    }
+  });
+}
+
+const spObfsForm = document.getElementById("sp-obfs-form");
+if (spObfsForm) {
+  spObfsForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("sp-obfs-msg");
+    msg.textContent = "APPLYING...";
+    try {
+      await api("/api/obfs", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: document.getElementById("sp-obfs-en").checked,
+          remote_host: document.getElementById("sp-obfs-host").value.trim(),
+          remote_port: parseInt(document.getElementById("sp-obfs-port").value, 10) || 8449,
+          secret: document.getElementById("sp-obfs-secret").value.trim() || undefined,
+        }),
+      });
+      document.getElementById("sp-obfs-secret").value = "";
+      msg.textContent = "TCP OBFUSCATION APPLIED.";
       refresh();
     } catch (err) {
       msg.textContent = `ERR: ${err.message}`;

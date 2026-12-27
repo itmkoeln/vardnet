@@ -109,7 +109,24 @@ async function refreshAll() {
 }
 
 function renderStatus() {
-  const { hub, wireguard, ha, pqc } = state.status;
+  const { hub, wireguard, ha, pqc, obfs } = state.status;
+
+  const qBadge = document.getElementById("ha-quorum-badge");
+  if (qBadge && ha) {
+    qBadge.textContent = ha.has_quorum
+      ? `QUORUM ${ha.reachable_nodes}/${ha.cluster_size} (REQ ${ha.quorum_required})`
+      : `FENCED READ-ONLY (${ha.reachable_nodes}/${ha.cluster_size})`;
+    qBadge.className = `hud-tag ${ha.has_quorum ? "cyan" : "alarm"}`;
+  }
+  const obfsTag = document.getElementById("obfs-status-tag");
+  if (obfsTag && obfs) {
+    obfsTag.textContent = !obfs.enabled ? "DISABLED" : obfs.running ? `LIVE :${obfs.port} (${obfs.active_clients} CLIENTS)` : "ERROR";
+    obfsTag.className = `hud-tag ${obfs.running ? "cyan" : obfs.enabled ? "amber" : "muted"}`;
+    if (document.activeElement?.closest("#obfs-form") === null) {
+      document.getElementById("obfs-enabled").checked = Boolean(obfs.enabled);
+      document.getElementById("obfs-port").value = obfs.port || 8449;
+    }
+  }
 
   document.getElementById("kpi-spokes").textContent = `${pad2(wireguard.spokes_online)} / ${pad2(wireguard.spokes_enabled)}`;
   document.getElementById("kpi-spokes-total").textContent = `${wireguard.spokes_total} CONFIGURED NODES`;
@@ -1807,6 +1824,69 @@ if (dlForm) {
       dlForm.reset();
       document.getElementById("dl-metric").value = "50";
       document.getElementById("dl-failover").checked = true;
+      await refreshAll();
+    } catch (err) {
+      msg.textContent = `ERR: ${err.message}`;
+    }
+  });
+}
+
+const pushAllBtn = document.getElementById("btn-push-all-spokes");
+if (pushAllBtn) {
+  pushAllBtn.addEventListener("click", async () => {
+    const msg = document.getElementById("push-spokes-msg");
+    msg.textContent = "PUSHING SIGNED CONFIGS OVER WG0...";
+    try {
+      const res = await api("/api/spokes/push-config", { method: "POST" });
+      const okCnt = (res.results || []).filter((r) => r.ok).length;
+      msg.textContent = `PUSHED ${okCnt}/${(res.results || []).length} SPOKES LIVE.`;
+    } catch (err) {
+      msg.textContent = `ERR: ${err.message}`;
+    }
+  });
+}
+
+const customCertForm = document.getElementById("custom-cert-form");
+if (customCertForm) {
+  customCertForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("cert-upload-msg");
+    msg.textContent = "VALIDATING PEM...";
+    try {
+      await api("/api/pqc/cert-upload", {
+        method: "POST",
+        body: JSON.stringify({
+          cert_pem: document.getElementById("cert-pem-in").value,
+          key_pem: document.getElementById("key-pem-in").value,
+          ca_chain_pem: document.getElementById("ca-pem-in").value,
+        }),
+      });
+      msg.textContent = "CUSTOM PEM INSTALLED & NGINX RELOADED.";
+      customCertForm.reset();
+      await refreshAll();
+    } catch (err) {
+      msg.textContent = `ERR: ${err.message}`;
+    }
+  });
+}
+
+const obfsForm = document.getElementById("obfs-form");
+if (obfsForm) {
+  obfsForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("obfs-msg");
+    msg.textContent = "APPLYING...";
+    try {
+      await api("/api/obfs", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: document.getElementById("obfs-enabled").checked,
+          port: parseInt(document.getElementById("obfs-port").value, 10) || 8449,
+          secret: document.getElementById("obfs-secret").value.trim() || undefined,
+        }),
+      });
+      document.getElementById("obfs-secret").value = "";
+      msg.textContent = "TCP OBFUSCATION UPDATED.";
       await refreshAll();
     } catch (err) {
       msg.textContent = `ERR: ${err.message}`;

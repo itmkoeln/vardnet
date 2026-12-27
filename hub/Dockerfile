@@ -41,8 +41,8 @@ COPY nginx/nginx.conf.template /etc/nginx/nginx.conf.template
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# 51820/udp: WireGuard | 51821/udp: WG-HA | 8443/tcp: PQC Web UI | 1194/udp: OpenVPN | 5555/tcp: SoftEther
-EXPOSE 51820/udp 51821/udp 8443/tcp 1194/udp 5555/tcp
+# 51820/udp: WireGuard | 51821/udp: WG-HA | 8443/tcp: PQC Web UI | 8449/tcp: WG-TCP-Obfs | 1194/udp: OpenVPN | 5555/tcp: SoftEther
+EXPOSE 51820/udp 51821/udp 8443/tcp 8449/tcp 1194/udp 5555/tcp
 
 VOLUME ["/data", "/etc/wireguard"]
 

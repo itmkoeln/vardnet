@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -17,9 +20,10 @@ from pydantic import BaseModel, Field
 
 from gateway_manager import GatewayManager
 from ha_manager import HAManager
-from pqc_manager import apply_pqc_settings, get_current_pqc_config
+from pqc_manager import apply_pqc_settings, get_current_pqc_config, install_custom_cert
 from sso_manager import SSOTokenManager, derive_spoke_sso_key, verify_password
 from storage import StateError, StateStore, classify_cidr
+from tcp_relay import HubTCPObfuscationServer
 from wg_manager import WireGuardManager, generate_keypair, generate_psk, spokes_can_communicate
 
 DATA_PATH = Path(os.getenv("STATE_FILE", "/data/state.json"))
@@ -37,6 +41,44 @@ store = StateStore(DATA_PATH, keypair_fn=generate_keypair, psk_fn=generate_psk)
 wg_mgr = WireGuardManager(config_dir=WG_CONFIG_DIR)
 gw_mgr = GatewayManager(base_dir=DATA_PATH.parent / "gateways")
 sso_mgr = SSOTokenManager()
+tcp_relay = HubTCPObfuscationServer()
+
+
+def sign_spoke_push_payload(shared_key: str, timestamp: str, body_bytes: bytes) -> str:
+    msg = timestamp.encode("utf-8") + b"." + body_bytes
+    return hmac.new(shared_key.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+async def push_config_to_spoke(spoke_id: str) -> dict[str, Any]:
+    snap = store.snapshot()
+    spoke = next((s for s in snap["spokes"] if s["id"] == spoke_id), None)
+    if not spoke:
+        return {"spoke_id": spoke_id, "ok": False, "error": "Spoke not found"}
+    signing_key = (snap.get("sso") or {}).get("signing_key") or ""
+    if not signing_key:
+        return {"spoke_id": spoke_id, "ok": False, "error": "Cluster SSO signing key not configured"}
+    spoke_key = derive_spoke_sso_key(signing_key, spoke["id"])
+    bundle = wg_mgr.render_spoke_bundle(snap, spoke["id"])
+    body_bytes = json.dumps(bundle, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ts = str(int(time.time()))
+    sig = sign_spoke_push_payload(spoke_key, ts, body_bytes)
+    target_url = f"https://{spoke['tunnel_ip_v4']}:8444/api/internal/config-push"
+    try:
+        async with httpx.AsyncClient(verify=False, timeout=4.0) as client:
+            resp = await client.post(
+                target_url,
+                content=body_bytes,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-VardNet-Timestamp": ts,
+                    "X-VardNet-Signature": sig,
+                },
+            )
+        if resp.status_code == 200:
+            return {"spoke_id": spoke_id, "spoke_name": spoke["name"], "ok": True, "target": target_url}
+        return {"spoke_id": spoke_id, "spoke_name": spoke["name"], "ok": False, "error": f"HTTP {resp.status_code}: {resp.text[:120]}"}
+    except Exception as exc:
+        return {"spoke_id": spoke_id, "spoke_name": spoke["name"], "ok": False, "error": str(exc)}
 
 
 def _sync_wireguard(activate: bool | None = None) -> None:
@@ -133,13 +175,16 @@ async def lifespan(_app: FastAPI):
         _seed_demo_spokes_if_requested()
     _sync_wireguard()
     ha_mgr.start()
+    if tcp_relay.enabled:
+        await tcp_relay.apply(enabled=True, wg_port=store.get_hub()["listen_port"])
     yield
+    await tcp_relay.stop()
     await ha_mgr.stop()
 
 
 app = FastAPI(
     title="Vard网 (VardNet) — Dual-Stack Hub-and-Spoke PQC Console",
-    version="2026.5.2.0",
+    version="2026.6.0.0",
     lifespan=lifespan,
 )
 
@@ -168,8 +213,20 @@ def _require_operator(session: dict[str, str] = Depends(_verify_session)) -> dic
 
 def _require_admin(session: dict[str, str] = Depends(_verify_session)) -> dict[str, str]:
     if session.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin-Berechtigung erforderlich.")
+        raise HTTPException(status_code=403, detail="Admin role required.")
     return session
+
+
+def _require_quorum_write() -> None:
+    if not ha_mgr.can_write():
+        q = ha_mgr.quorum_info()
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"Cluster quorum lost ({q['reachable_nodes']}/{q['cluster_size']} reachable, "
+                f"need {q['quorum_required']}). Node is read-only fenced to prevent split-brain."
+            ),
+        )
 
 
 class LoginRequest(BaseModel):
@@ -189,6 +246,18 @@ class HubUpdateRequest(BaseModel):
 class PQCUpdateRequest(BaseModel):
     mode: str | None = None
     cert_algo: str | None = None
+
+
+class CustomCertUploadRequest(BaseModel):
+    cert_pem: str = Field(..., min_length=20)
+    key_pem: str = Field(..., min_length=20)
+    ca_chain_pem: str = ""
+
+
+class TCPObfsUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    port: int | None = None
+    secret: str | None = None
 
 
 class OpenVPNUpdateRequest(BaseModel):
@@ -504,6 +573,7 @@ def get_status(request: Request, _user: dict[str, str] = Depends(_verify_session
         "ha": ha_mgr.status(),
         "direct_links": store.list_direct_links(),
         "gateways": gw_mgr.status(store.snapshot()),
+        "obfs": tcp_relay.status(),
         "sso": _sanitized_sso(),
         "pqc": {
             **pqc_cfg,
@@ -516,6 +586,7 @@ def get_status(request: Request, _user: dict[str, str] = Depends(_verify_session
 
 @app.put("/api/hub")
 def update_hub(body: HubUpdateRequest, _user: dict[str, str] = Depends(_require_operator)) -> dict[str, Any]:
+    _require_quorum_write()
     try:
         hub = store.update_hub(body.model_dump(exclude_none=True))
     except StateError as exc:
@@ -529,6 +600,32 @@ def update_hub(body: HubUpdateRequest, _user: dict[str, str] = Depends(_require_
 def update_pqc(body: PQCUpdateRequest, _user: dict[str, str] = Depends(_require_admin)) -> dict[str, Any]:
     try:
         return apply_pqc_settings(mode=body.mode, cert_algo=body.cert_algo)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/pqc/cert-upload")
+def upload_custom_cert(body: CustomCertUploadRequest, _user: dict[str, str] = Depends(_require_admin)) -> dict[str, Any]:
+    try:
+        return install_custom_cert(body.cert_pem, body.key_pem, body.ca_chain_pem)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/obfs")
+def get_obfs(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    return tcp_relay.status()
+
+
+@app.put("/api/obfs")
+async def update_obfs(body: TCPObfsUpdateRequest, _user: dict[str, str] = Depends(_require_admin)) -> dict[str, Any]:
+    try:
+        return await tcp_relay.apply(
+            enabled=body.enabled,
+            port=body.port,
+            secret=body.secret,
+            wg_port=store.get_hub()["listen_port"],
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -644,10 +741,30 @@ def update_spoke(
 
 @app.delete("/api/spokes/{spoke_id}")
 def delete_spoke(spoke_id: str, _user: dict[str, str] = Depends(_require_operator)) -> dict[str, bool]:
+    _require_quorum_write()
     if not store.delete_spoke(spoke_id):
-        raise HTTPException(status_code=404, detail="Spoke nicht gefunden.")
+        raise HTTPException(status_code=404, detail="Spoke not found.")
     _sync_wireguard()
     return {"ok": True}
+
+
+@app.post("/api/spokes/{spoke_id}/push-config")
+async def push_single_spoke_config(
+    spoke_id: str,
+    _user: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    return await push_config_to_spoke(spoke_id)
+
+
+@app.post("/api/spokes/push-config")
+async def push_all_spokes_config(
+    _user: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    spokes = [s for s in store.list_spokes() if s.get("enabled", True)]
+    results = []
+    for s in spokes:
+        results.append(await push_config_to_spoke(s["id"]))
+    return {"ok": all(r["ok"] for r in results) if results else True, "results": results}
 
 
 @app.get("/api/spokes/{spoke_id}/config")
@@ -839,6 +956,7 @@ def create_direct_link(
     body: DirectLinkCreateRequest,
     _user: dict[str, str] = Depends(_require_operator),
 ) -> dict[str, Any]:
+    _require_quorum_write()
     try:
         entry = store.create_direct_link(body.model_dump())
     except StateError as exc:
@@ -853,6 +971,7 @@ def update_direct_link(
     body: DirectLinkUpdateRequest,
     _user: dict[str, str] = Depends(_require_operator),
 ) -> dict[str, Any]:
+    _require_quorum_write()
     try:
         entry = store.update_direct_link(link_id, body.model_dump(exclude_none=True))
     except StateError as exc:
@@ -866,8 +985,9 @@ def delete_direct_link(
     link_id: str,
     _user: dict[str, str] = Depends(_require_operator),
 ) -> dict[str, bool]:
+    _require_quorum_write()
     if not store.delete_direct_link(link_id):
-        raise HTTPException(status_code=404, detail="Direct-Link nicht gefunden.")
+        raise HTTPException(status_code=404, detail="Direct link not found.")
     _sync_wireguard()
     return {"ok": True}
 
@@ -1120,7 +1240,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-hub", "version": "2026.5.2.0", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active}
+    return {"ok": True, "app": "vardnet-hub", "version": "2026.6.0.0", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active, "has_quorum": ha_mgr.can_write()}
 
 
 @app.get("/")

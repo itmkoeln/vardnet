@@ -187,7 +187,10 @@ class TestWireGuardPQCHub(unittest.TestCase):
         hub3.receive_sync({"node_id": "hub-1", "priority": 100, "is_active": True})
         t_now = hub2.last_leader_heartbeat or 1000.0
 
-        # After Hub-1 fails (t + 9s): Hub-2 (prio 90, timeout 8s) becomes leader; Hub-3 (prio 80) stays follower
+        # After Hub-1 fails (t + 9s), Hub-2 & Hub-3 still see each other (2/3 majority quorum):
+        # Hub-2 (prio 90, timeout 8s) becomes leader; Hub-3 (prio 80) stays follower
+        hub2.peer_status["hub-3"]["last_seen"] = t_now + 8.0
+        hub3.peer_status["hub-2"]["last_seen"] = t_now + 8.0
         self.assertTrue(hub2.evaluate_election(now=t_now + 9.0))
         self.assertTrue(hub2.is_config_leader)
         self.assertFalse(hub3.evaluate_election(now=t_now + 9.0))
@@ -198,7 +201,10 @@ class TestWireGuardPQCHub(unittest.TestCase):
         t_h2 = hub3.last_leader_heartbeat or t_now
         self.assertFalse(hub3.evaluate_election(now=t_h2 + 5.0))
 
-        # Now Hub-2 ALSO fails (t_h2 + 12s): Hub-3 promotes to leader!
+        # If Hub-2 ALSO fails (1/3 minority): Hub-3 is fenced while quorum_enforced=True,
+        # and promotes when quorum_enforced=False (emergency single-node survival)
+        self.assertFalse(hub3.evaluate_election(now=t_h2 + 12.0))
+        hub3.quorum_enforced = False
         self.assertTrue(hub3.evaluate_election(now=t_h2 + 12.0))
         self.assertTrue(hub3.is_config_leader)
 
@@ -460,6 +466,50 @@ class TestWireGuardPQCHub(unittest.TestCase):
             self.assertFalse(updated["enabled"])
             self.assertTrue(store.delete_direct_link(dl["id"]))
             self.assertEqual(store.list_direct_links(), [])
+
+    def test_ha_majority_quorum_fencing_and_tcp_obfs_and_custom_cert_validation(self) -> None:
+        from pqc_manager import install_custom_cert
+        from tcp_relay import decode_obfs_frame, encode_obfs_frame
+
+        # 1. Majority quorum (> N/2) in a 3-node cluster
+        peers = [
+            {"node_id": "hub-1", "priority": 100, "wg_ip_v4": "10.250.0.1", "wg_ip_v6": "fd10:250::1"},
+            {"node_id": "hub-3", "priority": 80, "wg_ip_v4": "10.250.0.3", "wg_ip_v6": "fd10:250::3"},
+        ]
+        now = 2000.0
+        ha = HAManager(
+            get_state_fn=lambda: {},
+            apply_sync_fn=lambda _s: None,
+            on_role_change_fn=lambda _a: None,
+            peers_override=peers,
+            role_override="standby",
+            priority_override=90,
+            node_id_override="hub-2",
+        )
+        ha._startup_time = now - 60.0
+        ha.peer_status["hub-1"]["last_seen"] = now - 30.0  # partitioned
+        ha.peer_status["hub-3"]["last_seen"] = now - 30.0  # partitioned
+        # Isolated minority (1/3 < 2): MUST be read-only fenced and NOT promote
+        self.assertFalse(ha.can_write(now=now))
+        self.assertTrue(ha.quorum_info(now=now)["read_only_fenced"])
+        self.assertFalse(ha.evaluate_election(now=now))
+
+        # Now hub-3 is reachable (2/3 >= 2): quorum restored & hub-2 can promote
+        ha.peer_status["hub-3"]["last_seen"] = now - 1.0
+        self.assertTrue(ha.can_write(now=now))
+        self.assertTrue(ha.evaluate_election(now=now))
+
+        # 2. WireGuard UDP-over-TCP obfuscation masks WireGuard handshake magic bytes
+        secret = b"0123456789abcdef0123456789abcdef"
+        wg_pkt = b"\x01\x00\x00\x00" + b"A" * 144
+        frame = encode_obfs_frame(secret, wg_pkt)
+        self.assertNotIn(b"\x01\x00\x00\x00", frame[2:])
+        recovered = decode_obfs_frame(secret, frame[2:])
+        self.assertEqual(recovered, wg_pkt)
+
+        # 3. Custom PEM cert upload rejects malformed PEM
+        with self.assertRaises(ValueError):
+            install_custom_cert("not-a-cert", "not-a-key")
 
 
 if __name__ == "__main__":

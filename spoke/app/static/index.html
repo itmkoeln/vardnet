@@ -202,6 +202,29 @@
         </form>
       </div>
 
+      <!-- WireGuard UDP-over-TCP Obfuscation Client -->
+      <div class="hud-panel">
+        <span class="corner tl"></span><span class="corner tr"></span>
+        <span class="corner bl"></span><span class="corner br"></span>
+        <div class="panel-head">
+          <div>
+            <div class="panel-eyebrow">DPI BYPASS // RESTRICTIVE FIREWALLS</div>
+            <h2>WIREGUARD UDP-OVER-TCP OBFUSCATION</h2>
+          </div>
+          <span id="sp-obfs-tag" class="hud-tag muted">DISABLED</span>
+        </div>
+        <form id="sp-obfs-form" class="form-grid">
+          <label class="checkbox-row full-width"><input type="checkbox" id="sp-obfs-en" /><span>TUNNEL WIREGUARD OVER OBFUSCATED TCP RELAY (127.0.0.1:51829 &rarr; HUB TCP)</span></label>
+          <label class="hud-field"><span>HUB TCP HOST</span><input type="text" id="sp-obfs-host" placeholder="e.g. hub1.example.com" /></label>
+          <label class="hud-field"><span>HUB TCP PORT</span><input type="number" id="sp-obfs-port" value="8449" /></label>
+          <label class="hud-field full-width"><span>OBFUSCATION SHARED KEY</span><input type="password" id="sp-obfs-secret" placeholder="leave blank to keep current key" /></label>
+          <div class="full-width form-actions">
+            <button type="submit" class="hud-btn primary sm">APPLY TCP OBFUSCATION</button>
+            <span id="sp-obfs-msg" class="panel-note"></span>
+          </div>
+        </form>
+      </div>
+
       <!-- Spoke SSO Config -->
       <div class="hud-panel">
         <span class="corner tl"></span><span class="corner tr"></span>
@@ -241,7 +264,7 @@
       </div>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.5.2.0 "ELEKTRA ELEFANTO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.6.0.0 "FORTA FALKO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

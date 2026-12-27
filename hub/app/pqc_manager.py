@@ -12,7 +12,7 @@ KEM_PROFILES: dict[str, str] = {
     "hybrid-browser": "MLKEM1024:SecP384r1MLKEM1024:X25519MLKEM768:MLKEM768:secp384r1:X25519",
 }
 
-CERT_ALGOS = ("ecdsa-p384", "ml-dsa-87")
+CERT_ALGOS = ("ecdsa-p384", "ml-dsa-87", "custom-pem")
 
 
 def _find_openssl() -> str | None:
@@ -35,13 +35,15 @@ def get_openssl_version() -> str:
 
 
 def get_current_pqc_config() -> dict[str, Any]:
-    mode = os.getenv("PQC_MODE", "pqc-full")
-    groups = os.getenv("PQC_TLS_GROUPS", KEM_PROFILES.get(mode, KEM_PROFILES["pqc-full"]))
+    mode = os.getenv("PQC_MODE", "hybrid-browser")
+    groups = os.getenv("PQC_TLS_GROUPS", KEM_PROFILES.get(mode, KEM_PROFILES["hybrid-browser"]))
     cert_algo = os.getenv("PQC_CERT_ALGO", "ecdsa-p384")
+    cert_path = Path("/data/certs/server.crt")
     return {
         "mode": mode,
         "configured_groups": groups,
         "cert_algo": cert_algo,
+        "custom_cert_installed": cert_algo == "custom-pem" and cert_path.exists(),
         "available_modes": KEM_PROFILES,
         "available_cert_algos": list(CERT_ALGOS),
         "openssl_version": get_openssl_version(),
@@ -52,16 +54,68 @@ def apply_pqc_settings(mode: str | None = None, cert_algo: str | None = None) ->
     """Update TLS 1.3 ML-KEM groups and/or regenerate certificate (ECDSA P-384 / ML-DSA-87) + reload Nginx."""
     if mode:
         if mode not in KEM_PROFILES:
-            raise ValueError(f"Unbekannter PQC-Modus: {mode}")
+            raise ValueError(f"Unknown PQC mode: {mode}")
         os.environ["PQC_MODE"] = mode
         os.environ["PQC_TLS_GROUPS"] = KEM_PROFILES[mode]
 
     if cert_algo:
-        if cert_algo not in CERT_ALGOS:
-            raise ValueError(f"Unbekannter Zertifikats-Algorithmus: {cert_algo}")
+        if cert_algo not in ("ecdsa-p384", "ml-dsa-87"):
+            raise ValueError(f"Unknown certificate algorithm: {cert_algo}")
         os.environ["PQC_CERT_ALGO"] = cert_algo
         _regenerate_cert(cert_algo)
 
+    _render_and_reload_nginx()
+    return get_current_pqc_config()
+
+
+def install_custom_cert(cert_pem: str, key_pem: str, ca_chain_pem: str = "") -> dict[str, Any]:
+    """Validate and install a custom PEM TLS certificate (+ optional CA chain) and private key, then reload Nginx."""
+    cert_txt = (cert_pem or "").strip()
+    key_txt = (key_pem or "").strip()
+    chain_txt = (ca_chain_pem or "").strip()
+    if "-----BEGIN CERTIFICATE-----" not in cert_txt:
+        raise ValueError("Invalid certificate PEM (missing BEGIN CERTIFICATE header).")
+    if "PRIVATE KEY-----" not in key_txt:
+        raise ValueError("Invalid private key PEM (missing PRIVATE KEY header).")
+
+    cert_dir = Path("/data/certs")
+    cert_dir.mkdir(parents=True, exist_ok=True)
+    tmp_crt = cert_dir / "server.crt.tmp"
+    tmp_key = cert_dir / "server.key.tmp"
+    full_chain = f"{cert_txt}\n{chain_txt}\n" if chain_txt else f"{cert_txt}\n"
+    tmp_crt.write_text(full_chain, encoding="utf-8")
+    tmp_key.write_text(f"{key_txt}\n", encoding="utf-8")
+
+    openssl_bin = _find_openssl()
+    if openssl_bin:
+        try:
+            crt_pub = subprocess.run(
+                [openssl_bin, "x509", "-in", str(tmp_crt), "-pubkey", "-noout"],
+                capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            key_pub = subprocess.run(
+                [openssl_bin, "pkey", "-in", str(tmp_key), "-pubout"],
+                capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            if crt_pub != key_pub:
+                raise ValueError("Certificate and private key do not match.")
+        except subprocess.CalledProcessError as exc:
+            tmp_crt.unlink(missing_ok=True)
+            tmp_key.unlink(missing_ok=True)
+            raise ValueError(f"OpenSSL validation failed: {(exc.stderr or str(exc)).strip()}") from exc
+        except ValueError:
+            tmp_crt.unlink(missing_ok=True)
+            tmp_key.unlink(missing_ok=True)
+            raise
+
+    tmp_crt.replace(cert_dir / "server.crt")
+    tmp_key.replace(cert_dir / "server.key")
+    try:
+        os.chmod(cert_dir / "server.key", 0o600)
+    except OSError:
+        pass
+
+    os.environ["PQC_CERT_ALGO"] = "custom-pem"
     _render_and_reload_nginx()
     return get_current_pqc_config()
 

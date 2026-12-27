@@ -75,6 +75,7 @@ class HAManager:
         self.heartbeat_interval = float(os.getenv("HA_HEARTBEAT_INTERVAL", "2"))
         self.failover_timeout = float(os.getenv("HA_FAILOVER_TIMEOUT", "8"))
         self.auto_failback = os.getenv("HA_AUTO_FAILBACK", "true").lower() == "true"
+        self.quorum_enforced = os.getenv("HA_QUORUM_ENFORCED", "true").lower() == "true"
 
         self.peers: list[dict[str, Any]] = (
             peers_override if peers_override is not None else self._load_peers_from_env()
@@ -237,6 +238,40 @@ class HAManager:
         """Number of configured peers with strictly higher priority than this node."""
         return sum(1 for p in self.peers if int(p.get("priority", 50)) > self.priority)
 
+    def quorum_info(self, now: float | None = None) -> dict[str, Any]:
+        """Compute majority quorum state (> N/2 nodes required for config writes)."""
+        now = now if now is not None else time.time()
+        cluster_size = 1 + len(self.peers)
+        quorum_required = 1 if cluster_size <= 1 else (cluster_size // 2) + 1
+        reachable_peers = sum(
+            1
+            for pst in self.peer_status.values()
+            if pst["last_seen"] is not None and (now - pst["last_seen"]) <= self.failover_timeout
+        )
+        reachable_nodes = 1 + reachable_peers
+        in_startup_grace = (
+            cluster_size > 1
+            and all(pst["last_seen"] is None for pst in self.peer_status.values())
+            and (now - self._startup_time) < self.failover_timeout
+        )
+        has_quorum = (
+            (not self.quorum_enforced)
+            or (cluster_size <= 1)
+            or in_startup_grace
+            or (reachable_nodes >= quorum_required)
+        )
+        return {
+            "quorum_enforced": self.quorum_enforced,
+            "cluster_size": cluster_size,
+            "quorum_required": quorum_required,
+            "reachable_nodes": reachable_nodes,
+            "has_quorum": has_quorum,
+            "read_only_fenced": not has_quorum,
+        }
+
+    def can_write(self, now: float | None = None) -> bool:
+        return bool(self.quorum_info(now)["has_quorum"])
+
     def evaluate_election(self, now: float | None = None) -> bool:
         """
         Evaluate whether this standby node should promote itself to ACTIVE.
@@ -248,6 +283,11 @@ class HAManager:
         elif self.is_active or self.configured_role == "standalone":
             return False
         now = now if now is not None else time.time()
+
+        # Majority quorum guard: never promote a partitioned minority node
+        q = self.quorum_info(now)
+        if not q["has_quorum"]:
+            return False
 
         # Stagger timeout slightly by priority rank so Hub-2 (rank 1) promotes before Hub-3 (rank 2)
         rank = self._higher_priority_rank()
@@ -470,12 +510,18 @@ class HAManager:
                     "last_error": pst["last_error"],
                 }
             )
+        q = self.quorum_info(now)
         return {
             "node_id": self.node_id,
             "configured_role": self.configured_role,
             "ha_mode": self.ha_mode,
             "priority": self.priority,
-            "cluster_size": 1 + len(self.peers),
+            "cluster_size": q["cluster_size"],
+            "quorum_enforced": q["quorum_enforced"],
+            "quorum_required": q["quorum_required"],
+            "reachable_nodes": q["reachable_nodes"],
+            "has_quorum": q["has_quorum"],
+            "read_only_fenced": q["read_only_fenced"],
             "is_active": self.is_active,
             "is_config_leader": self.is_config_leader,
             "effective_state": (
