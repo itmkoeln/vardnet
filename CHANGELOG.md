@@ -7,6 +7,10 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.7.0.2] — *"Gracia Gruo"* (2026-12-27)
+### Changed
+- Polished Hub & Spoke Web UI subtexts, login taglines, README headline, and GitHub repository description to *"The Quantum-Safe Mesh Beacon — Self-Healing WireGuard Dual-Stack VPN"*.
+
 ## [2026.7.0.1] — *"Gracia Gruo"* (2026-12-27)
 ### Fixed
 - **Instant Spoke Hub-Failover Handshake:** Clear the stale ephemeral WireGuard Noise session key (`wg set wg0 peer <hub> remove` + `apply_wg_conf()`) in `spoke/app/main.py` when switching Hub endpoints so the kernel initiates a fresh handshake with the failover Hub in < 50 ms instead of waiting for the 15s rekey timer.
