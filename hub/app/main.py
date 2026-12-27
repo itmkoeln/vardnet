@@ -20,14 +20,16 @@ from pydantic import BaseModel, Field
 
 from gateway_manager import GatewayManager
 from ha_manager import HAManager
+from install_env import HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager
 from pqc_manager import apply_pqc_settings, get_current_pqc_config, install_custom_cert, issue_certbot_cert
-from sso_manager import SSOTokenManager, derive_spoke_sso_key, verify_password
+from sso_manager import SSOTokenManager, derive_spoke_sso_key, hash_password, verify_password
 from storage import StateError, StateStore, classify_cidr
 from tcp_relay import HubTCPObfuscationServer
 from wg_manager import WireGuardManager, generate_keypair, generate_psk, spokes_can_communicate
 
 DATA_PATH = Path(os.getenv("STATE_FILE", "/data/state.json"))
 WG_CONFIG_DIR = Path(os.getenv("WG_CONFIG_DIR", "/etc/wireguard"))
+env_mgr = InstallAndEnvManager(DATA_PATH.parent, HUB_EDITABLE_ENV_KEYS, component="hub")
 ADMIN_USER = os.getenv("ADMIN_USER", "admin")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "ChangeMePQC2026!")
 SESSION_SECRET = os.getenv("SESSION_SECRET") or hashlib.sha256(
@@ -184,7 +186,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Vard网 (VardNet) — Dual-Stack Hub-and-Spoke PQC Console",
-    version="2026.6.1.0",
+    version="2026.6.2.0",
     lifespan=lifespan,
 )
 
@@ -232,6 +234,18 @@ def _require_quorum_write() -> None:
 class LoginRequest(BaseModel):
     username: str
     password: str
+
+
+class SetupCompleteRequest(BaseModel):
+    install_key: str = Field(..., min_length=8)
+    username: str = Field(default="admin", min_length=1, max_length=64)
+    password: str = Field(..., min_length=8, max_length=128)
+    public_endpoint: str = ""
+    base_domain: str = ""
+
+
+class EnvUpdateRequest(BaseModel):
+    values: dict[str, Any] = Field(default_factory=dict)
 
 
 class HubUpdateRequest(BaseModel):
@@ -418,6 +432,102 @@ def _sanitized_sso() -> dict[str, Any]:
     }
 
 
+@app.post("/api/setup/complete")
+def complete_first_boot_setup(body: SetupCompleteRequest, response: Response) -> dict[str, Any]:
+    global ADMIN_USER, ADMIN_PASSWORD
+    if not env_mgr.is_setup_required():
+        raise HTTPException(status_code=409, detail="First-boot install wizard already completed.")
+    if not env_mgr.verify_and_burn_install_key(body.install_key):
+        raise HTTPException(status_code=403, detail="Invalid or already used One-Time Install Key.")
+    uname = body.username.strip() or "admin"
+    ADMIN_USER = uname
+    ADMIN_PASSWORD = body.password
+    env_updates: dict[str, Any] = {"ADMIN_USER": uname, "ADMIN_PASSWORD": body.password}
+    hub_updates: dict[str, Any] = {}
+    if body.public_endpoint.strip():
+        env_updates["WG_HUB_ENDPOINT"] = body.public_endpoint.strip()
+        hub_updates["public_endpoint"] = body.public_endpoint.strip()
+    if body.base_domain.strip():
+        env_updates["VARDNET_BASE_DOMAIN"] = body.base_domain.strip()
+        hub_updates["base_domain"] = body.base_domain.strip()
+    env_mgr.save_env_updates(env_updates)
+    # Update admin user hash in persistent SSO store
+    sso = store.get_sso()
+    users = sso.get("users") or []
+    admin_entry = next((u for u in users if u.get("role") == "admin"), None)
+    if admin_entry:
+        admin_entry["username"] = uname
+        admin_entry["password_hash"] = hash_password(body.password)
+        store.update_sso({"users": users})
+    if hub_updates:
+        store.update_hub(hub_updates)
+        _sync_wireguard()
+    _set_session_cookie(response, uname, "admin")
+    return {"ok": True, "user": uname, "setup_completed": True}
+
+
+@app.get("/api/env")
+def get_runtime_env(_user: dict[str, str] = Depends(_require_admin)) -> dict[str, Any]:
+    return {"items": env_mgr.list_env_view()}
+
+
+@app.put("/api/env")
+async def update_runtime_env(body: EnvUpdateRequest, _user: dict[str, str] = Depends(_require_admin)) -> dict[str, Any]:
+    global ADMIN_USER, ADMIN_PASSWORD
+    applied = env_mgr.save_env_updates(body.values)
+    if "ADMIN_USER" in applied:
+        ADMIN_USER = applied["ADMIN_USER"]
+    if "ADMIN_PASSWORD" in applied:
+        ADMIN_PASSWORD = applied["ADMIN_PASSWORD"]
+    # Live-apply PQC, Hub, HA, and Obfuscation settings
+    if "PQC_MODE" in applied or "PQC_CERT_ALGO" in applied:
+        try:
+            apply_pqc_settings(
+                mode=applied.get("PQC_MODE"),
+                cert_algo=applied.get("PQC_CERT_ALGO") if applied.get("PQC_CERT_ALGO") in ("ecdsa-p384", "ml-dsa-87") else None,
+            )
+        except Exception:
+            pass
+    hub_patch: dict[str, Any] = {}
+    if "WG_HUB_ENDPOINT" in applied:
+        hub_patch["public_endpoint"] = applied["WG_HUB_ENDPOINT"]
+    if "WG_HUB_FAILOVER_ENDPOINTS" in applied:
+        hub_patch["failover_endpoint"] = applied["WG_HUB_FAILOVER_ENDPOINTS"]
+    if "WG_LISTEN_PORT" in applied and applied["WG_LISTEN_PORT"].isdigit():
+        hub_patch["listen_port"] = int(applied["WG_LISTEN_PORT"])
+    if "WG_MTU" in applied and applied["WG_MTU"].isdigit():
+        hub_patch["mtu"] = int(applied["WG_MTU"])
+    if "WG_DEFAULT_DNS" in applied:
+        hub_patch["dns"] = applied["WG_DEFAULT_DNS"]
+    if "VARDNET_BASE_DOMAIN" in applied:
+        hub_patch["base_domain"] = applied["VARDNET_BASE_DOMAIN"]
+    if "VARDNET_ACME_EMAIL" in applied:
+        hub_patch["acme_email"] = applied["VARDNET_ACME_EMAIL"]
+    if "VARDNET_NPM_ENABLED" in applied:
+        hub_patch["npm_enabled"] = applied["VARDNET_NPM_ENABLED"].lower() == "true"
+    if hub_patch:
+        store.update_hub(hub_patch)
+        _sync_wireguard()
+    if "HA_HEARTBEAT_INTERVAL" in applied:
+        ha_mgr.heartbeat_interval = float(applied["HA_HEARTBEAT_INTERVAL"])
+    if "HA_FAILOVER_TIMEOUT" in applied:
+        ha_mgr.failover_timeout = float(applied["HA_FAILOVER_TIMEOUT"])
+    if "HA_AUTO_FAILBACK" in applied:
+        ha_mgr.auto_failback = applied["HA_AUTO_FAILBACK"].lower() == "true"
+    if "HA_QUORUM_ENFORCED" in applied:
+        ha_mgr.quorum_enforced = applied["HA_QUORUM_ENFORCED"].lower() == "true"
+    if "HA_SYNC_TOKEN" in applied:
+        ha_mgr.sync_token = applied["HA_SYNC_TOKEN"]
+    if any(k in applied for k in ("WG_TCP_OBFS_ENABLED", "WG_TCP_OBFS_PORT", "WG_TCP_OBFS_KEY")):
+        await tcp_relay.apply(
+            enabled=(applied["WG_TCP_OBFS_ENABLED"].lower() == "true") if "WG_TCP_OBFS_ENABLED" in applied else None,
+            port=int(applied["WG_TCP_OBFS_PORT"]) if applied.get("WG_TCP_OBFS_PORT", "").isdigit() else None,
+            secret=applied.get("WG_TCP_OBFS_KEY"),
+            wg_port=store.get_hub()["listen_port"],
+        )
+    return {"ok": True, "applied_keys": sorted(applied.keys()), "items": env_mgr.list_env_view()}
+
+
 @app.post("/api/auth/login")
 def login(body: LoginRequest, response: Response) -> dict[str, Any]:
     sso = store.get_sso()
@@ -527,9 +637,9 @@ def me(request: Request) -> dict[str, Any]:
     }
     try:
         session = _verify_session(request)
-        return {"authenticated": True, "user": session["user"], "role": session["role"], "tls": tls_info}
+        return {"authenticated": True, "setup_required": env_mgr.is_setup_required(), "user": session["user"], "role": session["role"], "tls": tls_info}
     except HTTPException:
-        return {"authenticated": False, "user": None, "role": None, "tls": tls_info}
+        return {"authenticated": False, "setup_required": env_mgr.is_setup_required(), "user": None, "role": None, "tls": tls_info}
 
 
 # ---------------------------------------------------------------------------
@@ -1391,7 +1501,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-hub", "version": "2026.6.1.0", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active, "has_quorum": ha_mgr.can_write()}
+    return {"ok": True, "app": "vardnet-hub", "version": "2026.6.2.0", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active, "has_quorum": ha_mgr.can_write(), "setup_required": env_mgr.is_setup_required()}
 
 
 @app.get("/")

@@ -7,6 +7,12 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.6.2.0] — *"Forta Falko"* (2026-12-27)
+### Added
+- **One-Time First-Boot Install Key (`VARD-XXXX-XXXX-XXXX-XXXX`):** On first startup, Hub & Spoke containers generate a cryptographically random one-time install key (printed in `docker logs`, SHA-256 hashed on disk) and present a First-Boot Setup Wizard in the Web UI (`POST /api/setup/complete`). The key is permanently burned after a single use.
+- **Live Runtime Environment Variables Editor (`GET/PUT /api/env`):** All Hub & Spoke environment variables can now be viewed (secrets masked) and edited live in the Web UI, persisted across restarts in `/data/runtime-env.json`, and immediately hot-applied to PQC, WireGuard, HA, Obfuscation, and Spoke settings.
+- **Conflict-Free Portainer Stacks (`portainer/`):** Added ready-to-deploy `portainer/vardnet-hub-stack.yml`, `portainer/vardnet-spoke-stack.yml`, and `portainer/vardnet-combined-stack.yml` (Hub + Spoke + Nginx Proxy Manager) with zero host port collisions (`8080/8443/51820/51821/8449/1194/5555` vs `8081/8444/51822/1195/5556`).
+
 ## [2026.6.1.1] — *"Forta Falko"* (2026-12-27)
 ### Fixed
 - Fixed network reference in `docker-compose.npm.yml` (`wan-net`) so `docker compose -f docker-compose.yml -f docker-compose.npm.yml config -q` validates cleanly.

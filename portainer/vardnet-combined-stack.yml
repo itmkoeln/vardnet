@@ -1,0 +1,103 @@
+# =============================================================================
+# Vard网 (VardNet) — All-in-One Portainer Stack (Hub + Spoke + Nginx Proxy Manager)
+# Guaranteed ZERO port overlaps on a single Docker host!
+#
+# Port Map:
+#   Nginx Proxy Manager : 80/tcp, 443/tcp, 81/tcp (NPM Admin)
+#   VardNet Hub         : 8080/tcp (ACME), 8443/tcp (UI), 51820/udp (wg0),
+#                         51821/udp (wg-ha), 8449/tcp (TCP-Obfs), 1194/udp (OVPN), 5555/tcp (SE)
+#   VardNet Spoke       : 8081/tcp (ACME), 8444/tcp (UI), 51822/udp (wg-direct),
+#                         1195/udp (OVPN), 5556/tcp (SE)
+# =============================================================================
+services:
+  nginx-proxy-manager:
+    image: jc21/nginx-proxy-manager:latest
+    container_name: vardnet-npm
+    restart: unless-stopped
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+      - "81:81/tcp"
+    volumes:
+      - npm-data:/data
+      - npm-letsencrypt:/etc/letsencrypt
+      - certbot-webroot:/var/www/certbot
+    networks:
+      - vardnet-edge
+
+  vardnet-hub:
+    image: ghcr.io/itmkoeln/vardnet-hub:latest
+    container_name: vardnet-hub
+    restart: unless-stopped
+    cap_add: [NET_ADMIN, SYS_MODULE]
+    devices: [/dev/net/tun:/dev/net/tun]
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    environment:
+      - PQC_MODE=${PQC_MODE:-hybrid-browser}
+      - VARDNET_BASE_DOMAIN=${VARDNET_BASE_DOMAIN:-vpn.meinedomain.hamburg}
+      - VARDNET_ACME_EMAIL=${VARDNET_ACME_EMAIL:-admin@meinedomain.hamburg}
+      - VARDNET_NPM_ENABLED=true
+      - WG_HUB_ENDPOINT=${WG_HUB_ENDPOINT:-hub-1.vpn.meinedomain.hamburg}
+    ports:
+      - "8080:80/tcp"
+      - "8443:8443/tcp"
+      - "51820:51820/udp"
+      - "51821:51821/udp"
+      - "8449:8449/tcp"
+      - "1194:1194/udp"
+      - "5555:5555/tcp"
+    volumes:
+      - vardnet-hub-data:/data
+      - vardnet-hub-wg:/etc/wireguard
+      - certbot-webroot:/var/www/certbot
+    networks:
+      - vardnet-edge
+
+  vardnet-spoke:
+    image: ghcr.io/itmkoeln/vardnet-spoke:latest
+    container_name: vardnet-spoke
+    restart: unless-stopped
+    cap_add: [NET_ADMIN, SYS_MODULE]
+    devices: [/dev/net/tun:/dev/net/tun]
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    environment:
+      - SPOKE_NAME=${SPOKE_NAME:-spoke-local}
+      - PQC_MODE=${PQC_MODE:-hybrid-browser}
+      - HUB_ENDPOINTS=${HUB_ENDPOINTS:-vardnet-hub:51820}
+      - SSO_HUB_URL=${SSO_HUB_URL:-https://hub-1.vpn.meinedomain.hamburg}
+    ports:
+      - "8081:80/tcp"
+      - "8444:8444/tcp"
+      - "51822:51822/udp"
+      - "1195:1194/udp"
+      - "5556:5555/tcp"
+    volumes:
+      - vardnet-spoke-data:/data
+      - vardnet-spoke-wg:/etc/wireguard
+      - certbot-webroot:/var/www/certbot
+    networks:
+      - vardnet-edge
+
+networks:
+  vardnet-edge:
+    driver: bridge
+    enable_ipv6: true
+
+volumes:
+  npm-data:
+  npm-letsencrypt:
+  certbot-webroot:
+  vardnet-hub-data:
+  vardnet-hub-wg:
+  vardnet-spoke-data:
+  vardnet-spoke-wg:

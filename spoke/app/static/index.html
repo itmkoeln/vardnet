@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -15,6 +15,17 @@
       <span class="corner bl"></span><span class="corner br"></span>
       <div class="panel-eyebrow">SYS.AUTH // UBUNTU 26.04 SPOKE GATEWAY</div>
       <h1 class="hud-title">VARD网 // VARDNET SPOKE</h1>
+      <form id="setup-form" class="hidden">
+        <div class="info-box" style="margin-bottom:10px;font-size:11px">
+          <strong>FIRST-BOOT SETUP:</strong> Enter the One-Time Install Key printed in <code>docker logs</code> to initialize your Spoke Admin credentials.
+        </div>
+        <label class="hud-field"><span>ONE-TIME INSTALL KEY</span><input type="text" id="setup-key" placeholder="VARD-XXXX-XXXX-XXXX-XXXX" required /></label>
+        <label class="hud-field"><span>ADMIN USERNAME</span><input type="text" id="setup-user" value="admin" required /></label>
+        <label class="hud-field"><span>NEW ADMIN PASSWORD (MIN 8 CHARS)</span><input type="password" id="setup-pass" minlength="8" required /></label>
+        <label class="hud-field"><span>SPOKE NAME (OPTIONAL)</span><input type="text" id="setup-spoke-name" placeholder="e.g. spoke-berlin" /></label>
+        <div id="setup-error" class="hud-alert alarm hidden"></div>
+        <button type="submit" class="hud-btn primary full">COMPLETE SPOKE INSTALL &gt;</button>
+      </form>
       <form id="login-form">
         <label class="hud-field"><span>OPERATOR ID</span><input type="text" id="login-user" value="admin" required /></label>
         <label class="hud-field"><span>ACCESS KEY</span><input type="password" id="login-pass" required /></label>
@@ -247,6 +258,28 @@
         </form>
       </div>
 
+      <!-- Live Runtime Environment Variables -->
+      <div class="hud-panel">
+        <span class="corner tl"></span><span class="corner tr"></span>
+        <span class="corner bl"></span><span class="corner br"></span>
+        <div class="panel-head">
+          <div>
+            <div class="panel-eyebrow">LIVE RUNTIME CONFIG // PERSISTED IN /data/runtime-env.json</div>
+            <h2>SPOKE ENVIRONMENT VARIABLES (LIVE EDITOR)</h2>
+          </div>
+          <div class="head-actions">
+            <button id="btn-sp-save-env" class="hud-btn primary sm" type="button">APPLY ENV LIVE</button>
+            <span id="sp-env-msg" class="panel-note"></span>
+          </div>
+        </div>
+        <div class="table-wrap" style="max-height:300px;overflow-y:auto">
+          <table class="hud-table">
+            <thead><tr><th>VARIABLE</th><th>VALUE</th><th>DESCRIPTION</th></tr></thead>
+            <tbody id="sp-env-tbody"><tr><td colspan="3" class="empty-cell">LOADING...</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
       <!-- Live Telemetry -->
       <div class="two-col">
         <div class="hud-panel">
@@ -264,7 +297,7 @@
       </div>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.6.1.0 "FORTA FALKO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.6.2.0 "FORTA FALKO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

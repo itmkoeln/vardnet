@@ -1,6 +1,6 @@
 # Vard网 (VardNet) — Post-Quantum WireGuard Dual-Stack Hub & Spoke Mesh
 
-> **Vard网 (VardNet)** *(Norwegian `varde` = beacon/cairn + `网` = network)* — Release **2026.6.1.0 *"Forta Falko"***
+> **Vard网 (VardNet)** *(Norwegian `varde` = beacon/cairn + `网` = network)* — Release **2026.6.2.0 *"Forta Falko"***
 >
 > Docker-based **WireGuard Dual-Stack Hub-and-Spoke** VPN platform for **IPv4 + IPv6 (ULA & GUA) LAN-to-LAN routing** on **Ubuntu 26.04 LTS**, featuring **Active/Active N-Node Hub HA (`wg-ha`)**, **Optional Direct Spoke-to-Spoke Links (`wg-direct`) with automatic Hub Failover**, **OpenVPN & SoftEther Cross-Protocol Gateways (Hub & Spokes)**, **Hub-to-Hub & Spoke SSO with RBAC**, **3D Rack & 2D Radar Telemetry Console**, **In-App Router Runbook** (Ubiquiti UDM Pro, OPNsense, FRITZ!Box, pfSense), and **Post-Quantum TLS 1.3** powered by Ubuntu 26.04's native OpenSSL 3.5.5 (**ML-KEM-1024**, **ML-KEM-768**, **ECDSA P-384**, and **ML-DSA-87**).
 
@@ -71,7 +71,15 @@ VARDNET_BASE_DOMAIN=vpn.meinedomain.hamburg VARDNET_ACME_EMAIL=admin@meinedomain
 ```
 Auto-generates Proxy Host specs (`hub-1.vpn.meinedomain.hamburg`, `spoke-berlin.vpn.meinedomain.hamburg`), serves `/.well-known/acme-challenge/` on port `80`, and enables 1-click SSO jumps from the Hub UI into every Spoke and Peer Hub.
 
-### 4. Pull Pre-Built Images from GHCR
+### 4. Portainer Stacks (Zero Port Overlap + One-Time Install Key)
+Deploy directly in **Portainer → Stacks** using the ready-to-use manifests in `portainer/`:
+- **Hub Stack:** [portainer/vardnet-hub-stack.yml](portainer/vardnet-hub-stack.yml) (`8080`, `8443`, `51820/udp`, `51821/udp`, `8449`, `1194/udp`, `5555`)
+- **Spoke Stack:** [portainer/vardnet-spoke-stack.yml](portainer/vardnet-spoke-stack.yml) (`8081`, `8444`, `51822/udp`, `1195/udp`, `5556`) — **zero port overlap** with Hub
+- **All-in-One Stack (Hub + Spoke + NPM):** [portainer/vardnet-combined-stack.yml](portainer/vardnet-combined-stack.yml)
+
+On first start, inspect `docker logs` for your **One-Time Install Key** (`VARD-XXXX-XXXX-XXXX-XXXX`), enter it once in the Web UI to set your Admin password, and edit all environment variables live inside the Web UI afterward.
+
+### 5. Pull Pre-Built Images from GHCR
 ```bash
 docker pull ghcr.io/itmkoeln/vardnet-hub:latest
 docker pull ghcr.io/itmkoeln/vardnet-spoke:latest

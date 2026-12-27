@@ -1,0 +1,57 @@
+# =============================================================================
+# Vard网 (VardNet) — Portainer Stack: SPOKE (Zero Port Overlap with Hub Stack!)
+#
+# First-Boot Security:
+#   On first start, check `docker logs vardnet-spoke` for your One-Time Install Key:
+#   >>> VARD-XXXX-XXXX-XXXX-XXXX <<<
+#   Enter it once in https://<host>:8444 to set your Spoke Admin credentials.
+#   All environment variables can be edited live inside the Web UI afterward!
+#
+# Host Ports Used (Spoke — 100% conflict-free with Hub Stack!):
+#   8081/tcp  -> Spoke Certbot ACME HTTP-01 (container :80)
+#   8444/tcp  -> Spoke PQC Web UI (HTTPS TLS 1.3)
+#   51822/udp -> Optional Direct Spoke-to-Spoke Mesh (wg-direct)
+#   1195/udp  -> Optional Spoke OpenVPN Gateway (container :1194)
+#   5556/tcp  -> Optional Spoke SoftEther Gateway (container :5555)
+# =============================================================================
+services:
+  vardnet-spoke:
+    image: ghcr.io/itmkoeln/vardnet-spoke:latest
+    container_name: vardnet-spoke
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    environment:
+      - SPOKE_NAME=${SPOKE_NAME:-spoke-site-1}
+      - SPOKE_PUBLIC_HOST=${SPOKE_PUBLIC_HOST:-spoke-site-1.vpn.example.com}
+      - PQC_MODE=${PQC_MODE:-hybrid-browser}
+      - PQC_CERT_ALGO=${PQC_CERT_ALGO:-ecdsa-p384}
+      - LAN_INTERFACE=${LAN_INTERFACE:-eth0}
+      - AUTO_FAILOVER=${AUTO_FAILOVER:-true}
+      - FAILOVER_THRESHOLD=${FAILOVER_THRESHOLD:-3}
+      - HUB_ENDPOINTS=${HUB_ENDPOINTS:-hub-1.vpn.example.com:51820}
+      - SSO_HUB_URL=${SSO_HUB_URL:-https://hub-1.vpn.example.com}
+    ports:
+      - "${SPOKE_HTTP_PORT:-8081}:80/tcp"
+      - "${SPOKE_HTTPS_PORT:-8444}:8444/tcp"
+      - "${SPOKE_DIRECT_PORT:-51822}:51822/udp"
+      - "${SPOKE_OVPN_PORT:-1195}:1194/udp"
+      - "${SPOKE_SE_PORT:-5556}:5555/tcp"
+    volumes:
+      - vardnet-spoke-data:/data
+      - vardnet-spoke-wg:/etc/wireguard
+      - vardnet-spoke-certbot:/var/www/certbot
+
+volumes:
+  vardnet-spoke-data:
+  vardnet-spoke-wg:
+  vardnet-spoke-certbot:

@@ -24,10 +24,12 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, Field
 
 from gateway_manager import SpokeGatewayManager
+from install_env import SPOKE_EDITABLE_ENV_KEYS, InstallAndEnvManager
 from sso_manager import SpokeSSOVerifier
 from tcp_relay import SpokeTCPObfuscationClient
 
 DATA_DIR = Path(os.getenv("SPOKE_DATA_DIR", "/data"))
+env_mgr = InstallAndEnvManager(DATA_DIR, SPOKE_EDITABLE_ENV_KEYS, component="spoke")
 WG_CONF_PATH = DATA_DIR / "wg0.conf"
 SETTINGS_PATH = DATA_DIR / "spoke-settings.json"
 WG_IFACE = os.getenv("WG_INTERFACE", "wg0")
@@ -608,7 +610,7 @@ async def lifespan(_app: FastAPI):
     await controller.stop()
 
 
-app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.6.1.0", lifespan=lifespan)
+app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.6.2.0", lifespan=lifespan)
 
 
 def _set_cookie(response: Response, username: str, role: str = "admin") -> None:
@@ -707,6 +709,84 @@ class SpokeImportReq(BaseModel):
 # ---------------------------------------------------------------------------
 # Auth & Spoke SSO Endpoints
 # ---------------------------------------------------------------------------
+class SpokeSetupCompleteReq(BaseModel):
+    install_key: str = Field(..., min_length=8)
+    username: str = Field(default="admin", min_length=1, max_length=64)
+    password: str = Field(..., min_length=8, max_length=128)
+    spoke_name: str = ""
+
+
+class SpokeEnvUpdateReq(BaseModel):
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/api/setup/complete")
+def complete_spoke_setup(body: SpokeSetupCompleteReq, response: Response) -> dict[str, Any]:
+    global ADMIN_USER, ADMIN_PASSWORD
+    if not env_mgr.is_setup_required():
+        raise HTTPException(status_code=409, detail="First-boot install wizard already completed.")
+    if not env_mgr.verify_and_burn_install_key(body.install_key):
+        raise HTTPException(status_code=403, detail="Invalid or already used One-Time Install Key.")
+    uname = body.username.strip() or "admin"
+    ADMIN_USER = uname
+    ADMIN_PASSWORD = body.password
+    updates: dict[str, Any] = {"SPOKE_ADMIN_USER": uname, "SPOKE_ADMIN_PASSWORD": body.password}
+    if body.spoke_name.strip():
+        updates["SPOKE_NAME"] = body.spoke_name.strip()
+        controller.settings["spoke_name"] = body.spoke_name.strip()
+        _save_settings(controller.settings)
+    env_mgr.save_env_updates(updates)
+    _set_cookie(response, uname, "admin")
+    return {"ok": True, "user": uname, "setup_completed": True}
+
+
+@app.get("/api/env")
+def get_spoke_env(_u: str = Depends(_verify_session)) -> dict[str, Any]:
+    return {"items": env_mgr.list_env_view()}
+
+
+@app.put("/api/env")
+async def update_spoke_env(body: SpokeEnvUpdateReq, _u: str = Depends(_verify_session)) -> dict[str, Any]:
+    global ADMIN_USER, ADMIN_PASSWORD
+    applied = env_mgr.save_env_updates(body.values)
+    if "SPOKE_ADMIN_USER" in applied:
+        ADMIN_USER = applied["SPOKE_ADMIN_USER"]
+    if "SPOKE_ADMIN_PASSWORD" in applied:
+        ADMIN_PASSWORD = applied["SPOKE_ADMIN_PASSWORD"]
+    if "SPOKE_NAME" in applied:
+        controller.settings["spoke_name"] = applied["SPOKE_NAME"]
+    if "SPOKE_PUBLIC_HOST" in applied:
+        controller.settings["public_host"] = applied["SPOKE_PUBLIC_HOST"]
+    if "LAN_INTERFACE" in applied:
+        controller.settings["lan_interface"] = applied["LAN_INTERFACE"]
+    if "ENABLE_NAT" in applied:
+        controller.settings["nat_masquerade"] = applied["ENABLE_NAT"].lower() == "true"
+    if "HUB_ENDPOINTS" in applied:
+        controller.settings["hub_endpoints"] = [x.strip() for x in applied["HUB_ENDPOINTS"].split(",") if x.strip()]
+    if "HUB_PROBE_IP_V4" in applied:
+        controller.settings["probe_ip_v4"] = applied["HUB_PROBE_IP_V4"]
+    if "HUB_PROBE_IP_V6" in applied:
+        controller.settings["probe_ip_v6"] = applied["HUB_PROBE_IP_V6"]
+    if "AUTO_FAILOVER" in applied:
+        controller.settings["auto_failover"] = applied["AUTO_FAILOVER"].lower() == "true"
+    if "FAILOVER_THRESHOLD" in applied and applied["FAILOVER_THRESHOLD"].isdigit():
+        controller.settings["failover_threshold"] = int(applied["FAILOVER_THRESHOLD"])
+    if "SSO_HUB_URL" in applied:
+        controller.settings["sso"]["hub_url"] = applied["SSO_HUB_URL"]
+    if "SPOKE_SSO_ENABLED" in applied:
+        controller.settings["sso"]["enabled"] = applied["SPOKE_SSO_ENABLED"].lower() == "true"
+    _save_settings(controller.settings)
+    if any(k in applied for k in ("WG_TCP_OBFS_ENABLED", "WG_TCP_OBFS_HOST", "WG_TCP_OBFS_PORT", "WG_TCP_OBFS_KEY")):
+        await tcp_relay.apply(
+            enabled=(applied["WG_TCP_OBFS_ENABLED"].lower() == "true") if "WG_TCP_OBFS_ENABLED" in applied else None,
+            remote_host=applied.get("WG_TCP_OBFS_HOST"),
+            remote_port=int(applied["WG_TCP_OBFS_PORT"]) if applied.get("WG_TCP_OBFS_PORT", "").isdigit() else None,
+            secret=applied.get("WG_TCP_OBFS_KEY"),
+        )
+    controller.apply_wg_conf()
+    return {"ok": True, "applied_keys": sorted(applied.keys()), "items": env_mgr.list_env_view()}
+
+
 @app.post("/api/auth/login")
 def login(body: LoginReq, response: Response) -> dict[str, Any]:
     if not (hmac.compare_digest(body.username, ADMIN_USER) and hmac.compare_digest(body.password, ADMIN_PASSWORD)):
@@ -750,9 +830,9 @@ def me(request: Request) -> dict[str, Any]:
     sso_pub = controller.sanitized_sso()
     try:
         user = _verify_session(request)
-        return {"authenticated": True, "user": user, "sso": sso_pub}
+        return {"authenticated": True, "setup_required": env_mgr.is_setup_required(), "user": user, "sso": sso_pub}
     except HTTPException:
-        return {"authenticated": False, "user": None, "sso": sso_pub}
+        return {"authenticated": False, "setup_required": env_mgr.is_setup_required(), "user": None, "sso": sso_pub}
 
 
 @app.put("/api/sso")
@@ -1132,7 +1212,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-spoke", "version": "2026.6.1.0", "spoke_name": SPOKE_NAME, "live": controller.live_mode}
+    return {"ok": True, "app": "vardnet-spoke", "version": "2026.6.2.0", "spoke_name": SPOKE_NAME, "live": controller.live_mode, "setup_required": env_mgr.is_setup_required()}
 
 
 @app.get("/")

@@ -537,6 +537,43 @@ class TestWireGuardPQCHub(unittest.TestCase):
         with self.assertRaises(ValueError):
             issue_certbot_cert("hub-1.vpn.meinedomain.hamburg", "not-an-email")
 
+    def test_one_time_install_key_burn_and_live_runtime_env_persistence(self) -> None:
+        import os
+        from install_env import HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            old_skip = os.environ.pop("SKIP_INSTALL_WIZARD", None)
+            try:
+                mgr = InstallAndEnvManager(tmp, HUB_EDITABLE_ENV_KEYS, component="hub")
+                self.assertTrue(mgr.is_setup_required())
+                key = mgr.plaintext_install_key
+                self.assertIsNotNone(key)
+                self.assertTrue(key.startswith("VARD-"))
+
+                # Wrong key rejected
+                self.assertFalse(mgr.verify_and_burn_install_key("VARD-0000-0000-0000-0000"))
+                self.assertTrue(mgr.is_setup_required())
+
+                # Valid key accepted once and permanently burned
+                self.assertTrue(mgr.verify_and_burn_install_key(key))
+                self.assertFalse(mgr.is_setup_required())
+                self.assertFalse(mgr.verify_and_burn_install_key(key))
+
+                # Live env updates persist across manager reloads and mask secrets
+                applied = mgr.save_env_updates(
+                    {"VARDNET_BASE_DOMAIN": "vpn.meinedomain.hamburg", "HA_SYNC_TOKEN": "SuperSecretSync!"}
+                )
+                self.assertIn("VARDNET_BASE_DOMAIN", applied)
+                mgr2 = InstallAndEnvManager(tmp, HUB_EDITABLE_ENV_KEYS, component="hub")
+                self.assertFalse(mgr2.is_setup_required())
+                view = {it["key"]: it for it in mgr2.list_env_view()}
+                self.assertEqual(view["VARDNET_BASE_DOMAIN"]["value"], "vpn.meinedomain.hamburg")
+                self.assertEqual(view["HA_SYNC_TOKEN"]["value"], "********")
+            finally:
+                if old_skip is not None:
+                    os.environ["SKIP_INSTALL_WIZARD"] = old_skip
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

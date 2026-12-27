@@ -124,6 +124,7 @@ async function refresh() {
       document.getElementById("sp-obfs-port").value = st.obfs.remote_port || 8449;
     }
   }
+  renderSpokeEnv();
 }
 
 window.toggleSpDl = async (id, enabled) => { await api(`/api/direct-links/${id}`, { method: "PUT", body: JSON.stringify({ enabled }) }); refresh(); };
@@ -135,6 +136,19 @@ let spokeSsoMeta = null;
 async function init() {
   const me = await fetch("/api/auth/me", { credentials: "same-origin" }).then((r) => r.json());
   spokeSsoMeta = me.sso || null;
+  const setupForm = document.getElementById("setup-form");
+  const loginForm = document.getElementById("login-form");
+  if (me.setup_required && setupForm && loginForm) {
+    setupForm.classList.remove("hidden");
+    loginForm.classList.add("hidden");
+    document.getElementById("login-view").classList.remove("hidden");
+    document.getElementById("app-view").classList.add("hidden");
+    return;
+  }
+  if (setupForm && loginForm) {
+    setupForm.classList.add("hidden");
+    loginForm.classList.remove("hidden");
+  }
   if (me.authenticated) {
     document.getElementById("login-view").classList.add("hidden");
     document.getElementById("app-view").classList.remove("hidden");
@@ -148,6 +162,61 @@ async function init() {
     }
   }
 }
+
+document.getElementById("setup-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errEl = document.getElementById("setup-error");
+  errEl.classList.add("hidden");
+  try {
+    await api("/api/setup/complete", {
+      method: "POST",
+      body: JSON.stringify({
+        install_key: document.getElementById("setup-key").value.trim(),
+        username: document.getElementById("setup-user").value.trim(),
+        password: document.getElementById("setup-pass").value,
+        spoke_name: document.getElementById("setup-spoke-name").value.trim(),
+      }),
+    });
+    init();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove("hidden");
+  }
+});
+
+async function renderSpokeEnv() {
+  const tbody = document.getElementById("sp-env-tbody");
+  if (!tbody || document.activeElement?.closest("#sp-env-tbody")) return;
+  try {
+    const data = await api("/api/env");
+    tbody.innerHTML = (data.items || [])
+      .map(
+        (it) => `
+      <tr>
+        <td class="mono"><strong>${it.key}</strong></td>
+        <td><input type="${it.is_secret ? "password" : "text"}" class="sp-env-input" data-env-key="${it.key}" value="${String(it.value || "").replace(/"/g, "&quot;")}" style="width:100%;font-family:var(--font-mono);font-size:11px;padding:4px 6px" /></td>
+        <td class="panel-note">${it.description}</td>
+      </tr>`
+      )
+      .join("");
+  } catch {}
+}
+
+document.getElementById("btn-sp-save-env")?.addEventListener("click", async () => {
+  const msg = document.getElementById("sp-env-msg");
+  msg.textContent = "APPLYING...";
+  const values = {};
+  document.querySelectorAll("#sp-env-tbody .sp-env-input").forEach((el) => {
+    values[el.dataset.envKey] = el.value;
+  });
+  try {
+    const res = await api("/api/env", { method: "PUT", body: JSON.stringify({ values }) });
+    msg.textContent = `APPLIED ${(res.applied_keys || []).length} VARS LIVE.`;
+    refresh();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
 
 document.getElementById("btn-spoke-sso-login").addEventListener("click", () => {
   if (!spokeSsoMeta?.hub_url) return;

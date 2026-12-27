@@ -1,0 +1,62 @@
+# =============================================================================
+# Vard网 (VardNet) — Portainer Stack: HUB (Zero Port Overlap with Spoke Stack)
+#
+# First-Boot Security:
+#   On first start, check `docker logs vardnet-hub` for your One-Time Install Key:
+#   >>> VARD-XXXX-XXXX-XXXX-XXXX <<<
+#   Enter it once in https://<host>:8443 to set your Admin credentials.
+#   All environment variables can be edited live inside the Web UI afterward!
+#
+# Host Ports Used (Hub):
+#   8080/tcp  -> Certbot ACME HTTP-01 (container :80)
+#   8443/tcp  -> Hub PQC Web UI (HTTPS TLS 1.3)
+#   51820/udp -> WireGuard Hub Tunnel (wg0)
+#   51821/udp -> HA Hub-to-Hub Full Mesh (wg-ha)
+#   8449/tcp  -> Optional WireGuard UDP-over-TCP Obfuscation Relay
+#   1194/udp  -> Optional Hub OpenVPN Gateway
+#   5555/tcp  -> Optional Hub SoftEther Gateway
+# =============================================================================
+services:
+  vardnet-hub:
+    image: ghcr.io/itmkoeln/vardnet-hub:latest
+    container_name: vardnet-hub
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    environment:
+      - PQC_MODE=${PQC_MODE:-hybrid-browser}
+      - PQC_CERT_ALGO=${PQC_CERT_ALGO:-ecdsa-p384}
+      - WG_HUB_ENDPOINT=${WG_HUB_ENDPOINT:-hub-1.vpn.example.com}
+      - VARDNET_BASE_DOMAIN=${VARDNET_BASE_DOMAIN:-vpn.example.com}
+      - VARDNET_ACME_EMAIL=${VARDNET_ACME_EMAIL:-admin@example.com}
+      - HA_ROLE=${HA_ROLE:-standalone}
+      - HA_MODE=${HA_MODE:-active-active}
+      - HA_NODE_ID=${HA_NODE_ID:-hub-1}
+      - HA_PRIORITY=${HA_PRIORITY:-100}
+      - HA_QUORUM_ENFORCED=${HA_QUORUM_ENFORCED:-true}
+    ports:
+      - "${HUB_HTTP_PORT:-8080}:80/tcp"
+      - "${HUB_HTTPS_PORT:-8443}:8443/tcp"
+      - "${HUB_WG_PORT:-51820}:51820/udp"
+      - "${HUB_HA_PORT:-51821}:51821/udp"
+      - "${HUB_OBFS_PORT:-8449}:8449/tcp"
+      - "${HUB_OVPN_PORT:-1194}:1194/udp"
+      - "${HUB_SE_PORT:-5555}:5555/tcp"
+    volumes:
+      - vardnet-hub-data:/data
+      - vardnet-hub-wg:/etc/wireguard
+      - vardnet-hub-certbot:/var/www/certbot
+
+volumes:
+  vardnet-hub-data:
+  vardnet-hub-wg:
+  vardnet-hub-certbot:

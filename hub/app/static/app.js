@@ -75,6 +75,18 @@ function showApp() {
 async function initAuth() {
   try {
     const info = await fetch("/api/auth/me", { credentials: "same-origin" }).then((r) => r.json());
+    const setupForm = document.getElementById("setup-form");
+    const loginForm = document.getElementById("login-form");
+    if (info.setup_required && setupForm && loginForm) {
+      setupForm.classList.remove("hidden");
+      loginForm.classList.add("hidden");
+      showLogin(info.tls);
+      return;
+    }
+    if (setupForm && loginForm) {
+      setupForm.classList.add("hidden");
+      loginForm.classList.remove("hidden");
+    }
     if (info.authenticated) showApp();
     else showLogin(info.tls);
   } catch {
@@ -104,6 +116,7 @@ async function refreshAll() {
     renderRunbook();
     renderSSOPanel();
     renderNpmPanel();
+    renderRuntimeEnv();
   } catch (err) {
     console.error("Telemetry sync error:", err);
   }
@@ -1973,6 +1986,64 @@ document.getElementById("certbot-form")?.addEventListener("submit", async (e) =>
       }),
     });
     msg.textContent = `CERTBOT ISSUED FOR ${res.acme_domain} & NGINX RELOADED!`;
+    await refreshAll();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("setup-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errEl = document.getElementById("setup-error");
+  errEl.classList.add("hidden");
+  try {
+    await api("/api/setup/complete", {
+      method: "POST",
+      body: JSON.stringify({
+        install_key: document.getElementById("setup-key").value.trim(),
+        username: document.getElementById("setup-user").value.trim(),
+        password: document.getElementById("setup-pass").value,
+        public_endpoint: document.getElementById("setup-endpoint").value.trim(),
+        base_domain: document.getElementById("setup-domain").value.trim(),
+      }),
+    });
+    initAuth();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove("hidden");
+  }
+});
+
+async function renderRuntimeEnv() {
+  const tbody = document.getElementById("hub-env-tbody");
+  if (!tbody || document.activeElement?.closest("#hub-env-tbody")) return;
+  try {
+    const data = await api("/api/env");
+    tbody.innerHTML = (data.items || [])
+      .map(
+        (it) => `
+      <tr>
+        <td class="mono"><strong>${escapeHtml(it.key)}</strong>${it.persisted ? ' <span class="hud-tag cyan">SAVED</span>' : ""}</td>
+        <td><input type="${it.is_secret ? "password" : "text"}" class="env-input" data-env-key="${escapeHtml(it.key)}" value="${escapeHtml(it.value)}" placeholder="${it.is_secret ? "leave unchanged" : ""}" style="width:100%;font-family:var(--font-mono);font-size:11px;padding:4px 6px" /></td>
+        <td class="panel-note">${escapeHtml(it.description)}</td>
+      </tr>`
+      )
+      .join("");
+  } catch {
+    // non-admin viewers do not see env secrets
+  }
+}
+
+document.getElementById("btn-save-env")?.addEventListener("click", async () => {
+  const msg = document.getElementById("env-save-msg");
+  msg.textContent = "APPLYING LIVE...";
+  const values = {};
+  document.querySelectorAll("#hub-env-tbody .env-input").forEach((el) => {
+    values[el.dataset.envKey] = el.value;
+  });
+  try {
+    const res = await api("/api/env", { method: "PUT", body: JSON.stringify({ values }) });
+    msg.textContent = `APPLIED ${(res.applied_keys || []).length} VARIABLES LIVE.`;
     await refreshAll();
   } catch (err) {
     msg.textContent = `ERR: ${err.message}`;
