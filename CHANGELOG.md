@@ -7,6 +7,10 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.6.1.1] — *"Forta Falko"* (2026-12-27)
+### Fixed
+- Fixed network reference in `docker-compose.npm.yml` (`wan-net`) so `docker compose -f docker-compose.yml -f docker-compose.npm.yml config -q` validates cleanly.
+
 ## [2026.6.1.0] — *"Forta Falko"* (2026-12-27)
 ### Added
 - **Hub & Spoke Subdomains (`e.g. hub-1.vpn.meinedomain.hamburg`, `spoke-berlin.vpn.meinedomain.hamburg`):** Configure `base_domain`, `acme_email`, and `npm_enabled` in Hub Config to auto-populate Hub & Spoke FQDNs and SSO Web UI URLs.
