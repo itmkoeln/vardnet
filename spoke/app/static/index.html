@@ -81,7 +81,7 @@
           <form id="ping-form" class="form-grid">
             <label class="hud-field full-width">
               <span>TARGET IP (IPV4 / IPV6 ULA / IPV6 GUA)</span>
-              <input type="text" id="ping-target" placeholder="172.30.20.10 oder fd00:20::10 oder 2001:db8:20::10" required />
+              <input type="text" id="ping-target" placeholder="172.30.20.10 or fd00:20::10 or 2001:db8:20::10" required />
             </label>
             <div class="full-width form-actions">
               <button type="submit" class="hud-btn primary">EXECUTE PING &gt;</button>
@@ -126,7 +126,7 @@
             <span id="sp-ovpn-tag" class="hud-tag muted">DISABLED</span>
           </div>
           <form id="sp-ovpn-form" class="form-grid">
-            <label class="checkbox-row full-width"><input type="checkbox" id="sp-ovpn-en" /><span>OPENVPN AM SPOKE AKTIVIEREN (ROUTET ZU LAN &amp; WG0)</span></label>
+            <label class="checkbox-row full-width"><input type="checkbox" id="sp-ovpn-en" /><span>ENABLE OPENVPN ON SPOKE (ROUTES TO LAN &amp; WG0)</span></label>
             <label class="hud-field"><span>PORT</span><input type="number" id="sp-ovpn-port" value="1194" /></label>
             <label class="hud-field"><span>PROTO</span><input type="text" id="sp-ovpn-proto" value="udp" /></label>
             <label class="hud-field"><span>POOL IPV4</span><input type="text" id="sp-ovpn-v4" value="10.200.0.0/24" /></label>
@@ -155,7 +155,7 @@
             <span id="sp-se-tag" class="hud-tag muted">DISABLED</span>
           </div>
           <form id="sp-se-form" class="form-grid">
-            <label class="checkbox-row full-width"><input type="checkbox" id="sp-se-en" /><span>SOFTETHER AM SPOKE AKTIVIEREN (ROUTET ZU LAN &amp; WG0)</span></label>
+            <label class="checkbox-row full-width"><input type="checkbox" id="sp-se-en" /><span>ENABLE SOFTETHER ON SPOKE (ROUTES TO LAN &amp; WG0)</span></label>
             <label class="hud-field"><span>VIRTUAL HUB</span><input type="text" id="sp-se-vhub" value="SPOKE_HUB" /></label>
             <label class="hud-field"><span>PORT</span><input type="number" id="sp-se-port" value="5555" /></label>
             <label class="hud-field"><span>POOL IPV4</span><input type="text" id="sp-se-v4" value="10.210.0.0/24" /></label>
@@ -188,13 +188,13 @@
         </div>
         <div id="sp-dl-list" style="margin-bottom:12px"></div>
         <form id="sp-dl-form" class="form-grid">
-          <label class="hud-field"><span>PARTNER SPOKE NAME</span><input type="text" id="sp-dl-name" placeholder="z.B. spoke-munich" required /></label>
-          <label class="hud-field"><span>PARTNER ENDPOINT (IP:PORT)</span><input type="text" id="sp-dl-ep" placeholder="z.B. 192.168.10.12:51822" required /></label>
+          <label class="hud-field"><span>PARTNER SPOKE NAME</span><input type="text" id="sp-dl-name" placeholder="e.g. spoke-munich" required /></label>
+          <label class="hud-field"><span>PARTNER ENDPOINT (IP:PORT)</span><input type="text" id="sp-dl-ep" placeholder="e.g. 192.168.10.12:51822" required /></label>
           <label class="hud-field"><span>PARTNER PUBLIC KEY</span><input type="text" id="sp-dl-pub" placeholder="Base64 WireGuard PublicKey" required /></label>
           <label class="hud-field"><span>PARTNER LAN SUBNETS (CSV)</span><input type="text" id="sp-dl-subnets" placeholder="172.30.20.0/24, fd00:20::/64" required /></label>
           <label class="hud-field"><span>LOCAL / PARTNER DIRECT IP V4</span><input type="text" id="sp-dl-ips" value="10.220.0.1, 10.220.0.2" required /></label>
-          <label class="hud-field"><span>SHARED PSK (OPTIONAL)</span><input type="text" id="sp-dl-psk" placeholder="optionaler WireGuard PSK" /></label>
-          <label class="checkbox-row full-width"><input type="checkbox" id="sp-dl-fb" checked /><span>AUTOMATISCHES FAILOVER ÜBER HA-HUBS (WG0) WENN DIRECT-LINK AUSFÄLLT</span></label>
+          <label class="hud-field"><span>SHARED PSK (OPTIONAL)</span><input type="text" id="sp-dl-psk" placeholder="optional WireGuard PSK" /></label>
+          <label class="checkbox-row full-width"><input type="checkbox" id="sp-dl-fb" checked /><span>AUTOMATIC FAILOVER VIA HA HUBS (WG0) IF DIRECT LINK DROPS</span></label>
           <div class="full-width form-actions">
             <button type="submit" class="hud-btn primary sm">+ ADD DIRECT LINK</button>
             <span id="sp-dl-msg" class="panel-note"></span>
@@ -209,14 +209,14 @@
         <div class="panel-head">
           <div>
             <div class="panel-eyebrow">HUB-TRUSTED SINGLE SIGN-ON</div>
-            <h2>SPOKE SSO KONFIGURATION</h2>
+            <h2>SPOKE SSO CONFIGURATION</h2>
           </div>
           <span id="sp-sso-fp" class="hud-tag cyan">KEY: —</span>
         </div>
         <form id="sp-sso-form" class="form-grid">
-          <label class="checkbox-row full-width"><input type="checkbox" id="sp-sso-en" checked /><span>HUB-SPOKE SSO AKTIVIERT</span></label>
+          <label class="checkbox-row full-width"><input type="checkbox" id="sp-sso-en" checked /><span>HUB-SPOKE SSO ENABLED</span></label>
           <label class="hud-field"><span>HUB SSO URL</span><input type="text" id="sp-sso-url" placeholder="https://hub1.example.com:8443" /></label>
-          <label class="hud-field"><span>SPOKE SSO SHARED KEY (AUS HUB BUNDLE)</span><input type="password" id="sp-sso-key" placeholder="leer lassen um aktuellen Key zu behalten" /></label>
+          <label class="hud-field"><span>SPOKE SSO SHARED KEY (FROM HUB BUNDLE)</span><input type="password" id="sp-sso-key" placeholder="leave blank to keep current key" /></label>
           <div class="full-width form-actions">
             <button type="submit" class="hud-btn primary sm">SAVE SSO</button>
             <span id="sp-sso-msg" class="panel-note"></span>
@@ -241,7 +241,7 @@
       </div>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.5.1.0 "ELEKTRA ELEFANTO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.5.2.0 "ELEKTRA ELEFANTO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

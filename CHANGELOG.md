@@ -7,6 +7,12 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.5.2.0] — *"Elektra Elefanto"* (2026-12-27)
+### Added
+- **Full English UI & Documentation:** Translated all Hub & Spoke Web UI panels (including the Ubiquiti UDM Pro, OPNsense, FRITZ!Box & pfSense Router Runbooks and Direct Spoke-to-Spoke panels) and `README.md` into English, removing all remaining legacy branding.
+- **Native Docker `HEALTHCHECK` & OCI Labels:** Added native PQC TLS 1.3 `/healthz` `HEALTHCHECK` instructions, OCI image metadata labels, and `51822/udp` (`wg-direct`) `EXPOSE` to `hub/Dockerfile` and `spoke/Dockerfile`, plus `docker compose config -q` validation in GitHub Actions CI.
+- **Audited `THIRD_PARTY_LICENSES.md`:** Documented all direct and transitive Python dependencies audited from the Ubuntu 26.04 `/opt/venv` (`pydantic-core`, `anyio`, `httpcore`, `h11`, `certifi`, `idna`, `click`, `annotated-types`, `annotated-doc`, `typing-extensions`, `typing-inspection`, `opentelemetry-api`) and all Ubuntu 26.04 APT packages (`tcpdump`, `gettext-base`, `ca-certificates`, etc.).
+
 ## [2026.5.1.0] — *"Elektra Elefanto"* (2026-12-27)
 ### Added
 - **Optional Direct Spoke-to-Spoke Links (Same-Site Mesh + Automatic Hub Failover):** Co-located Spokes can now optionally establish a direct WireGuard tunnel (`wg-direct`, UDP `:51822`, default metric `50`) directly between two Spoke containers, with automatic kernel-route failover over the HA Hubs (`wg0`, metric `200`) if the direct link drops and automatic failback on recovery.

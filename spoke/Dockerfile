@@ -1,7 +1,13 @@
 # =============================================================================
-# Retkerno Spoke — Ubuntu 26.04 LTS (native OpenSSL 3.5.5: ML-KEM-1024/768, ML-DSA-87)
+# Vard网 (VardNet) Spoke — Ubuntu 26.04 LTS (native OpenSSL 3.5.5: ML-KEM-1024/768, ML-DSA-87)
 # =============================================================================
 FROM ubuntu:26.04
+
+LABEL org.opencontainers.image.title="VardNet Spoke" \
+      org.opencontainers.image.description="Post-Quantum WireGuard Dual-Stack Spoke with Multi-Hub Failover, Direct Mesh & Gateways" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.authors="Thomas Müller (itm)" \
+      org.opencontainers.image.source="https://github.com/itmkoeln/vardnet"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -35,9 +41,12 @@ COPY nginx/nginx.conf.template /etc/nginx/nginx.conf.template
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# 8444/tcp: PQC Spoke Web UI | 1194/udp: OpenVPN | 5555/tcp: SoftEther
-EXPOSE 8444/tcp 1194/udp 5555/tcp
+# 8444/tcp: PQC Spoke Web UI | 51822/udp: Optional WG-Direct | 1194/udp: OpenVPN | 5555/tcp: SoftEther
+EXPOSE 8444/tcp 51822/udp 1194/udp 5555/tcp
 
 VOLUME ["/data", "/etc/wireguard"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD /opt/venv/bin/python -c "import urllib.request,ssl; ctx=ssl._create_unverified_context(); urllib.request.urlopen('https://127.0.0.1:8444/healthz', context=ctx, timeout=3)" || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]

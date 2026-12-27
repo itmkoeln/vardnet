@@ -104,7 +104,7 @@ async function refresh() {
             const col = rt.state === "DIRECT_ACTIVE" ? "cyan" : rt.state === "FAILOVER_HUB" ? "amber" : "muted";
             const rtt = rt.rtt_ms != null ? ` · ${rt.rtt_ms}ms` : "";
             return `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);gap:8px;flex-wrap:wrap">
-              <div><strong>${dl.name || dl.partner_spoke_name}</strong> <span class="hud-tag ${col}">${rt.state || "PENDING"}${rtt}</span><div class="panel-note">${dl.partner_endpoint} · Pfad: ${rt.active_path || "HUB (wg0)"}</div></div>
+              <div><strong>${dl.name || dl.partner_spoke_name}</strong> <span class="hud-tag ${col}">${rt.state || "PENDING"}${rtt}</span><div class="panel-note">${dl.partner_endpoint} · Path: ${rt.active_path || "HUB (wg0)"}</div></div>
               <div style="display:flex;gap:6px">
                 <button class="hud-btn ghost sm" onclick="toggleSpDl('${dl.id}', ${!dl.enabled})">${dl.enabled ? "DISABLE" : "ENABLE"}</button>
                 <button class="hud-btn danger sm" onclick="delSpDl('${dl.id}')">DEL</button>
@@ -112,7 +112,7 @@ async function refresh() {
             </div>`;
           })
           .join("")
-      : `<div class="panel-note">Keine optionalen Direct-Links aktiv (Standard: Routing über HA-Hubs).</div>`;
+      : `<div class="panel-note">No optional direct links active (default: routing via HA Hubs).</div>`;
   }
 }
 
@@ -301,7 +301,7 @@ document.getElementById("btn-export-spoke").addEventListener("click", async () =
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `retkerno-spoke-${data.spoke_name || "backup"}.json`;
+  a.download = `vardnet-spoke-${data.spoke_name || "backup"}.json`;
   a.click();
 });
 
@@ -348,7 +348,7 @@ if (spDlForm) {
           enabled: true,
         }),
       });
-      msg.textContent = "DIRECT-LINK AKTIVIERT (WG-DIRECT + HUB FAILOVER).";
+      msg.textContent = "DIRECT LINK ACTIVATED (WG-DIRECT + HUB FAILOVER).";
       spDlForm.reset();
       document.getElementById("sp-dl-ips").value = "10.220.0.1, 10.220.0.2";
       document.getElementById("sp-dl-fb").checked = true;

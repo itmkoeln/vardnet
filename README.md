@@ -1,81 +1,104 @@
-# Vard网 (VardNet) — Post-Quantum WireGuard Hub & Spoke Mesh (Ubuntu 26.04 LTS)
+# Vard网 (VardNet) — Post-Quantum WireGuard Dual-Stack Hub & Spoke Mesh
 
-> **Vard网 (VardNet)** *(Norwegisch `varde` = Leuchtfeuer + `网` = Netz)* — Version **2026.5.1.0 *"Elektra Elefanto"***
-> Docker-basierte **WireGuard Dual-Stack Hub-and-Spoke**-Plattform für **IPv4 + IPv6 (ULA & GUA) LAN-to-LAN Routing** auf **Ubuntu 26.04 LTS**, mit **Active/Active N-Node Hub-HA (`wg-ha`)**, **OpenVPN- & SoftEther-Cross-Protocol-Gateways (Hub & Spokes)**, **Hub-zu-Hub & Spoke-SSO**, **3D-Rack- & 2D-Radar-Web-Konsole**, **In-App Router-Runbook** (UDM Pro, OPNsense, FRITZ!Box, pfSense) und **Post-Quantum TLS 1.3** (Ubuntu 26.04 natives OpenSSL 3.5.5: **ML-KEM-1024**, **ML-KEM-768**, **ECDSA P-384** und **ML-DSA-87**).
+> **Vard网 (VardNet)** *(Norwegian `varde` = beacon/cairn + `网` = network)* — Release **2026.5.2.0 *"Elektra Elefanto"***
+>
+> Docker-based **WireGuard Dual-Stack Hub-and-Spoke** VPN platform for **IPv4 + IPv6 (ULA & GUA) LAN-to-LAN routing** on **Ubuntu 26.04 LTS**, featuring **Active/Active N-Node Hub HA (`wg-ha`)**, **Optional Direct Spoke-to-Spoke Links (`wg-direct`) with automatic Hub Failover**, **OpenVPN & SoftEther Cross-Protocol Gateways (Hub & Spokes)**, **Hub-to-Hub & Spoke SSO with RBAC**, **3D Rack & 2D Radar Telemetry Console**, **In-App Router Runbook** (Ubiquiti UDM Pro, OPNsense, FRITZ!Box, pfSense), and **Post-Quantum TLS 1.3** powered by Ubuntu 26.04's native OpenSSL 3.5.5 (**ML-KEM-1024**, **ML-KEM-768**, **ECDSA P-384**, and **ML-DSA-87**).
 
-- **Lizenz:** MIT License — Copyright © 2026 Thomas Müller (itm) (siehe [LICENSE](LICENSE))
-- **Third-Party-Lizenzen:** [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
-- **Changelog & Milestones:** [CHANGELOG.md](CHANGELOG.md)
+- **License:** MIT License — Copyright © 2026 Thomas Müller (itm) (see [LICENSE](LICENSE))
+- **Third-Party Licenses:** [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
+- **Changelog & Esperanto Milestone Codenames:** [CHANGELOG.md](CHANGELOG.md)
+- **Container Images (GHCR):** `ghcr.io/itmkoeln/vardnet-hub:latest` & `ghcr.io/itmkoeln/vardnet-spoke:latest`
 
 ---
 
-## Architektur & Features
+## Key Features & Architecture
 
-- **Basis-OS:** `ubuntu:26.04` (neuester LTS Pull) für Hub **und** Spokes.
-- **Dual-Stack IPv4 + IPv6 (ULA & GUA):**
-  - Volles IPv4- & IPv6-Forwarding (`net.ipv6.conf.all.forwarding=1`) ohne NAT66.
-  - Automatische Erkennung und Kennzeichnung von `IPv4`, `IPv6 ULA (fc00::/7)` und `IPv6 GUA (2000::/3)`.
-  - Getrennte Kernel-Routen (`ip -4 route`, `ip -6 route`) und Firewall-Routing-Matrizen (`iptables WG_SPOKE_FWD` + `ip6tables WG_SPOKE_FWD6`).
-- **Post-Quantum Kryptografie (OpenSSL 3.5 + Nginx):**
-  - TLS 1.3 KEM-Profile live im Web-UI umschaltbar:
+- **Base OS:** `ubuntu:26.04` (Ubuntu 26.04 LTS) for both Hub and Spoke containers, with native Docker `HEALTHCHECK` probes.
+- **Full Dual-Stack IPv4 + IPv6 (ULA & GUA):**
+  - Native IPv4 & IPv6 LAN-to-LAN forwarding (`net.ipv6.conf.all.forwarding=1`) without NAT66.
+  - Automatic classification and validation of `IPv4`, `IPv6 ULA (fc00::/7)`, and `IPv6 GUA (2000::/3)` subnets with CIDR overlap detection.
+  - Separate kernel routing (`ip -4 route`, `ip -6 route`) and firewall forwarding matrices (`iptables WG_SPOKE_FWD` + `ip6tables WG_SPOKE_FWD6`).
+- **Post-Quantum Cryptography (OpenSSL 3.5.5 + Nginx):**
+  - Live-switchable TLS 1.3 KEM policies directly in the Web UI:
     - `mlkem1024-strict`: `MLKEM1024:SecP384r1MLKEM1024`
     - `pqc-full`: `MLKEM1024:SecP384r1MLKEM1024:MLKEM768:X25519MLKEM768`
     - `hybrid-browser`: `MLKEM1024:SecP384r1MLKEM1024:X25519MLKEM768:MLKEM768:secp384r1:X25519`
-  - Zertifikats-Signatur live umschaltbar zwischen **ECDSA P-384 (`secp384r1`)** und **ML-DSA-87 (FIPS 204)**.
-  - WireGuard-Tunnel zusätzlich mit **256-Bit PresharedKeys (PSK)** pro Spoke gehärtet.
-- **Hub-to-Hub Failover (`wg-ha`):**
-  - Primary & Standby Hub (auch auf unterschiedlichen Hosts/Rechenzentren!) verbinden sich über ein eigenes internes WireGuard-Mesh (`wg-ha`, UDP `51821`).
-  - Kontinuierliche State-Replikation (`state.json`, identische Hub-Keys & Spoke-Peers) + automatische Standby-Promotion bei Primary-Ausfall.
-  - Jeder Spoke-Container besitzt einen **Multi-Hub Failover Watchdog**, der bei Ausfall des Primary Hubs automatisch auf den Failover-Hub umschwenkt.
+  - Live-switchable certificate signatures between **ECDSA P-384 (`secp384r1`)** and **ML-DSA-87 (FIPS 204)**.
+  - Every WireGuard tunnel is hardened with a **256-bit PresharedKey (PSK)** per Spoke.
+- **Active/Active N-Node Hub HA (`wg-ha`):**
+  - Run **3 or more HA Hubs** across separate physical hosts or datacenters over an internal WireGuard full-mesh sync network (`wg-ha`, UDP `51821`).
+  - Continuous state replication (`state.json`, synchronized Hub keys, Spokes, Direct Links, Gateways, and SSO), priority-based leader election (`HA_PRIORITY`), and automatic Cross-Hub Transit routing with 1-second handshake-timestamp ownership handoff.
+  - Every Spoke includes a **Multi-Hub Failover Watchdog** that seamlessly switches Hub endpoints on failure.
 - **Optional Direct Spoke-to-Spoke Links (`wg-direct`, UDP `:51822`):**
-  - Für Spokes am selben physischen Standort optional im Hub- **und** Spoke-Web-UI konfigurierbar: direkter WireGuard-Tunnel (`metric 50`) zwischen 2 Spoke-Containern mit automatischem Failover über die HA-Hubs (`wg0`, `metric 200`) und Auto-Failback bei Wiederherstellung.
-- **Spoke-Container mit eigenem PQC Web-UI (Port `8444`):**
-  - `wg0.conf` live im Browser bearbeiten & anwenden, Primary/Failover-Endpoints konfigurieren, integrierter **IPv4 / IPv6 ULA / IPv6 GUA Ping-Tester**.
+  - For co-located Spokes at the same physical site, optionally configure a direct WireGuard tunnel (`wg-direct`, metric `50`) between two Spoke containers via the Hub or Spoke Web UI.
+  - If the direct link goes down, the Spoke watchdog immediately withdraws the `wg-direct` routes so traffic fails over seamlessly through the HA Hubs (`wg0`, metric `200`) and fails back automatically upon recovery.
+- **Cross-Protocol Gateways (OpenVPN & SoftEther) on Hub & Spokes:**
+  - Integrated OpenVPN (`tun0`, UDP `:1194`, ECDSA P-384 PKI + `tls-crypt`, 1-click `.ovpn` export) and SoftEther VPN (`tap_se`, TCP `:5555`, SSL-VPN, SSTP, L2TP/IPsec, OpenVPN-Clone) on **both** Hubs and Spokes, with full JSON and raw `.conf`/`.ovpn`/SoftEther config import/export.
+- **Hub-to-Hub & Spoke SSO + RBAC:**
+  - HMAC-SHA256 one-time SSO tickets with `jti` replay protection, per-Spoke derived keys, automatic `wg-ha` cluster sync, PBKDF2-HMAC-SHA256 user store, and enforced `admin` / `operator` / `viewer` roles.
+- **Telemetry Console & In-App Router Runbook:**
+  - Toggleable **3D Isometric Rack Server View** and **2D Radar Topology** with animated status LEDs, live throughput/RTT/OSPF-style routing metrics, and a searchable **Live Routing Matrix (`SOURCE -> DESTINATION -> VIA`)**.
+  - Built-in **Router Runbook** generating exact IPv4 (with subnet masks) and IPv6 ULA/GUA static routes for **Ubiquiti (UDM Pro / SE)**, **OPNsense**, **AVM FRITZ!Box**, and **pfSense**, with 1-click Markdown export.
 
 ---
 
-## Schnellstart
+## Quick Start
 
-### 1. Einzelner Hub (Produktion)
+### 1. Single Production Hub
 ```bash
 cp .env.example .env
-# ADMIN_PASSWORD und WG_HUB_ENDPOINT in .env anpassen
+# Edit ADMIN_PASSWORD and WG_HUB_ENDPOINT in .env
 docker compose up -d --build wg-hub
 ```
-Web-UI: `https://<host>:8443`
+Web UI: `https://<host>:8443`
 
-### 2. Komplettes HA-Failover + Multi-Spoke Dual-Stack Demo-Labor
-Startet `wg-hub` (Primary, `:8443`), `wg-hub-standby` (Standby, `:8445`), `spoke-berlin` (`:8446`) und `spoke-munich` (`:8447`):
+### 2. Full 3-Hub Active/Active HA + Multi-Spoke Dual-Stack Demo Lab
 ```bash
 docker compose --profile demo up -d --build
 ```
+- **Hub 1 (Primary):** `https://localhost:8443`
+- **Hub 2 (Active/Active HA):** `https://localhost:8445`
+- **Hub 3 (Active/Active HA):** `https://localhost:8448`
+- **Spoke Berlin:** `https://localhost:8446` (`172.30.10.0/24`, `fd00:10::/64`, `2001:db8:10::/64`)
+- **Spoke Munich:** `https://localhost:8447` (`172.30.20.0/24`, `fd00:20::/64`, `2001:db8:20::/64`)
 
-### 3. PQC-Verifizierung (ML-KEM-1024 / ML-KEM-768 / ECDSA P-384 / ML-DSA-87)
+### 3. Pull Pre-Built Images from GHCR
 ```bash
-bash scripts/verify-pqc.sh wg-hub 127.0.0.1:8443
-```
-
-### 4. Automatisierte Tests
-**Unit- & API-Tests (Python / pytest):**
-```bash
-pytest tests/test_hub_backend.py -v
-```
-
-**End-to-End Integrationstest (inkl. IPv4, IPv6 ULA & IPv6 GUA Pings zwischen Berlin & München + Live-Hub-Failover):**
-```bash
-# Linux / macOS / WSL
-bash scripts/test-e2e.sh
-
-# Windows PowerShell
-.\scripts\test-e2e.ps1
+docker pull ghcr.io/itmkoeln/vardnet-hub:latest
+docker pull ghcr.io/itmkoeln/vardnet-spoke:latest
 ```
 
 ---
 
-## Cross-Host Hub Failover Deployment
+## Automated Tests & PQC Verification
 
-Für zwei getrennte Hosts (`Host A` = Primary, `Host B` = Standby):
-1. Erzeuge eigene `wg-ha` Schlüsselpaare (`wg genkey` / `wg pubkey` / `wg genpsk`) und trage sie in beide `.env`-Dateien ein.
-2. Öffne auf beiden Hosts UDP `51820` (Spokes) und UDP `51821` (nur zwischen Host A und Host B für `wg-ha`).
-3. Setze auf Host A `HA_ROLE=primary` + `HA_WG_PEER_ENDPOINT=<Host-B-IP>:51821` und auf Host B `HA_ROLE=standby` + `HA_WG_PEER_ENDPOINT=<Host-A-IP>:51821`.
-4. Trage in den Hub-Einstellungen `WG_HUB_ENDPOINT=<Host-A-DNS>` und `WG_HUB_FAILOVER_ENDPOINT=<Host-B-DNS>` ein — alle Spokes erhalten automatisch beide Endpoints für nahtloses Failover.
+```bash
+# Python unit tests (13 test suites)
+python -m unittest discover -s tests -v
+
+# End-to-End Docker test suite (Linux/macOS or PowerShell on Windows)
+./scripts/test-e2e.sh
+# or on Windows:
+.\scripts\test-e2e.ps1
+
+# Verify PQC TLS 1.3 ML-KEM-1024 / ML-KEM-768 handshakes
+./scripts/verify-pqc.sh localhost 8443
+```
+
+---
+
+## Versioning & Milestone Codenames
+
+VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.5.2.0`). Each Milestone carries an **Esperanto Animal Alliteration** codename:
+
+- `2026.1.0.0` — ***Aktiva Aglo*** (Active Eagle): Foundation Hub-and-Spoke + ML-KEM-1024 PQC
+- `2026.2.0.0` — ***Brila Bufalo*** (Brilliant Buffalo): Ubuntu 26.04 LTS, IPv6 ULA/GUA Dual-Stack & Full PQC Suite
+- `2026.3.0.0` — ***Certa Cervo*** (Steadfast Deer): Active/Active 3+ Node HA Mesh, 3D Rack View & Live Routing Matrix
+- `2026.4.0.0` — ***Densa Delfeno*** (Swift Dolphin): OpenVPN/SoftEther Gateways, Router Runbook & Full Config Import/Export
+- `2026.5.x.x` — ***Elektra Elefanto*** (Electric Elephant): Cluster/Spoke SSO, RBAC, Live RTT, Optional Direct Spoke Mesh & GitHub Release
+
+---
+
+## License
+
+MIT License — Copyright © 2026 Thomas Müller (itm). See [LICENSE](LICENSE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

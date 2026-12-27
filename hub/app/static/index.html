@@ -114,14 +114,14 @@
           </div>
         </div>
 
-        <!-- LIVE ROUTING MATRIX: WAS -> WOHIN -> WORÜBER -->
+        <!-- LIVE ROUTING MATRIX: SOURCE -> DESTINATION -> VIA -->
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
           <span class="corner bl"></span><span class="corner br"></span>
           <div class="panel-head">
             <div>
               <div class="panel-eyebrow">LIVE PATH TELEMETRY // AUTO-UPDATED</div>
-              <h2>ROUTING MATRIX: WAS &rarr; WOHIN &rarr; WORÜBER</h2>
+              <h2>ROUTING MATRIX: SOURCE &rarr; DESTINATION &rarr; VIA</h2>
             </div>
             <div class="head-actions">
               <input type="text" id="route-filter" placeholder="FILTER (BERLIN, ULA, GUA, WG-HA, OPENVPN)" style="width:290px;padding:4px 8px;font-size:11px" />
@@ -133,11 +133,11 @@
               <thead>
                 <tr>
                   <th>STATUS</th>
-                  <th>QUELLE (WAS)</th>
-                  <th>ZIEL-NETZ (WOHIN)</th>
-                  <th>TRANSIT-PFAD (WORÜBER)</th>
-                  <th>PROTOKOLL</th>
-                  <th>METRIK</th>
+                  <th>SOURCE</th>
+                  <th>DESTINATION CIDR</th>
+                  <th>TRANSIT PATH (VIA)</th>
+                  <th>PROTOCOL</th>
+                  <th>METRIC</th>
                 </tr>
               </thead>
               <tbody id="routing-overview-tbody">
@@ -191,7 +191,7 @@
             <span id="direct-links-count" class="hud-tag muted">0 DIRECT LINKS</span>
           </div>
           <p class="panel-note" style="margin-bottom:10px">
-            Für Spokes am selben physischen Standort: baut optional einen direkten WireGuard-Tunnel (<code>wg-direct</code>, Metrik 50) zwischen 2 Spoke-Containern auf. Fällt der direkte Link aus, routet der Kernel automatisch über die HA-Hubs (<code>wg0</code>, Metrik 200) weiter.
+            For co-located Spokes at the same physical site: optionally establishes a direct WireGuard tunnel (<code>wg-direct</code>, metric 50) between 2 Spoke containers. If the direct link fails, the kernel automatically fails over via the HA Hubs (<code>wg0</code>, metric 200).
           </p>
           <form id="direct-link-form" class="form-grid" style="margin-bottom:14px">
             <label class="hud-field">
@@ -199,26 +199,26 @@
               <select id="dl-spoke-a" required></select>
             </label>
             <label class="hud-field">
-              <span>ENDPOINT A (LOKAL IP:PORT)</span>
-              <input type="text" id="dl-ep-a" placeholder="z.B. 192.168.10.11:51822" required />
+              <span>ENDPOINT A (LOCAL IP:PORT)</span>
+              <input type="text" id="dl-ep-a" placeholder="e.g. 192.168.10.11:51822" required />
             </label>
             <label class="hud-field">
               <span>SPOKE B</span>
               <select id="dl-spoke-b" required></select>
             </label>
             <label class="hud-field">
-              <span>ENDPOINT B (LOKAL IP:PORT)</span>
-              <input type="text" id="dl-ep-b" placeholder="z.B. 192.168.10.12:51822" required />
+              <span>ENDPOINT B (LOCAL IP:PORT)</span>
+              <input type="text" id="dl-ep-b" placeholder="e.g. 192.168.10.12:51822" required />
             </label>
             <label class="hud-field">
-              <span>STANDORT-LABEL (OPTIONAL)</span>
-              <input type="text" id="dl-site" placeholder="z.B. DC-Berlin-Rack2" />
+              <span>SITE LABEL (OPTIONAL)</span>
+              <input type="text" id="dl-site" placeholder="e.g. DC-Berlin-Rack2" />
             </label>
             <label class="hud-field">
-              <span>DIRECT METRIK / HUB FAILOVER</span>
+              <span>DIRECT METRIC / HUB FAILOVER</span>
               <div style="display:flex;gap:8px;align-items:center">
                 <input type="number" id="dl-metric" value="50" min="1" max="199" style="width:90px" />
-                <label class="checkbox-row" style="margin:0"><input type="checkbox" id="dl-failover" checked /><span>AUTO FAILOVER ÜBER HUBS</span></label>
+                <label class="checkbox-row" style="margin:0"><input type="checkbox" id="dl-failover" checked /><span>AUTO FAILOVER VIA HUBS</span></label>
               </div>
             </label>
             <div class="full-width form-actions">
@@ -231,15 +231,15 @@
               <thead>
                 <tr>
                   <th>STATE</th>
-                  <th>LINK / STANDORT</th>
+                  <th>LINK / SITE</th>
                   <th>SPOKE A &harr; SPOKE B</th>
                   <th>DIRECT TUNNEL V4 / V6</th>
-                  <th>METRIK &amp; FAILOVER</th>
+                  <th>METRIC &amp; FAILOVER</th>
                   <th>CONTROLS</th>
                 </tr>
               </thead>
               <tbody id="direct-links-tbody">
-                <tr><td colspan="6" class="empty-cell">KEINE OPTIONALEN DIRECT-LINKS KONFIGURIERT (STANDARD: HUB-AND-SPOKE).</td></tr>
+                <tr><td colspan="6" class="empty-cell">NO OPTIONAL DIRECT LINKS CONFIGURED (DEFAULT: HUB-AND-SPOKE).</td></tr>
               </tbody>
             </table>
           </div>
@@ -380,9 +380,9 @@
             <label class="checkbox-row"><input type="checkbox" id="imp-sso" checked /><span>SSO &amp; USERS</span></label>
             <label class="checkbox-row"><input type="checkbox" id="imp-pqc" checked /><span>PQC POLICY</span></label>
           </div>
-          <textarea id="hub-import-json" class="code-box" style="width:100%;min-height:110px" placeholder='Retkerno JSON Backup hier einfügen oder oben über "LOAD .JSON FILE" laden...'></textarea>
+          <textarea id="hub-import-json" class="code-box" style="width:100%;min-height:110px" placeholder='Paste VardNet JSON backup here or use "LOAD .JSON FILE" above...'></textarea>
           <div class="form-actions compact-top">
-            <button id="btn-import-full" class="hud-btn primary" type="button">IMPORT &amp; LIVE ANWENDEN</button>
+            <button id="btn-import-full" class="hud-btn primary" type="button">IMPORT &amp; APPLY LIVE</button>
             <span id="hub-import-msg" class="panel-note"></span>
           </div>
         </div>
@@ -402,9 +402,9 @@
               <span id="ovpn-status-tag" class="hud-tag muted">DISABLED</span>
             </div>
             <form id="ovpn-form" class="form-grid">
-              <label class="checkbox-row full-width"><input type="checkbox" id="ovpn-enabled" /><span>OPENVPN GATEWAY AKTIVIEREN (ROUTET ZU ALLEN SPOKE-LANS &amp; SOFTETHER)</span></label>
+              <label class="checkbox-row full-width"><input type="checkbox" id="ovpn-enabled" /><span>ENABLE OPENVPN GATEWAY (ROUTES TO ALL SPOKE LANS &amp; SOFTETHER)</span></label>
               <label class="hud-field"><span>PORT</span><input type="number" id="ovpn-port" value="1194" /></label>
-              <label class="hud-field"><span>PROTOKOLL</span><select id="ovpn-proto"><option value="udp">UDP (EMPFOHLEN)</option><option value="tcp">TCP</option></select></label>
+              <label class="hud-field"><span>PROTOCOL</span><select id="ovpn-proto"><option value="udp">UDP (RECOMMENDED)</option><option value="tcp">TCP</option></select></label>
               <label class="hud-field"><span>CLIENT POOL IPV4</span><input type="text" id="ovpn-v4" value="10.110.0.0/24" /></label>
               <label class="hud-field"><span>CLIENT POOL IPV6</span><input type="text" id="ovpn-v6" value="fd10:110::/64" /></label>
               <div class="full-width form-actions">
@@ -418,7 +418,7 @@
             </form>
             <div class="panel-head compact-top"><h2>OPENVPN CLIENTS (.OVPN EXPORT)</h2></div>
             <form id="ovpn-client-form" class="form-actions">
-              <input type="text" id="ovpn-client-name" placeholder="z. B. laptop-max" required style="flex:1" />
+              <input type="text" id="ovpn-client-name" placeholder="e.g. laptop-max" required style="flex:1" />
               <button type="submit" class="hud-btn primary">+ ADD CLIENT</button>
             </form>
             <div class="table-wrap compact-top">
@@ -440,7 +440,7 @@
               <span id="se-status-tag" class="hud-tag muted">DISABLED</span>
             </div>
             <form id="se-form" class="form-grid">
-              <label class="checkbox-row full-width"><input type="checkbox" id="se-enabled" /><span>SOFTETHER GATEWAY AKTIVIEREN (ROUTET ZU ALLEN SPOKE-LANS &amp; OPENVPN)</span></label>
+              <label class="checkbox-row full-width"><input type="checkbox" id="se-enabled" /><span>ENABLE SOFTETHER GATEWAY (ROUTES TO ALL SPOKE LANS &amp; OPENVPN)</span></label>
               <label class="hud-field"><span>VIRTUAL HUB NAME</span><input type="text" id="se-vhub" value="WG_PQC_HUB" /></label>
               <label class="hud-field"><span>TCP PORT</span><input type="number" id="se-port" value="5555" /></label>
               <label class="hud-field"><span>CLIENT POOL IPV4</span><input type="text" id="se-v4" value="10.120.0.0/24" /></label>
@@ -492,7 +492,7 @@
           <div class="panel-head">
             <div>
               <div class="panel-eyebrow">SITE DEPLOYMENT RUNBOOK // AUTO-COMPUTED FROM LIVE TOPOLOGY</div>
-              <h2>ROUTER-KONFIGURATION &amp; STATISCHE ROUTEN (IPV4 + IPV6 ULA / GUA)</h2>
+              <h2>ROUTER CONFIGURATION &amp; STATIC ROUTES (IPV4 + IPV6 ULA / GUA)</h2>
             </div>
             <div class="head-actions">
               <button id="btn-copy-runbook" class="hud-btn primary sm">COPY MARKDOWN</button>
@@ -501,7 +501,7 @@
 
           <div class="form-grid" style="grid-template-columns: 1fr 1fr 1fr; margin-bottom: 12px;">
             <label class="hud-field">
-              <span>ZIEL-STANDORT (SPOKE)</span>
+              <span>TARGET SITE (SPOKE)</span>
               <select id="rb-spoke-select"></select>
             </label>
             <label class="hud-field">
@@ -533,23 +533,23 @@
             <div class="panel-head">
               <div>
                 <div class="panel-eyebrow">HMAC-SHA256 ONE-TIME TICKETS // SYNCED VIA WG-HA</div>
-                <h2>HUB &amp; SPOKE SSO KONFIGURATION</h2>
+                <h2>HUB &amp; SPOKE SSO CONFIGURATION</h2>
               </div>
               <button id="btn-sso-rotate" class="hud-btn warn sm" type="button">ROTATE KEY</button>
             </div>
             <form id="sso-form" class="form-grid">
-              <label class="checkbox-row full-width"><input type="checkbox" id="sso-enabled" checked /><span>RETKERNO SSO AKTIVIERT (CLUSTER-WEIT ÜBER WG-HA SYNCHRONISIERT)</span></label>
-              <label class="checkbox-row"><input type="checkbox" id="sso-hub-enabled" checked /><span>HUB-ZU-HUB SSO</span></label>
+              <label class="checkbox-row full-width"><input type="checkbox" id="sso-enabled" checked /><span>VARDNET SSO ENABLED (SYNCED CLUSTER-WIDE OVER WG-HA)</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="sso-hub-enabled" checked /><span>HUB-TO-HUB SSO</span></label>
               <label class="checkbox-row"><input type="checkbox" id="sso-spoke-enabled" checked /><span>SPOKE SSO</span></label>
-              <label class="hud-field"><span>TICKET TTL (SEK.)</span><input type="number" id="sso-ttl" value="60" min="10" max="300" /></label>
+              <label class="hud-field"><span>TICKET TTL (SEC)</span><input type="number" id="sso-ttl" value="60" min="10" max="300" /></label>
               <label class="hud-field"><span>KEY FINGERPRINT</span><input type="text" id="sso-fp" readonly class="mono" /></label>
-              <label class="hud-field full-width"><span>HUB WEB-UI URLS (JSON, FÜR 1-KLICK HUB-SSO)</span><input type="text" id="sso-hub-urls" placeholder='{"hub-1":"https://localhost:8443","hub-2":"https://localhost:8445","hub-3":"https://localhost:8448"}' /></label>
+              <label class="hud-field full-width"><span>HUB WEB-UI URLS (JSON, FOR 1-CLICK HUB SSO)</span><input type="text" id="sso-hub-urls" placeholder='{"hub-1":"https://localhost:8443","hub-2":"https://localhost:8445","hub-3":"https://localhost:8448"}' /></label>
               <div class="full-width form-actions">
                 <button type="submit" class="hud-btn primary">SAVE &amp; SYNC SSO</button>
                 <span id="sso-msg" class="panel-note"></span>
               </div>
             </form>
-            <div class="panel-head compact-top"><h2>1-KLICK SSO JUMP (HA HUBS &amp; SPOKES)</h2></div>
+            <div class="panel-head compact-top"><h2>1-CLICK SSO JUMP (HA HUBS &amp; SPOKES)</h2></div>
             <div id="sso-jump-buttons" class="action-group" style="flex-wrap:wrap;gap:6px"></div>
           </div>
 
@@ -559,14 +559,14 @@
             <div class="panel-head">
               <div>
                 <div class="panel-eyebrow">PBKDF2-HMAC-SHA256 // AUTO-REPLICATED TO ALL HA HUBS</div>
-                <h2>CLUSTER-BENUTZER (SSO USER STORE)</h2>
+                <h2>CLUSTER USERS (SSO USER STORE)</h2>
               </div>
             </div>
             <form id="sso-user-form" class="form-grid">
-              <label class="hud-field"><span>BENUTZERNAME</span><input type="text" id="sso-u-name" placeholder="operator1" required /></label>
-              <label class="hud-field"><span>PASSWORT</span><input type="password" id="sso-u-pass" placeholder="min. 4 Zeichen" required /></label>
+              <label class="hud-field"><span>USERNAME</span><input type="text" id="sso-u-name" placeholder="operator1" required /></label>
+              <label class="hud-field"><span>PASSWORD</span><input type="password" id="sso-u-pass" placeholder="min. 4 chars" required /></label>
               <label class="hud-field">
-                <span>ROLLE</span>
+                <span>ROLE</span>
                 <select id="sso-u-role"><option value="admin">ADMIN</option><option value="operator" selected>OPERATOR</option><option value="viewer">VIEWER</option></select>
               </label>
               <div class="form-actions" style="align-items:flex-end">
@@ -575,7 +575,7 @@
             </form>
             <div class="table-wrap compact-top">
               <table class="hud-table">
-                <thead><tr><th>USER</th><th>ROLLE</th><th>ACTIONS</th></tr></thead>
+                <thead><tr><th>USER</th><th>ROLE</th><th>ACTIONS</th></tr></thead>
                 <tbody id="sso-users-tbody"><tr><td colspan="3" class="empty-cell">NO USERS.</td></tr></tbody>
               </table>
             </div>
@@ -584,7 +584,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.5.1.0 "ELEKTRA ELEFANTO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.5.2.0 "ELEKTRA ELEFANTO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 
@@ -604,9 +604,9 @@
         <label class="hud-field"><span>TUNNEL IPV4 (AUTO IF EMPTY)</span><input type="text" id="spoke-ip-v4" placeholder="10.100.0.2" /></label>
         <label class="hud-field"><span>TUNNEL IPV6 ULA (AUTO IF EMPTY)</span><input type="text" id="spoke-ip-v6" placeholder="fd10:100::2" /></label>
         <label class="hud-field full-width"><span>LOCAL LAN SUBNETS (IPV4, IPV6 ULA &amp; IPV6 GUA — COMMA SEPARATED)</span><input type="text" id="spoke-subnets" placeholder="192.168.10.0/24, fd00:10::/64, 2001:db8:10::/64" /></label>
-        <label class="hud-field"><span>DESCRIPTION</span><input type="text" id="spoke-desc" placeholder="Standort / DC / Router" /></label>
+        <label class="hud-field"><span>DESCRIPTION</span><input type="text" id="spoke-desc" placeholder="Site / DC / Router" /></label>
         <label class="hud-field"><span>PERSISTENT KEEPALIVE (SEC)</span><input type="number" id="spoke-keepalive" value="15" min="0" max="65535" /></label>
-        <label class="hud-field full-width"><span>SPOKE WEB-UI URL (OPTIONAL, FÜR 1-KLICK SPOKE-SSO)</span><input type="text" id="spoke-webui-url" placeholder="https://localhost:8446" /></label>
+        <label class="hud-field full-width"><span>SPOKE WEB-UI URL (OPTIONAL, FOR 1-CLICK SPOKE SSO)</span><input type="text" id="spoke-webui-url" placeholder="https://localhost:8446" /></label>
         <label class="checkbox-row full-width"><input type="checkbox" id="spoke-enabled" checked /><span>NODE ENABLED</span></label>
         <label class="checkbox-row full-width"><input type="checkbox" id="spoke-route-all" checked /><span>ALLOW INTER-SPOKE ROUTING TO ALL NODES (DUAL-STACK)</span></label>
         <div id="allowed-spokes-wrap" class="full-width hidden">

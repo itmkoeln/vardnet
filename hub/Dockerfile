@@ -1,7 +1,13 @@
 # =============================================================================
-# Retkerno Hub — Ubuntu 26.04 LTS (native OpenSSL 3.5.5: ML-KEM-1024/768, ML-DSA-87)
+# Vard网 (VardNet) Hub — Ubuntu 26.04 LTS (native OpenSSL 3.5.5: ML-KEM-1024/768, ML-DSA-87)
 # =============================================================================
 FROM ubuntu:26.04
+
+LABEL org.opencontainers.image.title="VardNet Hub" \
+      org.opencontainers.image.description="Post-Quantum WireGuard Dual-Stack Hub with Active/Active HA, OpenVPN/SoftEther & SSO" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.authors="Thomas Müller (itm)" \
+      org.opencontainers.image.source="https://github.com/itmkoeln/vardnet"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -39,5 +45,8 @@ RUN chmod +x /entrypoint.sh
 EXPOSE 51820/udp 51821/udp 8443/tcp 1194/udp 5555/tcp
 
 VOLUME ["/data", "/etc/wireguard"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD /opt/venv/bin/python -c "import urllib.request,ssl; ctx=ssl._create_unverified_context(); urllib.request.urlopen('https://127.0.0.1:8443/healthz', context=ctx, timeout=3)" || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]

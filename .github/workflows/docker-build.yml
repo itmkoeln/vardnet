@@ -25,10 +25,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Compile modules & run unit tests
+      - name: Compile modules, validate compose & run unit tests
         run: |
           python -m py_compile hub/app/*.py spoke/app/*.py
           python -m unittest discover -s tests -v
+          docker compose config -q
 
   docker-build:
     name: Build ${{ matrix.component }} Image (Ubuntu 26.04)

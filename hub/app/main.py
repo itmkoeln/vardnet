@@ -139,7 +139,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Vard网 (VardNet) — Dual-Stack Hub-and-Spoke PQC Console",
-    version="2026.5.1.0",
+    version="2026.5.2.0",
     lifespan=lifespan,
 )
 
@@ -1120,7 +1120,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-hub", "version": "2026.5.1.0", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active}
+    return {"ok": True, "app": "vardnet-hub", "version": "2026.5.2.0", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active}
 
 
 @app.get("/")

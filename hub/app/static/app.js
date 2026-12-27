@@ -1001,7 +1001,7 @@ window.openConfigModal = async function (spokeId) {
 
     document.getElementById("config-routes-info").innerHTML = `
       <p><strong>DUAL-STACK LAN-TO-LAN ROUTING (IPV4 + IPV6 ULA &amp; GUA):</strong></p>
-      <p>Setze auf dem lokalen Standort-Router statische Routen für folgende Ziel-Subnetze auf die LAN-IP dieses Spoke-Containers (für IPv6 GUA/ULA wird kein NAT verwendet):</p>
+      <p>Configure static routes on the local site router for the following destination subnets pointing to the LAN IP of this Spoke container (IPv6 GUA/ULA uses pure routing without NAT):</p>
       <ul>${remoteList}</ul>
     `;
     document.getElementById("config-modal").classList.remove("hidden");
@@ -1425,49 +1425,49 @@ function renderRunbook() {
   if (vendor === "udm") {
     guideHtml = `
       <div class="info-box" style="margin-bottom:12px">
-        <strong style="color:#3BE8FF">UBIQUITI UNIFI (UDM PRO / UDM SE / UNIFI OS 4.x) — SCHRITT-FÜR-SCHRITT:</strong>
+        <strong style="color:#3BE8FF">UBIQUITI UNIFI (UDM PRO / UDM SE / UNIFI OS 4.x) — STEP-BY-STEP:</strong>
         <ol style="margin:8px 0 0 18px;line-height:1.65">
-          <li><strong>Statische Routen (IPv4 &amp; IPv6):</strong> Öffne <code>Settings &rarr; Routing &rarr; Static Routes &rarr; Create Entry</code>.</li>
-          <li>Wähle <strong>Type: Next Hop</strong>, <strong>Distance: 1</strong> und trage untenstehende Ziel-Netze mit Next Hop <code>${escapeHtml(gw4)}</code> (IPv4) bzw. <code>${escapeHtml(gw6)}</code> (IPv6) ein.</li>
-          <li><strong>Firewall (LAN In / Zone-Based):</strong> Erlaube Traffic zwischen dem lokalen LAN und den Remote-Spoke-Subnetzen (inkl. <em>ICMP / ICMPv6</em> für Pings).</li>
-          <li><strong>Wichtig bei Same-LAN Spoke:</strong> Falls die UDM Pro asymmetrisches Routing blockiert, setze den Ubuntu-Spoke-Container idealerweise in ein eigenes kleines Transfer-VLAN (z. B. <code>/29</code>) oder aktiviere IPv4-NAT-Fallback am Spoke (IPv6 bleibt Pure Routed).</li>
+          <li><strong>Static Routes (IPv4 &amp; IPv6):</strong> Open <code>Settings &rarr; Routing &rarr; Static Routes &rarr; Create Entry</code>.</li>
+          <li>Select <strong>Type: Next Hop</strong>, <strong>Distance: 1</strong> and add the destination networks below with Next Hop <code>${escapeHtml(gw4)}</code> (IPv4) and <code>${escapeHtml(gw6)}</code> (IPv6).</li>
+          <li><strong>Firewall (LAN In / Zone-Based):</strong> Allow traffic between the local LAN and the remote Spoke subnets (including <em>ICMP / ICMPv6</em> for pings).</li>
+          <li><strong>Same-LAN Spoke Note:</strong> If UDM Pro drops asymmetric routing, place the Ubuntu Spoke container in a small dedicated transit VLAN (e.g. <code>/29</code>) or enable IPv4 NAT fallback on the Spoke (IPv6 remains pure routed).</li>
         </ol>
       </div>`;
   } else if (vendor === "opnsense") {
     guideHtml = `
       <div class="info-box" style="margin-bottom:12px">
-        <strong style="color:#3BE8FF">OPNSENSE — SCHRITT-FÜR-SCHRITT:</strong>
+        <strong style="color:#3BE8FF">OPNSENSE — STEP-BY-STEP:</strong>
         <ol style="margin:8px 0 0 18px;line-height:1.65">
-          <li><strong>Gateways anlegen:</strong> <code>System &rarr; Gateways &rarr; Configuration &rarr; Add</code>:
-            <br/>• <code>WG_SPOKE_GW4</code> (Interface: LAN, IPv4, Gateway IP: <code>${escapeHtml(gw4)}</code>, Far Gateway: aus)
+          <li><strong>Create Gateways:</strong> <code>System &rarr; Gateways &rarr; Configuration &rarr; Add</code>:
+            <br/>• <code>WG_SPOKE_GW4</code> (Interface: LAN, IPv4, Gateway IP: <code>${escapeHtml(gw4)}</code>, Far Gateway: off)
             <br/>• <code>WG_SPOKE_GW6</code> (Interface: LAN, IPv6, Gateway IP: <code>${escapeHtml(gw6)}</code>)</li>
-          <li><strong>Statische Routen:</strong> <code>System &rarr; Routes &rarr; Configuration &rarr; Add</code> — lege alle untenstehenden IPv4-Netze auf <code>WG_SPOKE_GW4</code> und alle IPv6-Netze (ULA &amp; GUA) auf <code>WG_SPOKE_GW6</code> an.</li>
-          <li><strong>Asymmetrisches Routing vermeiden (Pflicht bei Same-LAN):</strong> <code>Firewall &rarr; Settings &rarr; Advanced</code> &rarr; aktiviere <strong>„Bypass firewall rules for traffic on the same interface“</strong>.</li>
-          <li><strong>Firewall-Regeln:</strong> <code>Firewall &rarr; Rules &rarr; LAN</code> &rarr; Pass-Regel für IPv4+IPv6 von lokalem LAN zu den Remote-Spoke-Netzen.</li>
+          <li><strong>Static Routes:</strong> <code>System &rarr; Routes &rarr; Configuration &rarr; Add</code> — point all IPv4 networks below to <code>WG_SPOKE_GW4</code> and all IPv6 networks (ULA &amp; GUA) to <code>WG_SPOKE_GW6</code>.</li>
+          <li><strong>Prevent Asymmetric Routing Drops (required on Same-LAN):</strong> <code>Firewall &rarr; Settings &rarr; Advanced</code> &rarr; enable <strong>"Bypass firewall rules for traffic on the same interface"</strong>.</li>
+          <li><strong>Firewall Rules:</strong> <code>Firewall &rarr; Rules &rarr; LAN</code> &rarr; add a Pass rule for IPv4+IPv6 from local LAN to remote Spoke subnets.</li>
         </ol>
       </div>`;
   } else if (vendor === "fritzbox") {
     guideHtml = `
       <div class="info-box" style="margin-bottom:12px">
-        <strong style="color:#3BE8FF">AVM FRITZ!BOX (FRITZ!OS 7.5+ / 8.x) — SCHRITT-FÜR-SCHRITT:</strong>
+        <strong style="color:#3BE8FF">AVM FRITZ!BOX (FRITZ!OS 7.5+ / 8.x) — STEP-BY-STEP:</strong>
         <ol style="margin:8px 0 0 18px;line-height:1.65">
-          <li><strong>IPv4-Routen:</strong> <code>Heimnetz &rarr; Netzwerk &rarr; Netzwerkeinstellungen &rarr; Statische Routingtabelle &rarr; IPv4-Routen &rarr; Neue IPv4-Route</code>. Trage Netzwerk, Subnetzmaske (siehe Tabelle) und Gateway <code>${escapeHtml(gw4)}</code> ein.</li>
-          <li><strong>IPv6-ULA aktivieren:</strong> <code>Heimnetz &rarr; Netzwerk &rarr; Netzwerkeinstellungen &rarr; IPv6-Einstellungen</code> &rarr; <strong>„Unique Local Addresses (ULA) immer zuweisen“</strong> aktivieren.</li>
-          <li><strong>IPv6-Routen (ULA &amp; GUA):</strong> <code>Statische Routingtabelle &rarr; IPv6-Routen &rarr; Neue IPv6-Route</code> — trage die IPv6-Präfixe mit Gateway <code>${escapeHtml(gw6)}</code> (oder Link-Local <code>fe80::...</code> des Spoke-Hosts) ein.</li>
-          <li><strong>Praxis-Hinweis:</strong> Feste IP für den Ubuntu-Spoke-Host in der FRITZ!Box aktivieren (<em>„Diesem Netzwerkgerät immer die gleiche IPv4-Adresse zuweisen“</em>).</li>
+          <li><strong>IPv4 Routes:</strong> <code>Home Network &rarr; Network &rarr; Network Settings &rarr; Static Routing Table &rarr; IPv4 Routes &rarr; New IPv4 Route</code>. Enter Network, Subnet Mask (see table), and Gateway <code>${escapeHtml(gw4)}</code>.</li>
+          <li><strong>Enable IPv6 ULA:</strong> <code>Home Network &rarr; Network &rarr; Network Settings &rarr; IPv6 Settings</code> &rarr; enable <strong>"Always assign Unique Local Addresses (ULA)"</strong>.</li>
+          <li><strong>IPv6 Routes (ULA &amp; GUA):</strong> <code>Static Routing Table &rarr; IPv6 Routes &rarr; New IPv6 Route</code> — enter the IPv6 prefixes with Gateway <code>${escapeHtml(gw6)}</code> (or the Spoke host's link-local <code>fe80::...</code> address).</li>
+          <li><strong>Best Practice:</strong> Pin a static IP for the Ubuntu Spoke host in the FRITZ!Box (<em>"Always assign this network device the same IPv4 address"</em>).</li>
         </ol>
       </div>`;
   } else {
     guideHtml = `
       <div class="info-box" style="margin-bottom:12px">
-        <strong style="color:#3BE8FF">PFSENSE (CE / PLUS) — SCHRITT-FÜR-SCHRITT:</strong>
+        <strong style="color:#3BE8FF">PFSENSE (CE / PLUS) — STEP-BY-STEP:</strong>
         <ol style="margin:8px 0 0 18px;line-height:1.65">
-          <li><strong>Gateways anlegen:</strong> <code>System &rarr; Routing &rarr; Gateways &rarr; Add</code>:
+          <li><strong>Create Gateways:</strong> <code>System &rarr; Routing &rarr; Gateways &rarr; Add</code>:
             <br/>• <code>WG_SPOKE_GW4</code> (Interface: LAN, IPv4, Gateway: <code>${escapeHtml(gw4)}</code>)
             <br/>• <code>WG_SPOKE_GW6</code> (Interface: LAN, IPv6, Gateway: <code>${escapeHtml(gw6)}</code>)</li>
-          <li><strong>Statische Routen:</strong> <code>System &rarr; Routing &rarr; Static Routes &rarr; Add</code> — trage alle untenstehenden IPv4- &amp; IPv6-Netze (ULA &amp; GUA) ein.</li>
-          <li><strong>Static Route Filtering (Pflicht bei Same-LAN):</strong> <code>System &rarr; Advanced &rarr; Firewall &amp; NAT</code> &rarr; aktiviere <strong>„Bypass firewall rules for traffic on the same interface“</strong>.</li>
-          <li><strong>NAT-Ausnahme &amp; Firewall:</strong> Unter <code>Firewall &rarr; NAT &rarr; Outbound</code> sicherstellen, dass Traffic zu den Remote-Spoke-Netzen <em>nicht</em> ge-NATet wird, und unter <code>Firewall &rarr; Rules &rarr; LAN</code> IPv4+IPv6 erlauben.</li>
+          <li><strong>Static Routes:</strong> <code>System &rarr; Routing &rarr; Static Routes &rarr; Add</code> — add all IPv4 &amp; IPv6 (ULA &amp; GUA) subnets listed below.</li>
+          <li><strong>Static Route Filtering (required on Same-LAN):</strong> <code>System &rarr; Advanced &rarr; Firewall &amp; NAT</code> &rarr; enable <strong>"Bypass firewall rules for traffic on the same interface"</strong>.</li>
+          <li><strong>NAT Bypass &amp; Firewall:</strong> Under <code>Firewall &rarr; NAT &rarr; Outbound</code> ensure traffic to remote Spoke subnets is <em>not</em> NATed, and allow IPv4+IPv6 under <code>Firewall &rarr; Rules &rarr; LAN</code>.</li>
         </ol>
       </div>`;
   }
@@ -1476,20 +1476,20 @@ function renderRunbook() {
     ${guideHtml}
     <div class="two-col">
       <div>
-        <div class="panel-eyebrow" style="margin-bottom:6px">ERFORDERLICHE IPV4 STATISCHE ROUTEN (${v4.length}) — STANDORT: ${escapeHtml((spoke?.name || "ALL").toUpperCase())}</div>
+        <div class="panel-eyebrow" style="margin-bottom:6px">REQUIRED IPV4 STATIC ROUTES (${v4.length}) — SITE: ${escapeHtml((spoke?.name || "ALL").toUpperCase())}</div>
         <div class="table-wrap">
           <table class="hud-table">
-            <thead><tr><th>BESCHREIBUNG</th><th>CIDR</th><th>NETZWERK</th><th>SUBNETZMASKE</th><th>NEXT HOP (GW)</th></tr></thead>
-            <tbody>${v4Rows || `<tr><td colspan="5" class="empty-cell">KEINE REMOTE IPV4 ROUTEN.</td></tr>`}</tbody>
+            <thead><tr><th>DESCRIPTION</th><th>CIDR</th><th>NETWORK</th><th>SUBNET MASK</th><th>NEXT HOP (GW)</th></tr></thead>
+            <tbody>${v4Rows || `<tr><td colspan="5" class="empty-cell">NO REMOTE IPV4 ROUTES.</td></tr>`}</tbody>
           </table>
         </div>
       </div>
       <div>
-        <div class="panel-eyebrow" style="margin-bottom:6px">ERFORDERLICHE IPV6 STATISCHE ROUTEN ULA &amp; GUA (${v6.length})</div>
+        <div class="panel-eyebrow" style="margin-bottom:6px">REQUIRED IPV6 STATIC ROUTES ULA &amp; GUA (${v6.length})</div>
         <div class="table-wrap">
           <table class="hud-table">
-            <thead><tr><th>BESCHREIBUNG</th><th>IPV6 PRÄFIX (ULA / GUA)</th><th>NEXT HOP (GW6)</th></tr></thead>
-            <tbody>${v6Rows || `<tr><td colspan="3" class="empty-cell">KEINE REMOTE IPV6 ROUTEN.</td></tr>`}</tbody>
+            <thead><tr><th>DESCRIPTION</th><th>IPV6 PREFIX (ULA / GUA)</th><th>NEXT HOP (GW6)</th></tr></thead>
+            <tbody>${v6Rows || `<tr><td colspan="3" class="empty-cell">NO REMOTE IPV6 ROUTES.</td></tr>`}</tbody>
           </table>
         </div>
       </div>
@@ -1531,7 +1531,7 @@ document.getElementById("btn-export-full").addEventListener("click", async () =>
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "retkerno-hub-backup.json";
+  a.download = "vardnet-hub-backup.json";
   a.click();
 });
 
@@ -1547,7 +1547,7 @@ document.getElementById("btn-import-full").addEventListener("click", async () =>
   const msg = document.getElementById("hub-import-msg");
   const raw = document.getElementById("hub-import-json").value.trim();
   if (!raw) {
-    msg.textContent = "BITTE ZUERST JSON EINFÜGEN ODER DATEI LADEN.";
+    msg.textContent = "PLEASE PASTE JSON OR LOAD A BACKUP FILE FIRST.";
     return;
   }
   msg.textContent = "IMPORTING...";
@@ -1565,7 +1565,7 @@ document.getElementById("btn-import-full").addEventListener("click", async () =>
         include_pqc: document.getElementById("imp-pqc").checked,
       }),
     });
-    msg.textContent = `IMPORTIERT: ${(res.imported_sections || []).join(", ").toUpperCase()} (REV ${res.revision}).`;
+    msg.textContent = `IMPORTED: ${(res.imported_sections || []).join(", ").toUpperCase()} (REV ${res.revision}).`;
     await refreshAll();
   } catch (err) {
     msg.textContent = `ERR: ${err.message}`;
@@ -1582,7 +1582,7 @@ document.getElementById("ovpn-import-file").addEventListener("change", async (e)
       method: "POST",
       body: JSON.stringify({ content: await file.text() }),
     });
-    msg.textContent = `OPENVPN CONFIG (${file.name}) IMPORTIERT.`;
+    msg.textContent = `OPENVPN CONFIG (${file.name}) IMPORTED.`;
     await refreshAll();
   } catch (err) {
     msg.textContent = `ERR: ${err.message}`;
@@ -1617,7 +1617,7 @@ function renderSSOPanel() {
     (s) =>
       `<button type="button" class="hud-btn ghost sm" onclick="ssoJump('spoke', '${s.id}')">SSO &rarr; ${escapeHtml(s.name.toUpperCase())}</button>`
   );
-  jumpBox.innerHTML = [...hubBtns, ...spokeBtns].join("") || `<span class="panel-note">KEINE SSO-ZIELE KONFIGURIERT.</span>`;
+  jumpBox.innerHTML = [...hubBtns, ...spokeBtns].join("") || `<span class="panel-note">NO SSO TARGETS CONFIGURED.</span>`;
 
   const tbody = document.getElementById("sso-users-tbody");
   const users = sso.users || [];
@@ -1644,7 +1644,7 @@ window.ssoJump = async function (targetType, targetId) {
     if (res.redirect_url) {
       window.open(res.redirect_url, "_blank", "noopener");
     } else {
-      alert(`SSO Ticket ausgestellt (TTL ${res.ttl_sec}s), aber keine Ziel-URL konfiguriert.`);
+      alert(`SSO ticket issued (TTL ${res.ttl_sec}s), but no target URL is configured.`);
     }
   } catch (err) {
     alert(`SSO Fehler: ${err.message}`);
@@ -1676,7 +1676,7 @@ document.getElementById("sso-form").addEventListener("submit", async (e) => {
         hub_webui_urls: hubUrls,
       }),
     });
-    msg.textContent = "SSO GESPEICHERT & ÜBER WG-HA SYNCHRONISIERT.";
+    msg.textContent = "SSO SAVED & SYNCED OVER WG-HA.";
     refreshAll();
   } catch (err) {
     msg.textContent = `ERR: ${err.message}`;
@@ -1684,7 +1684,7 @@ document.getElementById("sso-form").addEventListener("submit", async (e) => {
 });
 
 document.getElementById("btn-sso-rotate").addEventListener("click", async () => {
-  if (!confirm("Cluster-SSO-Signing-Key rotieren? Alle HA-Hubs und Spoke-Bundles werden aktualisiert.")) return;
+  if (!confirm("Rotate Cluster SSO signing key? All HA Hubs and Spoke bundles will be updated.")) return;
   await api("/api/sso/rotate-key", { method: "POST" });
   refreshAll();
 });
@@ -1717,7 +1717,7 @@ document.getElementById("se-import-file").addEventListener("change", async (e) =
       method: "POST",
       body: JSON.stringify({ content: await file.text() }),
     });
-    msg.textContent = `SOFTETHER CONFIG (${file.name}) IMPORTIERT.`;
+    msg.textContent = `SOFTETHER CONFIG (${file.name}) IMPORTED.`;
     await refreshAll();
   } catch (err) {
     msg.textContent = `ERR: ${err.message}`;
@@ -1741,8 +1741,8 @@ function renderDirectLinks() {
     const opts = state.spokes
       .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.tunnel_ip_v4)})</option>`)
       .join("");
-    selA.innerHTML = opts || `<option value="">-- KEINE SPOKES --</option>`;
-    selB.innerHTML = opts || `<option value="">-- KEINE SPOKES --</option>`;
+    selA.innerHTML = opts || `<option value="">-- NO SPOKES --</option>`;
+    selB.innerHTML = opts || `<option value="">-- NO SPOKES --</option>`;
     if (prevA && state.spokes.some((s) => s.id === prevA)) selA.value = prevA;
     if (prevB && state.spokes.some((s) => s.id === prevB)) selB.value = prevB;
     else if (state.spokes.length >= 2) selB.value = state.spokes[1].id;
@@ -1751,7 +1751,7 @@ function renderDirectLinks() {
   const tbody = document.getElementById("direct-links-tbody");
   if (!tbody) return;
   if (!links.length) {
-    tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">KEINE OPTIONALEN DIRECT-LINKS KONFIGURIERT (STANDARD: HUB-AND-SPOKE).</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">NO OPTIONAL DIRECT LINKS CONFIGURED (DEFAULT: HUB-AND-SPOKE).</td></tr>`;
     return;
   }
   tbody.innerHTML = links
@@ -1778,7 +1778,7 @@ window.toggleDirectLink = async (id, enabled) => {
 };
 
 window.deleteDirectLink = async (id) => {
-  if (!confirm("Optionalen Direct-Link entfernen? Routing fällt auf HA-Hubs zurück.")) return;
+  if (!confirm("Remove optional direct link? Routing will fall back to the HA Hubs.")) return;
   await api(`/api/direct-links/${id}`, { method: "DELETE" });
   refreshAll();
 };
@@ -1803,7 +1803,7 @@ if (dlForm) {
           enabled: true,
         }),
       });
-      msg.textContent = "DIRECT-LINK GESPEICHERT & IN SPOKE-BUNDLES EXPORTIERT.";
+      msg.textContent = "DIRECT LINK SAVED & EXPORTED TO SPOKE BUNDLES.";
       dlForm.reset();
       document.getElementById("dl-metric").value = "50";
       document.getElementById("dl-failover").checked = true;
