@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VARD网 (VARDNET) // SPOKE GATEWAY CONSOLE</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="hud-grid-bg" aria-hidden="true"></div>
+
+  <div id="login-view" class="login-wrapper hidden">
+    <div class="hud-panel login-card">
+      <span class="corner tl"></span><span class="corner tr"></span>
+      <span class="corner bl"></span><span class="corner br"></span>
+      <div class="panel-eyebrow">SYS.AUTH // UBUNTU 26.04 SPOKE GATEWAY</div>
+      <h1 class="hud-title">VARD网 // VARDNET SPOKE</h1>
+      <form id="login-form">
+        <label class="hud-field"><span>OPERATOR ID</span><input type="text" id="login-user" value="admin" required /></label>
+        <label class="hud-field"><span>ACCESS KEY</span><input type="password" id="login-pass" required /></label>
+        <div id="login-error" class="hud-alert alarm hidden"></div>
+        <button type="submit" class="hud-btn primary full">AUTHENTICATE &gt;</button>
+        <button type="button" id="btn-spoke-sso-login" class="hud-btn ghost full hidden" style="margin-top:8px">LOGIN VIA HUB SSO &gt;</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="app-view" class="hidden">
+    <header class="hud-topbar">
+      <div class="topbar-left">
+        <div class="hud-emblem">VN//SPK</div>
+        <div>
+          <div id="spoke-title" class="topbar-title">VARD网 (VARDNET) SPOKE GATEWAY</div>
+          <div class="topbar-meta">UBUNTU 26.04 LTS · IPV4 + IPV6 (ULA/GUA) · AUTO-FAILOVER</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span id="hub-active-badge" class="hud-tag cyan">HUB: PRIMARY</span>
+        <span id="pqc-badge" class="hud-tag cyan">KEM: MLKEM1024</span>
+        <button id="btn-refresh" class="hud-btn ghost">SYNC</button>
+        <button id="btn-logout" class="hud-btn danger">LOGOUT</button>
+      </div>
+    </header>
+
+    <main class="hud-container">
+      <div class="two-col">
+        <!-- Settings & Multi-Hub Failover -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">MULTI-HUB FAILOVER &amp; LAN ROUTING</div>
+              <h2>SPOKE GATEWAY SETTINGS</h2>
+            </div>
+            <div id="hub-switch-buttons" class="head-actions"></div>
+          </div>
+          <form id="settings-form" class="form-grid">
+            <label class="hud-field full-width"><span>ORDERED HUB ENDPOINTS (3+ HA HUBS, COMMA SEPARATED)</span><input type="text" id="set-endpoints" placeholder="hub1.example.com:51820, hub2.example.com:51820, hub3.example.com:51820" /></label>
+            <label class="hud-field"><span>LAN INTERFACE</span><input type="text" id="set-iface" value="eth0" /></label>
+            <label class="hud-field"><span>HUB PROBE IP (V4)</span><input type="text" id="set-probe" value="10.100.0.1" /></label>
+            <label class="checkbox-row full-width"><input type="checkbox" id="set-autofailover" checked /><span>AUTO-FAILOVER WATCHDOG AKTIV</span></label>
+            <label class="checkbox-row full-width"><input type="checkbox" id="set-nat" /><span>IPV4 NAT/MASQUERADE (IPV6 ULA/GUA BLEIBT PURE ROUTED)</span></label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary">SAVE &amp; APPLY</button>
+              <span id="set-msg" class="panel-note"></span>
+            </div>
+          </form>
+        </div>
+
+        <!-- Dual-Stack Ping Diagnostic -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">INTER-SITE CONNECTIVITY CHECK</div>
+              <h2>IPV4 &amp; IPV6 (ULA / GUA) PING TESTER</h2>
+            </div>
+          </div>
+          <form id="ping-form" class="form-grid">
+            <label class="hud-field full-width">
+              <span>TARGET IP (IPV4 / IPV6 ULA / IPV6 GUA)</span>
+              <input type="text" id="ping-target" placeholder="172.30.20.10 oder fd00:20::10 oder 2001:db8:20::10" required />
+            </label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary">EXECUTE PING &gt;</button>
+            </div>
+          </form>
+          <pre id="ping-out" class="code-box compact-top">READY FOR ICMP / ICMPV6 PROBE.</pre>
+        </div>
+      </div>
+
+      <!-- wg0.conf Editor -->
+      <div class="hud-panel">
+        <span class="corner tl"></span><span class="corner tr"></span>
+        <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">WIREGUARD CONFIGURATION // IMPORT &amp; EXPORT</div>
+              <h2>WG0.CONF &amp; SPOKE BUNDLE IMPORT</h2>
+            </div>
+            <div class="head-actions">
+              <button id="btn-export-spoke" class="hud-btn ghost sm" type="button">EXPORT JSON</button>
+              <label class="hud-btn ghost sm" style="cursor:pointer">
+                IMPORT .JSON / .CONF
+                <input type="file" id="spoke-import-file" accept=".json,.conf,.txt" style="display:none" />
+              </label>
+              <button id="btn-apply-conf" class="hud-btn primary sm">APPLY WG0.CONF LIVE</button>
+            </div>
+          </div>
+        <textarea id="wg-conf-editor" class="code-editor" rows="12" placeholder="[Interface]..."></textarea>
+        <div id="conf-msg" class="panel-note compact-top"></div>
+      </div>
+
+      <!-- OpenVPN & SoftEther Cross-Protocol Gateways on Spoke -->
+      <div class="two-col">
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">TUN0 // ECDSA P-384 + TLS-CRYPT // SPOKE GATEWAY</div>
+              <h2>OPENVPN ON SPOKE (:1194)</h2>
+            </div>
+            <span id="sp-ovpn-tag" class="hud-tag muted">DISABLED</span>
+          </div>
+          <form id="sp-ovpn-form" class="form-grid">
+            <label class="checkbox-row full-width"><input type="checkbox" id="sp-ovpn-en" /><span>OPENVPN AM SPOKE AKTIVIEREN (ROUTET ZU LAN &amp; WG0)</span></label>
+            <label class="hud-field"><span>PORT</span><input type="number" id="sp-ovpn-port" value="1194" /></label>
+            <label class="hud-field"><span>PROTO</span><input type="text" id="sp-ovpn-proto" value="udp" /></label>
+            <label class="hud-field"><span>POOL IPV4</span><input type="text" id="sp-ovpn-v4" value="10.200.0.0/24" /></label>
+            <label class="hud-field"><span>POOL IPV6</span><input type="text" id="sp-ovpn-v6" value="fd20:100::/64" /></label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary sm">APPLY</button>
+              <label class="hud-btn ghost sm" style="cursor:pointer">IMPORT .CONF<input type="file" id="sp-ovpn-imp" accept=".conf,.ovpn,.txt" style="display:none" /></label>
+              <span id="sp-ovpn-msg" class="panel-note"></span>
+            </div>
+          </form>
+          <form id="sp-ovpn-cli-form" class="form-actions compact-top">
+            <input type="text" id="sp-ovpn-cli-name" placeholder="client-name" required style="flex:1" />
+            <button type="submit" class="hud-btn primary sm">+ CLIENT</button>
+          </form>
+          <div id="sp-ovpn-list" class="compact-top"></div>
+        </div>
+
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">TAP_SE // SSL-VPN · SSTP · L2TP · OPENVPN-CLONE</div>
+              <h2>SOFTETHER ON SPOKE (:5555)</h2>
+            </div>
+            <span id="sp-se-tag" class="hud-tag muted">DISABLED</span>
+          </div>
+          <form id="sp-se-form" class="form-grid">
+            <label class="checkbox-row full-width"><input type="checkbox" id="sp-se-en" /><span>SOFTETHER AM SPOKE AKTIVIEREN (ROUTET ZU LAN &amp; WG0)</span></label>
+            <label class="hud-field"><span>VIRTUAL HUB</span><input type="text" id="sp-se-vhub" value="SPOKE_HUB" /></label>
+            <label class="hud-field"><span>PORT</span><input type="number" id="sp-se-port" value="5555" /></label>
+            <label class="hud-field"><span>POOL IPV4</span><input type="text" id="sp-se-v4" value="10.210.0.0/24" /></label>
+            <label class="hud-field"><span>POOL IPV6</span><input type="text" id="sp-se-v6" value="fd20:200::/64" /></label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary sm">APPLY</button>
+              <label class="hud-btn ghost sm" style="cursor:pointer">IMPORT<input type="file" id="sp-se-imp" accept=".json,.config,.txt" style="display:none" /></label>
+              <span id="sp-se-msg" class="panel-note"></span>
+            </div>
+          </form>
+          <form id="sp-se-usr-form" class="form-actions compact-top">
+            <input type="text" id="sp-se-u" placeholder="user" required style="flex:1" />
+            <input type="password" id="sp-se-p" placeholder="pass" required style="flex:1" />
+            <button type="submit" class="hud-btn primary sm">+ USER</button>
+          </form>
+          <div id="sp-se-list" class="compact-top"></div>
+        </div>
+      </div>
+
+      <!-- Optional Direct Spoke-to-Spoke Links (Same-Site Mesh + Hub Failover) -->
+      <div class="hud-panel">
+        <span class="corner tl"></span><span class="corner tr"></span>
+        <span class="corner bl"></span><span class="corner br"></span>
+        <div class="panel-head">
+          <div>
+            <div class="panel-eyebrow">OPTIONAL SAME-SITE MESH // WG-DIRECT (:51822) + AUTO HUB FAILOVER</div>
+            <h2>DIRECT SPOKE-TO-SPOKE LINKS (OPTIONAL)</h2>
+          </div>
+          <span id="sp-dl-badge" class="hud-tag muted">0 DIRECT LINKS</span>
+        </div>
+        <div id="sp-dl-list" style="margin-bottom:12px"></div>
+        <form id="sp-dl-form" class="form-grid">
+          <label class="hud-field"><span>PARTNER SPOKE NAME</span><input type="text" id="sp-dl-name" placeholder="z.B. spoke-munich" required /></label>
+          <label class="hud-field"><span>PARTNER ENDPOINT (IP:PORT)</span><input type="text" id="sp-dl-ep" placeholder="z.B. 192.168.10.12:51822" required /></label>
+          <label class="hud-field"><span>PARTNER PUBLIC KEY</span><input type="text" id="sp-dl-pub" placeholder="Base64 WireGuard PublicKey" required /></label>
+          <label class="hud-field"><span>PARTNER LAN SUBNETS (CSV)</span><input type="text" id="sp-dl-subnets" placeholder="172.30.20.0/24, fd00:20::/64" required /></label>
+          <label class="hud-field"><span>LOCAL / PARTNER DIRECT IP V4</span><input type="text" id="sp-dl-ips" value="10.220.0.1, 10.220.0.2" required /></label>
+          <label class="hud-field"><span>SHARED PSK (OPTIONAL)</span><input type="text" id="sp-dl-psk" placeholder="optionaler WireGuard PSK" /></label>
+          <label class="checkbox-row full-width"><input type="checkbox" id="sp-dl-fb" checked /><span>AUTOMATISCHES FAILOVER ÜBER HA-HUBS (WG0) WENN DIRECT-LINK AUSFÄLLT</span></label>
+          <div class="full-width form-actions">
+            <button type="submit" class="hud-btn primary sm">+ ADD DIRECT LINK</button>
+            <span id="sp-dl-msg" class="panel-note"></span>
+          </div>
+        </form>
+      </div>
+
+      <!-- Spoke SSO Config -->
+      <div class="hud-panel">
+        <span class="corner tl"></span><span class="corner tr"></span>
+        <span class="corner bl"></span><span class="corner br"></span>
+        <div class="panel-head">
+          <div>
+            <div class="panel-eyebrow">HUB-TRUSTED SINGLE SIGN-ON</div>
+            <h2>SPOKE SSO KONFIGURATION</h2>
+          </div>
+          <span id="sp-sso-fp" class="hud-tag cyan">KEY: —</span>
+        </div>
+        <form id="sp-sso-form" class="form-grid">
+          <label class="checkbox-row full-width"><input type="checkbox" id="sp-sso-en" checked /><span>HUB-SPOKE SSO AKTIVIERT</span></label>
+          <label class="hud-field"><span>HUB SSO URL</span><input type="text" id="sp-sso-url" placeholder="https://hub1.example.com:8443" /></label>
+          <label class="hud-field"><span>SPOKE SSO SHARED KEY (AUS HUB BUNDLE)</span><input type="password" id="sp-sso-key" placeholder="leer lassen um aktuellen Key zu behalten" /></label>
+          <div class="full-width form-actions">
+            <button type="submit" class="hud-btn primary sm">SAVE SSO</button>
+            <span id="sp-sso-msg" class="panel-note"></span>
+          </div>
+        </form>
+      </div>
+
+      <!-- Live Telemetry -->
+      <div class="two-col">
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head"><h2>LIVE WG SHOW &amp; ROUTES</h2></div>
+          <pre id="diag-wg" class="code-box"></pre>
+        </div>
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head"><h2>FAILOVER &amp; SYSTEM LOG</h2></div>
+          <pre id="diag-events" class="code-box"></pre>
+        </div>
+      </div>
+    </main>
+    <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
+      VARD网 (VARDNET) v2026.5.1.0 "ELEKTRA ELEFANTO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+    </footer>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

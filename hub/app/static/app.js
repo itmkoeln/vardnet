@@ -1,0 +1,1825 @@
+const state = {
+  status: null,
+  spokes: [],
+  directLinks: [],
+  routingOverview: { routes: [], total_routes: 0 },
+  viewMode: "3d", // "3d" (3D Rack Server Models) | "2d" (2D Radar Wireframe)
+  runbookVendor: "udm",
+  pollTimer: null,
+};
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  if (res.status === 401) {
+    showLogin();
+    throw new Error("AUTH REQUIRED");
+  }
+  const text = await res.text();
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { detail: text };
+  }
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+function pad2(n) {
+  return String(n ?? 0).padStart(2, "0");
+}
+
+function formatBytes(bytes) {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let val = bytes;
+  let i = 0;
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024;
+    i++;
+  }
+  return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function showLogin(tlsInfo) {
+  if (state.pollTimer) clearInterval(state.pollTimer);
+  document.getElementById("app-view").classList.add("hidden");
+  document.getElementById("login-view").classList.remove("hidden");
+  if (tlsInfo) {
+    const kem = tlsInfo.kem_group || tlsInfo.configured_groups.split(":")[0];
+    document.getElementById("login-pqc-pill").textContent =
+      `TLS: ${tlsInfo.protocol || "TLSv1.3"} · KEM: ${kem} · CERT: ${(tlsInfo.cert_algo || "ecdsa-p384").toUpperCase()}`;
+  }
+}
+
+function showApp() {
+  document.getElementById("login-view").classList.add("hidden");
+  document.getElementById("app-view").classList.remove("hidden");
+  refreshAll();
+  if (state.pollTimer) clearInterval(state.pollTimer);
+  state.pollTimer = setInterval(refreshAll, 8000);
+}
+
+async function initAuth() {
+  try {
+    const info = await fetch("/api/auth/me", { credentials: "same-origin" }).then((r) => r.json());
+    if (info.authenticated) showApp();
+    else showLogin(info.tls);
+  } catch {
+    showLogin();
+  }
+}
+
+async function refreshAll() {
+  try {
+    const [st, spokes, routing, directLinks] = await Promise.all([
+      api("/api/status"),
+      api("/api/spokes"),
+      api("/api/routing-overview").catch(() => ({ routes: [], total_routes: 0 })),
+      api("/api/direct-links").catch(() => []),
+    ]);
+    state.status = st;
+    state.spokes = spokes;
+    state.routingOverview = routing;
+    state.directLinks = Array.isArray(directLinks) ? directLinks : [];
+    renderStatus();
+    renderSpokesTable();
+    renderDirectLinks();
+    renderTopology();
+    renderRoutingOverview();
+    renderHAPanel();
+    renderGatewaysPanel();
+    renderRunbook();
+    renderSSOPanel();
+  } catch (err) {
+    console.error("Telemetry sync error:", err);
+  }
+}
+
+function renderStatus() {
+  const { hub, wireguard, ha, pqc } = state.status;
+
+  document.getElementById("kpi-spokes").textContent = `${pad2(wireguard.spokes_online)} / ${pad2(wireguard.spokes_enabled)}`;
+  document.getElementById("kpi-spokes-total").textContent = `${wireguard.spokes_total} CONFIGURED NODES`;
+  document.getElementById("kpi-subnets").textContent = pad2(wireguard.routed_lan_subnets);
+  document.getElementById("kpi-subnets-split").textContent =
+    `V4: ${wireguard.routed_v4} · ULA: ${wireguard.routed_v6_ula} · GUA: ${wireguard.routed_v6_gua}`;
+
+  const haReadout = document.getElementById("kpi-ha-state");
+  haReadout.textContent = ha.effective_state;
+  haReadout.className = `kpi-readout ${ha.is_active ? "accent" : "amber"}`;
+  document.getElementById("kpi-ha-meta").textContent =
+    `CLUSTER: ${ha.cluster_size || 1} NODES · PRIO ${ha.priority ?? 100} · ${ha.wg_ha_up ? "WG-HA UP" : "WG-HA IDLE"}`;
+
+  const kemLabel = pqc.negotiated_kem || pqc.configured_groups.split(":")[0];
+  document.getElementById("kpi-pqc-kem").textContent = kemLabel;
+  document.getElementById("kpi-pqc-meta").textContent =
+    `${pqc.mode.toUpperCase()} · ${pqc.cert_algo.toUpperCase()}`;
+
+  // Topbar tags
+  const haBadge = document.getElementById("ha-badge");
+  haBadge.textContent = `HA: ${ha.effective_state}`;
+  haBadge.className = `hud-tag ${ha.is_active ? "cyan" : "amber"}`;
+
+  document.getElementById("pqc-badge").textContent = `KEM: ${kemLabel}`;
+  document.getElementById("cert-badge").textContent = `CERT: ${pqc.cert_algo.toUpperCase()}`;
+
+  const wgBadge = document.getElementById("wg-mode-badge");
+  wgBadge.textContent = wireguard.live_mode
+    ? `${hub.interface.toUpperCase()}: ${wireguard.interface_active ? "LIVE" : "STANDBY"}`
+    : `${hub.interface.toUpperCase()}: SIM`;
+  wgBadge.className = `hud-tag ${wireguard.interface_active ? "cyan" : "amber"}`;
+
+  document.getElementById("hub-cidr-readout").textContent =
+    `${hub.tunnel_ip_v4} (${hub.tunnel_cidr_v4}) · ${hub.tunnel_ip_v6} (${hub.tunnel_cidr_v6})`;
+
+  // Hub form
+  if (document.activeElement?.closest("#hub-form") === null) {
+    document.getElementById("hub-endpoint").value = hub.public_endpoint;
+    const fList = hub.failover_endpoints?.length ? hub.failover_endpoints.join(", ") : (hub.failover_endpoint || "");
+    document.getElementById("hub-failover-endpoint").value = fList;
+    document.getElementById("hub-port").value = hub.listen_port;
+    document.getElementById("hub-mtu").value = hub.mtu;
+    document.getElementById("hub-dns").value = hub.dns || "";
+    document.getElementById("hub-pubkey").value = hub.public_key;
+  }
+
+  // PQC form
+  if (document.activeElement?.closest("#pqc-form") === null) {
+    const modeSel = document.getElementById("pqc-mode-select");
+    if ([...modeSel.options].some((o) => o.value === pqc.mode)) modeSel.value = pqc.mode;
+    const certSel = document.getElementById("pqc-cert-select");
+    if ([...certSel.options].some((o) => o.value === pqc.cert_algo)) certSel.value = pqc.cert_algo;
+  }
+
+  document.getElementById("pqc-details").innerHTML = [
+    ["OPENSSL ENGINE", pqc.openssl_version],
+    ["ACTIVE KEM GROUPS", pqc.configured_groups],
+    ["NEGOTIATED TLS / KEM", `${pqc.negotiated_protocol || "TLSv1.3"} / ${pqc.negotiated_kem || "(direct)"}`],
+    ["CERT SIGNATURE", pqc.cert_algo.toUpperCase()],
+  ]
+    .map(
+      ([k, v]) =>
+        `<div class="kv-item"><div class="kv-key">${escapeHtml(k)}</div><div class="kv-val">${escapeHtml(v)}</div></div>`
+    )
+    .join("");
+}
+
+function renderHAPanel() {
+  const ha = state.status?.ha;
+  if (!ha) return;
+  document.getElementById("ha-kv-grid").innerHTML = [
+    ["NODE ID / PRIORITY", `${ha.node_id} (PRIO ${ha.priority ?? 100})`],
+    ["CLUSTER SIZE", `${ha.cluster_size || 1} HUB NODES (FULL MESH)`],
+    ["EFFECTIVE STATE", `${ha.effective_state} (LEADER: ${ha.current_leader_id || "—"})`],
+    ["INTERNAL MESH IFACE", `${ha.wg_ha_interface} (${ha.wg_ha_up ? "UP" : "DOWN"})`],
+    ["WG-HA LOCAL V4 / V6", `${ha.wg_ha_local_v4} · ${ha.wg_ha_local_v6}`],
+    ["LAST SYNC AGE", ha.last_sync_age_sec !== null ? `${ha.last_sync_age_sec}s` : "—"],
+    ["FAILOVER TIMEOUT", `${ha.failover_timeout_sec}s (AUTO-FAILBACK: ${ha.auto_failback ? "ON" : "OFF"})`],
+    ["LAST ERROR", ha.last_sync_error || "NONE"],
+  ]
+    .map(
+      ([k, v]) =>
+        `<div class="kv-item"><div class="kv-key">${escapeHtml(k)}</div><div class="kv-val">${escapeHtml(v)}</div></div>`
+    )
+    .join("");
+
+  const peersTbody = document.getElementById("ha-peers-tbody");
+  const peers = ha.peers || [];
+  if (!peers.length) {
+    peersTbody.innerHTML = `<tr><td colspan="6" class="empty-cell">NO CLUSTER PEERS CONFIGURED (STANDALONE).</td></tr>`;
+  } else {
+    peersTbody.innerHTML = peers
+      .map((p) => {
+        const tag = p.reachable
+          ? `<span class="hud-tag cyan">${p.reported_active ? "ACTIVE" : "ONLINE"}</span>`
+          : `<span class="hud-tag red">UNREACHABLE</span>`;
+        const seen = p.last_seen_age_sec !== null ? `${p.last_seen_age_sec}s AGO` : "NEVER";
+        return `
+          <tr>
+            <td>${tag}</td>
+            <td class="mono"><strong>${escapeHtml(p.node_id)}</strong></td>
+            <td class="mono">${escapeHtml(p.priority)}</td>
+            <td class="mono">${escapeHtml(p.wg_ip_v4)} · ${escapeHtml(p.wg_ip_v6)}</td>
+            <td class="mono">${escapeHtml(p.endpoint || "—")}</td>
+            <td class="mono">${escapeHtml(seen)}</td>
+          </tr>`;
+      })
+      .join("");
+  }
+
+  const logEl = document.getElementById("ha-events-log");
+  if (!ha.events || !ha.events.length) {
+    logEl.textContent = "NO FAILOVER OR SYNC EVENTS RECORDED YET.";
+  } else {
+    logEl.textContent = ha.events
+      .map((ev) => `[${new Date(ev.timestamp * 1000).toISOString()}] ${ev.node} :: ${ev.event} — ${ev.detail}`)
+      .join("\n");
+  }
+}
+
+function renderSpokesTable() {
+  const tbody = document.getElementById("spokes-tbody");
+  if (!state.spokes.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">NO SPOKES REGISTERED. CLICK "+ ADD SPOKE" TO PROVISION SITES.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = state.spokes
+    .map((s) => {
+      const tel = s.telemetry || {};
+      let badge = `<span class="hud-tag muted">OFFLINE</span>`;
+      if (!s.enabled) badge = `<span class="hud-tag red">DISABLED</span>`;
+      else if (tel.status === "online") badge = `<span class="hud-tag cyan">ONLINE</span>`;
+      else if (tel.status === "stale") badge = `<span class="hud-tag amber">STALE</span>`;
+
+      const tagLabels = { ipv4: "V4", "ipv6-ula": "ULA", "ipv6-gua": "GUA", "ipv6-other": "V6" };
+      const subnetsHtml = (s.subnet_tags || []).length
+        ? s.subnet_tags
+            .map(
+              (t) =>
+                `<span class="cidr-chip ${t.kind}"><span class="k">${tagLabels[t.kind] || "NET"}</span>${escapeHtml(t.cidr)}</span>`
+            )
+            .join("")
+        : `<span class="panel-note">TUNNEL ONLY</span>`;
+
+      const policy = s.route_to_all ? "ALL SPOKES" : `${s.allowed_spokes.length} SELECTED`;
+
+      const rxMbps = Number(tel.rx_mbps || 0).toFixed(1);
+      const txMbps = Number(tel.tx_mbps || 0).toFixed(1);
+      const metric = tel.metric ?? 999;
+      const quality = tel.quality ?? 0;
+      const rttTxt = tel.rtt_ms != null ? `${Number(tel.rtt_ms).toFixed(1)}ms` : "—";
+      const barCls = metric <= 45 ? "" : metric <= 120 ? "amber" : "red";
+
+      return `
+        <tr>
+          <td>${badge}</td>
+          <td>
+            <strong class="mono">${escapeHtml(s.name)}</strong>
+            ${s.description ? `<div class="panel-note">${escapeHtml(s.description)}</div>` : ""}
+          </td>
+          <td class="mono">
+            <div>${escapeHtml(s.tunnel_ip_v4)}</div>
+            <div style="color:#5D7A94">${escapeHtml(s.tunnel_ip_v6)}</div>
+          </td>
+          <td>${subnetsHtml}</td>
+          <td class="mono">
+            <div>${escapeHtml(policy)}</div>
+            <div style="color:#5D7A94;font-size:10px">${s.nat_masquerade ? "V4 NAT / V6 ROUTED" : "PURE ROUTED"}</div>
+          </td>
+          <td class="mono">
+            <div style="color:#3BE8FF">&darr;${rxMbps} / &uarr;${txMbps} Mbps</div>
+            <div style="color:#5D7A94;font-size:10px">
+              M:${metric} · ${rttTxt}
+              <span class="metric-bar"><span class="metric-bar-fill ${barCls}" style="width:${quality}%"></span></span>
+            </div>
+          </td>
+          <td class="mono">${formatBytes(tel.rx_bytes)} / ${formatBytes(tel.tx_bytes)}</td>
+          <td>
+            <div class="action-group">
+              <button class="hud-btn primary sm" onclick="openConfigModal('${s.id}')">CONFIG</button>
+              <button class="hud-btn ghost sm" onclick="ssoJump('spoke', '${s.id}')" title="1-Klick SSO Login in diese Spoke-Konsole">SSO</button>
+              <button class="hud-btn ghost sm" onclick="openSpokeModal('${s.id}')">EDIT</button>
+              <button class="hud-btn ghost sm" onclick="toggleSpoke('${s.id}', ${!s.enabled})">${s.enabled ? "PAUSE" : "ENABLE"}</button>
+              <button class="hud-btn danger sm" onclick="deleteSpoke('${s.id}', '${escapeHtml(s.name)}')">DEL</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+function renderTopology() {
+  if (state.viewMode === "3d") {
+    return renderTopology3DRack();
+  }
+  const svg = document.getElementById("topology-svg");
+  const hub = state.status?.hub;
+  const ha = state.status?.ha;
+  if (!hub) return;
+
+  const W = 1200;
+  const H = 440;
+  const cx = 600;
+  const cy = 205;
+  const spokes = state.spokes;
+  const parts = [];
+  const isAA = (ha?.ha_mode || "active-active") === "active-active";
+
+  parts.push(`
+    <defs>
+      <filter id="glow-cyan" x="-30%" y="-30%" width="160%" height="160%">
+        <feGaussianBlur stdDeviation="2.6" result="blur" />
+        <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+      </filter>
+      <filter id="glow-amber" x="-30%" y="-30%" width="160%" height="160%">
+        <feGaussianBlur stdDeviation="2.0" result="blur" />
+        <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+      </filter>
+      <radialGradient id="radar-bg" cx="50%" cy="50%" r="55%">
+        <stop offset="0%" stop-color="#0E2240" stop-opacity="0.78" />
+        <stop offset="100%" stop-color="#04070D" stop-opacity="1" />
+      </radialGradient>
+    </defs>
+    <rect width="${W}" height="${H}" fill="url(#radar-bg)" />
+  `);
+
+  // Technical HUD grid & concentric radar rings centered on the Hub Cluster
+  for (let x = 80; x < W; x += 80) {
+    parts.push(`<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="#0F1C31" stroke-width="1" />`);
+  }
+  for (let y = 50; y < H; y += 50) {
+    parts.push(`<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="#0F1C31" stroke-width="1" />`);
+  }
+  parts.push(`<circle cx="${cx}" cy="${cy}" r="145" fill="none" stroke="#1A3254" stroke-dasharray="3 5" />`);
+  parts.push(`<circle cx="${cx}" cy="${cy}" r="260" fill="none" stroke="#14233B" stroke-dasharray="2 7" />`);
+  parts.push(`<circle cx="${cx}" cy="${cy}" r="380" fill="none" stroke="#101C30" stroke-dasharray="2 9" />`);
+
+  parts.push(`<text x="14" y="18" fill="#5D7A94" font-size="9.5" font-family="monospace">SECTOR // ${isAA ? "ACTIVE/ACTIVE" : "ACTIVE/STANDBY"} HUB CORE · WG-HA FULL-MESH TRANSIT</text>`);
+  parts.push(`<text x="${W - 14}" y="18" text-anchor="end" fill="#5D7A94" font-size="9.5" font-family="monospace">LED: [LNK] [TX/RX] [PQC] · METRIC = 10 + 1.5*RTT + BW_COST</text>`);
+
+  // Build unified list of ALL Hub nodes positioned together in the CENTER
+  const localHubNode = {
+    node_id: ha?.node_id || "hub-1",
+    priority: ha?.priority ?? 100,
+    wg_ip_v4: ha?.wg_ha_local_v4?.split("/")[0] || hub.tunnel_ip_v4,
+    active: Boolean(ha?.is_active ?? true),
+    is_local: true,
+    is_leader: Boolean(ha?.is_config_leader ?? true),
+  };
+  const allHubs = [
+    localHubNode,
+    ...(ha?.peers || []).map((p) => ({
+      node_id: p.node_id,
+      priority: p.priority,
+      wg_ip_v4: p.wg_ip_v4 || "—",
+      active: isAA ? Boolean(p.reachable) : Boolean(p.reported_active),
+      reachable: Boolean(p.reachable),
+      is_local: false,
+      is_leader: false,
+    })),
+  ].sort((a, b) => b.priority - a.priority);
+
+  // Arrange ALL Hubs tightly in the CENTER (1 -> center, 2 -> side-by-side, 3 -> centered triangle, 4+ -> compact ring)
+  const hubCoords = {};
+  const hubPositions = allHubs.map((h, i) => {
+    let hx = cx;
+    let hy = cy;
+    if (allHubs.length === 2) {
+      hx = cx + (i === 0 ? -96 : 96);
+      hy = cy;
+    } else if (allHubs.length === 3) {
+      const pts = [
+        [cx, cy - 48],      // HUB-1 top of central triangle
+        [cx - 94, cy + 36], // HUB-2 bottom-left of central triangle
+        [cx + 94, cy + 36], // HUB-3 bottom-right of central triangle
+      ];
+      [hx, hy] = pts[i];
+    } else if (allHubs.length > 3) {
+      const rad = (2 * Math.PI * i) / allHubs.length - Math.PI / 2;
+      hx = cx + Math.cos(rad) * 105;
+      hy = cy + Math.sin(rad) * 66;
+    }
+    const pos = { ...h, x: hx, y: hy };
+    hubCoords[h.node_id] = pos;
+    return pos;
+  });
+
+  // Central Hub Core Cluster Enclosure Frame
+  parts.push(`
+    <g>
+      <rect x="${cx - 190}" y="${cy - 102}" width="380" height="196" fill="rgba(8,19,36,0.58)" stroke="#3BE8FF" stroke-width="1" stroke-dasharray="6 4" opacity="0.72" />
+      <path d="M${cx - 190} ${cy - 88} L${cx - 190} ${cy - 102} L${cx - 176} ${cy - 102} M${cx + 176} ${cy - 102} L${cx + 190} ${cy - 102} L${cx + 190} ${cy - 88} M${cx - 190} ${cy + 80} L${cx - 190} ${cy + 94} L${cx - 176} ${cy + 94} M${cx + 176} ${cy + 94} L${cx + 190} ${cy + 94} L${cx + 190} ${cy + 80}" fill="none" stroke="#3BE8FF" stroke-width="2.2" />
+      <text x="${cx}" y="${cy - 84}" text-anchor="middle" fill="#3BE8FF" font-size="9" font-family="monospace" font-weight="700">CENTRAL HA HUB CORE (${allHubs.length} NODES · ${isAA ? "ACTIVE/ACTIVE" : "ACTIVE/STANDBY"})</text>
+      <text x="${cx}" y="${cy + 84}" text-anchor="middle" fill="#5D7A94" font-size="8.5" font-family="monospace">WG0: ${escapeHtml(hub.tunnel_ip_v4)} · ${escapeHtml(hub.tunnel_ip_v6)} · WG-HA FULL MESH</text>
+    </g>
+  `);
+
+  // Draw glowing wg-ha Full-Mesh lines connecting all centered Hubs
+  for (let i = 0; i < hubPositions.length; i++) {
+    for (let j = i + 1; j < hubPositions.length; j++) {
+      const a = hubPositions[i];
+      const b = hubPositions[j];
+      const meshCol = isAA ? "#3BE8FF" : "#FFB020";
+      parts.push(`<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${meshCol}" stroke-width="1.6" opacity="0.85" class="link-flow-ha" />`);
+    }
+  }
+
+  // Docked OpenVPN & SoftEther Gateways (top-left & top-right of central Hub Core)
+  const gws = state.status?.gateways || {};
+  const docked = [];
+  if (gws.openvpn?.enabled) {
+    docked.push({
+      label: `OPENVPN :${gws.openvpn.port}`,
+      sub: `${gws.openvpn.subnet_v4} · ${gws.openvpn.connected_clients || 0} CLIENTS`,
+      running: gws.openvpn.running,
+      gx: cx - 325,
+      gy: 48,
+    });
+  }
+  if (gws.softether?.enabled) {
+    docked.push({
+      label: `SOFTETHER :${gws.softether.port}`,
+      sub: `${gws.softether.virtual_hub} · ${(gws.softether.users || []).length} USERS`,
+      running: gws.softether.running,
+      gx: cx + 325,
+      gy: 48,
+    });
+  }
+  docked.forEach((g) => {
+    const gCol = g.running ? "#67F5B8" : "#3BE8FF";
+    parts.push(`<line x1="${cx + (g.gx < cx ? -196 : 196)}" y1="${cy - 68}" x2="${g.gx}" y2="${g.gy + 18}" stroke="${gCol}" stroke-width="1.2" class="link-flow" />`);
+    parts.push(`
+      <g transform="translate(${g.gx - 88}, ${g.gy - 18})">
+        <rect width="176" height="36" fill="#081324" stroke="${gCol}" stroke-width="1" />
+        <circle cx="11" cy="12" r="3" fill="${gCol}" class="led-online" />
+        <text x="20" y="15" fill="${gCol}" font-size="9.2" font-family="monospace" font-weight="700">${escapeHtml(g.label)}</text>
+        <text x="10" y="28" fill="#8FAAC2" font-size="8.5" font-family="monospace">${escapeHtml(g.sub.slice(0, 28))}</text>
+      </g>
+    `);
+  });
+
+  // Render Spokes around the Central Hub Core, each linked directly to its active Hub
+  spokes.forEach((s, idx) => {
+    let sx, sy;
+    if (spokes.length === 1) {
+      sx = cx + 410;
+      sy = cy;
+    } else if (spokes.length === 2) {
+      sx = idx === 0 ? cx - 415 : cx + 415;
+      sy = cy + 12;
+    } else if (spokes.length === 3) {
+      const spokePts = [
+        [cx + 465, cy + 4],  // Right (Berlin)
+        [cx, cy + 182],      // Bottom (Munich)
+        [cx - 465, cy + 4],  // Left (Frankfurt)
+      ];
+      [sx, sy] = spokePts[idx];
+    } else {
+      const rad = (2 * Math.PI * idx) / spokes.length;
+      sx = cx + Math.cos(rad) * 425;
+      sy = cy + Math.sin(rad) * 160;
+    }
+
+    const targetHub = hubCoords[s.connected_hub] || hubPositions[idx % hubPositions.length];
+    const tel = s.telemetry || {};
+    const status = !s.enabled ? "disabled" : (tel.status || "offline");
+    const online = status === "online";
+    const stale = status === "stale";
+    const color = online ? "#3BE8FF" : stale ? "#FFB020" : "#FF3B4E";
+    const rxMbps = Number(tel.rx_mbps || 0);
+    const txMbps = Number(tel.tx_mbps || 0);
+    const totalMbps = rxMbps + txMbps;
+    const metric = tel.metric ?? 999;
+    const rttTxt = tel.rtt_ms != null ? `${Number(tel.rtt_ms).toFixed(1)}ms` : "";
+
+    // Link from Spoke directly to its connected Hub inside the Central Cluster
+    parts.push(`<line x1="${targetHub.x}" y1="${targetHub.y}" x2="${sx}" y2="${sy}" stroke="${color}" stroke-width="${online ? 1.4 : 1.0}" opacity="0.38" />`);
+    if (online) {
+      const flowCls = totalMbps >= 100 ? "link-flow-fast" : "link-flow";
+      parts.push(`<line x1="${targetHub.x}" y1="${targetHub.y}" x2="${sx}" y2="${sy}" stroke="${color}" stroke-width="2.1" filter="url(#glow-cyan)" class="${flowCls}" />`);
+    }
+
+    // Mid-link Speed & Metric Telemetry Pill (placed cleanly in the open gap between Core and Spoke)
+    let mx, my;
+    if (sx > cx + 220) {
+      mx = cx + 270;
+      my = cy + 4;
+    } else if (sx < cx - 220) {
+      mx = cx - 270;
+      my = cy + 4;
+    } else {
+      mx = cx;
+      my = cy + 118;
+    }
+    const speedStr = online || stale
+      ? `${totalMbps.toFixed(0)}M · ${rttTxt || "—"} · M:${metric}`
+      : `NO LINK · M:999`;
+    parts.push(`
+      <g transform="translate(${mx - 66}, ${my - 10})">
+        <rect width="132" height="20" fill="#05080F" stroke="${color}" stroke-width="0.9" opacity="0.96" />
+        <text x="66" y="13" text-anchor="middle" fill="${color}" font-size="8.6" font-family="monospace" font-weight="700">${escapeHtml(speedStr)}</text>
+      </g>
+    `);
+
+    const ledLnk = online ? "led-online" : stale ? "led-stale" : "led-alarm";
+    const ledTx = online ? (totalMbps >= 100 ? "led-tx-high" : "led-tx-mid") : "";
+    const ledPqc = s.enabled ? "led-online" : "led-alarm";
+    const v4Lan = (s.lan_subnets || []).find((c) => !c.includes(":")) || "—";
+    const v6Ula = (s.lan_subnets || []).find((c) => c.toLowerCase().startsWith("fd") || c.toLowerCase().startsWith("fc")) || "—";
+    const v6Gua = (s.lan_subnets || []).find((c) => c.includes(":") && !c.toLowerCase().startsWith("fd") && !c.toLowerCase().startsWith("fc")) || "";
+
+    parts.push(`
+      <g transform="translate(${sx - 115}, ${sy - 42})" style="cursor:pointer" onclick="openConfigModal('${s.id}')">
+        <rect width="230" height="84" fill="#0B1426" stroke="${color}" stroke-width="1.3" />
+        <path d="M0 9 L0 0 L9 0 M221 0 L230 0 L230 9 M0 75 L0 84 L9 84 M221 84 L230 84 L230 75" fill="none" stroke="${color}" stroke-width="2.2" />
+        <circle cx="14" cy="14" r="3.6" fill="${color}" class="${ledLnk}" />
+        <circle cx="25" cy="14" r="3.6" fill="${online ? "#67F5B8" : "#26364F"}" class="${ledTx}" />
+        <circle cx="36" cy="14" r="3.6" fill="${s.enabled ? "#3BE8FF" : "#FF3B4E"}" class="${ledPqc}" />
+        <text x="47" y="18" fill="#C9E3F0" font-size="11" font-family="monospace" font-weight="700">${escapeHtml(s.name.toUpperCase().slice(0, 16))}</text>
+        <text x="220" y="18" text-anchor="end" fill="${color}" font-size="8.8" font-family="monospace" font-weight="700">${escapeHtml(targetHub.node_id.toUpperCase())}</text>
+        <line x1="8" y1="24" x2="222" y2="24" stroke="#1E304D" stroke-width="1" />
+        <text x="10" y="38" fill="${color}" font-size="9.5" font-family="monospace">${escapeHtml(s.tunnel_ip_v4)} · ${escapeHtml(s.tunnel_ip_v6)}</text>
+        <text x="10" y="52" fill="#8FAAC2" font-size="9.2" font-family="monospace">V4: ${escapeHtml(v4Lan)}  &darr;${rxMbps.toFixed(0)} &uarr;${txMbps.toFixed(0)}M</text>
+        <text x="10" y="65" fill="#FFB020" font-size="9.2" font-family="monospace">ULA: ${escapeHtml(v6Ula)}</text>
+        ${v6Gua ? `<text x="10" y="77" fill="#67F5B8" font-size="9.2" font-family="monospace">GUA: ${escapeHtml(v6Gua)}</text>` : ""}
+      </g>
+    `);
+  });
+
+  // Render optional Direct Spoke-to-Spoke Links (glowing emerald P2P line)
+  const spokePosById = {};
+  spokes.forEach((s, idx) => {
+    let sx, sy;
+    if (count === 1) { sx = cx + 430; sy = cy; }
+    else if (count === 2) { sx = idx === 0 ? cx - 445 : cx + 445; sy = cy; }
+    else {
+      const angle = (360 / count) * idx - 90;
+      const rad = (angle * Math.PI) / 180;
+      sx = cx + Math.cos(rad) * 425;
+      sy = cy + Math.sin(rad) * 160;
+    }
+    spokePosById[s.id] = { x: sx, y: sy };
+  });
+  (state.directLinks || []).forEach((dl) => {
+    if (!dl.enabled) return;
+    const pa = spokePosById[dl.spoke_a_id];
+    const pb = spokePosById[dl.spoke_b_id];
+    if (!pa || !pb) return;
+    const midX = (pa.x + pb.x) / 2;
+    const midY = Math.min(pa.y, pb.y) - 96;
+    parts.push(`<path d="M ${pa.x} ${pa.y - 42} Q ${midX} ${midY} ${pb.x} ${pb.y - 42}" fill="none" stroke="#67F5B8" stroke-width="2" stroke-dasharray="6,4" opacity="0.9" />`);
+    parts.push(`
+      <g transform="translate(${midX - 74}, ${midY + 8})">
+        <rect width="148" height="18" fill="#05080F" stroke="#67F5B8" stroke-width="1" />
+        <text x="74" y="12" text-anchor="middle" fill="#67F5B8" font-size="8.2" font-family="monospace" font-weight="700">WG-DIRECT M:${dl.metric_direct} (FB:HUB)</text>
+      </g>
+    `);
+  });
+
+  // Render the Centered Hub Cards ON TOP of link endpoints for crisp visual layering
+  hubPositions.forEach((h) => {
+    const col = h.active ? "#3BE8FF" : "#FFB020";
+    const ledCls = h.active ? "led-online" : "led-stale";
+    const badgeTxt = h.active ? (h.is_leader ? "ACTIVE*" : "ACTIVE") : "STANDBY";
+    parts.push(`
+      <g transform="translate(${h.x - 84}, ${h.y - 24})">
+        <rect width="168" height="48" fill="#0D182E" stroke="${col}" stroke-width="${h.is_leader ? 1.8 : 1.3}" filter="${h.active ? "url(#glow-cyan)" : "url(#glow-amber)"}" />
+        <path d="M0 8 L0 0 L8 0 M160 0 L168 0 L168 8 M0 40 L0 48 L8 48 M160 48 L168 48 L168 40" fill="none" stroke="${col}" stroke-width="2.2" />
+        <circle cx="12" cy="13" r="3.2" fill="${col}" class="${ledCls}" />
+        <circle cx="22" cy="13" r="3.2" fill="${h.active ? "#67F5B8" : "#26364F"}" class="${h.active ? "led-tx-high" : ""}" />
+        <text x="31" y="16" fill="${col}" font-size="10" font-family="monospace" font-weight="700">${escapeHtml(h.node_id.toUpperCase())} [P${h.priority}]</text>
+        <text x="160" y="16" text-anchor="end" fill="#67F5B8" font-size="8" font-family="monospace" font-weight="700">${badgeTxt}</text>
+        <line x1="6" y1="22" x2="162" y2="22" stroke="#1E304D" stroke-width="1" />
+        <text x="84" y="36" text-anchor="middle" fill="#C9E3F0" font-size="9" font-family="monospace">WG-HA: ${escapeHtml(h.wg_ip_v4)}</text>
+      </g>
+    `);
+  });
+
+  svg.innerHTML = parts.join("");
+}
+
+// ============================================================================
+// OPTIONAL 3D ISOMETRIC RACK SERVER TOPOLOGY VIEW
+// ============================================================================
+function drawIsoBlade(x, y, w, h, d, strokeCol, fillFront, label, sublabel, badge, leds, clickableId = null) {
+  // Isometric 3D server chassis: front face + beveled top face + right depth face
+  const dx = d;
+  const dy = -Math.round(d * 0.52);
+  const topPts = `${x},${y} ${x + dx},${y + dy} ${x + w + dx},${y + dy} ${x + w},${y}`;
+  const sidePts = `${x + w},${y} ${x + w + dx},${y + dy} ${x + w + dx},${y + h + dy} ${x + w},${y + h}`;
+  const clickAttr = clickableId ? `style="cursor:pointer" onclick="openConfigModal('${clickableId}')"` : "";
+
+  const ledSvg = leds
+    .map(
+      (l, i) =>
+        `<circle cx="${x + 12 + i * 10}" cy="${y + 13}" r="3" fill="${l.color}" class="${l.cls || ""}" />`
+    )
+    .join("");
+
+  // Compact front-panel ventilation slots on far right edge
+  let vents = "";
+  for (let vx = x + w - 24; vx < x + w - 6; vx += 5) {
+    vents += `<line x1="${vx}" y1="${y + h - 14}" x2="${vx}" y2="${y + h - 5}" stroke="#1E3557" stroke-width="1.4" />`;
+  }
+
+  return `
+    <g ${clickAttr}>
+      <polygon points="${topPts}" fill="#12233E" stroke="${strokeCol}" stroke-width="0.9" opacity="0.95" />
+      <polygon points="${sidePts}" fill="#071020" stroke="${strokeCol}" stroke-width="0.9" opacity="0.95" />
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fillFront}" stroke="${strokeCol}" stroke-width="1.3" />
+      <!-- Rack mounting ears & screws -->
+      <rect x="${x - 5}" y="${y + 2}" width="5" height="${h - 4}" fill="#172A47" stroke="${strokeCol}" stroke-width="0.7" />
+      <rect x="${x + w}" y="${y + 2}" width="5" height="${h - 4}" fill="#172A47" stroke="${strokeCol}" stroke-width="0.7" />
+      ${ledSvg}
+      <text x="${x + 14 + leds.length * 10}" y="${y + 16}" fill="#C9E3F0" font-size="10" font-family="monospace" font-weight="700">${escapeHtml(label)}</text>
+      <text x="${x + w - 8}" y="${y + 16}" text-anchor="end" fill="${strokeCol}" font-size="8.5" font-family="monospace" font-weight="700">${escapeHtml(badge)}</text>
+      <text x="${x + 10}" y="${y + h - 7}" fill="#7FA1C2" font-size="8.5" font-family="monospace">${escapeHtml(sublabel)}</text>
+      ${vents}
+    </g>
+  `;
+}
+
+function renderTopology3DRack() {
+  const svg = document.getElementById("topology-svg");
+  const hub = state.status?.hub;
+  const ha = state.status?.ha;
+  if (!hub) return;
+
+  const W = 1200;
+  const H = 440;
+  const cx = 600;
+  const isAA = (ha?.ha_mode || "active-active") === "active-active";
+  const parts = [];
+
+  parts.push(`
+    <defs>
+      <filter id="glow-cyan" x="-30%" y="-30%" width="160%" height="160%">
+        <feGaussianBlur stdDeviation="2.4" result="blur" />
+        <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+      </filter>
+      <linearGradient id="rack-floor" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="#050B16" />
+        <stop offset="100%" stop-color="#091528" />
+      </linearGradient>
+    </defs>
+    <rect width="${W}" height="${H}" fill="url(#rack-floor)" />
+  `);
+
+  // Isometric floor grid lines for 3D datacenter depth
+  for (let i = -8; i <= 14; i++) {
+    const x1 = i * 95;
+    parts.push(`<line x1="${x1}" y1="310" x2="${x1 - 220}" y2="${H}" stroke="#0F203A" stroke-width="1" />`);
+  }
+  for (let y = 320; y <= H; y += 24) {
+    parts.push(`<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="#0E1C33" stroke-width="1" />`);
+  }
+
+  parts.push(`<text x="14" y="18" fill="#5D7A94" font-size="9.5" font-family="monospace">3D DATACENTER RACK VIEW // ${isAA ? "ACTIVE/ACTIVE" : "ACTIVE/STANDBY"} HA CLUSTER + FIBER TELEMETRY</text>`);
+  parts.push(`<text x="${W - 14}" y="18" text-anchor="end" fill="#5D7A94" font-size="9.5" font-family="monospace">19" HUB CABINET (CENTER) · BRANCH EDGE APPLIANCES · LIVE BLINKENLIGHTS</text>`);
+
+  // Build Hub list for Central 3D 19" Rack Cabinet
+  const allHubs = [
+    {
+      node_id: ha?.node_id || "hub-1",
+      priority: ha?.priority ?? 100,
+      wg_ip_v4: ha?.wg_ha_local_v4?.split("/")[0] || hub.tunnel_ip_v4,
+      active: Boolean(ha?.is_active ?? true),
+      is_leader: Boolean(ha?.is_config_leader ?? true),
+    },
+    ...(ha?.peers || []).map((p) => ({
+      node_id: p.node_id,
+      priority: p.priority,
+      wg_ip_v4: p.wg_ip_v4 || "—",
+      active: isAA ? Boolean(p.reachable) : Boolean(p.reported_active),
+      is_leader: false,
+    })),
+  ].sort((a, b) => b.priority - a.priority);
+
+  const gws = state.status?.gateways || {};
+  const rackX = cx - 124;
+  const rackY = 58;
+  const rackW = 248;
+  const rackH = 296;
+  const rackD = 34;
+
+  // Draw 3D 19" Central Server Rack Cabinet Shell
+  const rTop = `${rackX},${rackY} ${rackX + rackD},${rackY - 18} ${rackX + rackW + rackD},${rackY - 18} ${rackX + rackW},${rackY}`;
+  const rSide = `${rackX + rackW},${rackY} ${rackX + rackW + rackD},${rackY - 18} ${rackX + rackW + rackD},${rackY + rackH - 18} ${rackX + rackW},${rackY + rackH}`;
+  parts.push(`
+    <g>
+      <polygon points="${rTop}" fill="#10203A" stroke="#3BE8FF" stroke-width="1.2" />
+      <polygon points="${rSide}" fill="#060E1C" stroke="#3BE8FF" stroke-width="1.1" />
+      <rect x="${rackX}" y="${rackY}" width="${rackW}" height="${rackH}" fill="#081224" stroke="#3BE8FF" stroke-width="1.6" filter="url(#glow-cyan)" />
+      <!-- Top LCD Rack Header -->
+      <rect x="${rackX + 8}" y="${rackY + 8}" width="${rackW - 16}" height="22" fill="#040A15" stroke="#1E3557" stroke-width="1" />
+      <text x="${cx}" y="${rackY + 22}" text-anchor="middle" fill="#3BE8FF" font-size="9.5" font-family="monospace" font-weight="700">19" HA HUB RACK // ${allHubs.length}U ACTIVE/ACTIVE</text>
+    </g>
+  `);
+
+  // Stack 3D Hub Blades inside Central Rack
+  const hubBladeAnchors = {};
+  let bladeY = rackY + 40;
+  allHubs.forEach((h) => {
+    const col = h.active ? "#3BE8FF" : "#FFB020";
+    const leds = [
+      { color: col, cls: h.active ? "led-online" : "led-stale" },
+      { color: h.active ? "#67F5B8" : "#26364F", cls: h.active ? "led-tx-high" : "" },
+      { color: "#3BE8FF", cls: "led-online" },
+    ];
+    parts.push(
+      drawIsoBlade(
+        rackX + 14,
+        bladeY,
+        rackW - 28,
+        36,
+        12,
+        col,
+        "#0C1B33",
+        `${h.node_id.toUpperCase()} [P${h.priority}]`,
+        `WG-HA ${h.wg_ip_v4} · WG0 ${hub.tunnel_ip_v4}`,
+        h.is_leader ? "ACTIVE*" : h.active ? "ACTIVE" : "STANDBY",
+        leds
+      )
+    );
+    hubBladeAnchors[h.node_id] = { lx: rackX, rx: rackX + rackW + rackD, y: bladeY + 18 };
+    bladeY += 44;
+  });
+
+  // Stack Gateway Blades (OpenVPN & SoftEther) inside Central Rack
+  if (gws.openvpn?.enabled) {
+    parts.push(
+      drawIsoBlade(
+        rackX + 14,
+        bladeY + 6,
+        rackW - 28,
+        34,
+        12,
+        "#67F5B8",
+        "#0A1D2B",
+        `OPENVPN :${gws.openvpn.port}`,
+        `${gws.openvpn.subnet_v4} · ${gws.openvpn.connected_clients || 0} CLIENTS`,
+        "TUN0 LIVE",
+        [
+          { color: "#67F5B8", cls: "led-online" },
+          { color: "#3BE8FF", cls: "led-tx-mid" },
+        ]
+      )
+    );
+    bladeY += 42;
+  }
+  if (gws.softether?.enabled) {
+    parts.push(
+      drawIsoBlade(
+        rackX + 14,
+        bladeY + 6,
+        rackW - 28,
+        34,
+        12,
+        "#67F5B8",
+        "#0A1D2B",
+        `SOFTETHER :${gws.softether.port}`,
+        `${gws.softether.virtual_hub} · ${(gws.softether.users || []).length} USERS`,
+        "TAP_SE",
+        [
+          { color: "#67F5B8", cls: "led-online" },
+          { color: "#FFB020", cls: "led-tx-mid" },
+        ]
+      )
+    );
+  }
+
+  // Bottom Rack PQC Telemetry Strip
+  parts.push(`
+    <rect x="${rackX + 10}" y="${rackY + rackH - 26}" width="${rackW - 20}" height="18" fill="#040914" stroke="#1E3557" stroke-width="1" />
+    <text x="${cx}" y="${rackY + rackH - 14}" text-anchor="middle" fill="#5D7A94" font-size="8.5" font-family="monospace">ML-KEM-1024/768 · ML-DSA-87 · WG-HA MESH</text>
+  `);
+
+  // Render 3D Spoke Rack Appliances on Left & Right Wings with glowing curved fiber cables
+  const spokes = state.spokes;
+  spokes.forEach((s, idx) => {
+    const isRight = idx % 2 === 0;
+    const colIdx = Math.floor(idx / 2);
+    const sx = isRight ? cx + 310 : cx - 548;
+    const sy = 76 + colIdx * 124;
+    const sw = 230;
+    const sh = 74;
+
+    const tel = s.telemetry || {};
+    const status = !s.enabled ? "disabled" : (tel.status || "offline");
+    const online = status === "online";
+    const stale = status === "stale";
+    const col = online ? "#3BE8FF" : stale ? "#FFB020" : "#FF3B4E";
+    const rxMbps = Number(tel.rx_mbps || 0);
+    const txMbps = Number(tel.tx_mbps || 0);
+    const totalMbps = rxMbps + txMbps;
+    const metric = tel.metric ?? 999;
+    const rttTxt = tel.rtt_ms != null ? `${Number(tel.rtt_ms).toFixed(1)}ms` : "—";
+
+    const targetHubId = s.connected_hub || allHubs[idx % allHubs.length].node_id;
+    const anchor = hubBladeAnchors[targetHubId] || { lx: rackX, rx: rackX + rackW + rackD, y: rackY + 70 };
+    const x1 = isRight ? anchor.rx : anchor.lx;
+    const y1 = anchor.y;
+    const x2 = isRight ? sx - 5 : sx + sw + 24;
+    const y2 = sy + sh / 2;
+    const midX = (x1 + x2) / 2;
+    const pathD = `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
+
+    parts.push(`<path d="${pathD}" fill="none" stroke="${col}" stroke-width="1.3" opacity="0.35" />`);
+    if (online) {
+      const flowCls = totalMbps >= 100 ? "link-flow-fast" : "link-flow";
+      parts.push(`<path d="${pathD}" fill="none" stroke="${col}" stroke-width="2.2" filter="url(#glow-cyan)" class="${flowCls}" />`);
+    }
+
+    // Fiber Cable Telemetry Tag
+    const tagY = (y1 + y2) / 2;
+    const tagStr = online || stale ? `${totalMbps.toFixed(0)}M · ${rttTxt} · M:${metric}` : `DOWN · M:999`;
+    parts.push(`
+      <g transform="translate(${midX - 62}, ${tagY - 10})">
+        <rect width="124" height="20" fill="#05080F" stroke="${col}" stroke-width="0.9" opacity="0.96" />
+        <text x="62" y="13" text-anchor="middle" fill="${col}" font-size="8.5" font-family="monospace" font-weight="700">${escapeHtml(tagStr)}</text>
+      </g>
+    `);
+
+    const v4Lan = (s.lan_subnets || []).find((c) => !c.includes(":")) || "—";
+    const v6Net = (s.lan_subnets || []).find((c) => c.includes(":")) || "—";
+    const leds = [
+      { color: col, cls: online ? "led-online" : stale ? "led-stale" : "led-alarm" },
+      { color: online ? "#67F5B8" : "#26364F", cls: online ? (totalMbps >= 100 ? "led-tx-high" : "led-tx-mid") : "" },
+      { color: s.enabled ? "#3BE8FF" : "#FF3B4E", cls: s.enabled ? "led-online" : "led-alarm" },
+    ];
+    parts.push(
+      drawIsoBlade(
+        sx,
+        sy,
+        sw,
+        sh,
+        22,
+        col,
+        "#0B162A",
+        s.name.toUpperCase().slice(0, 15),
+        `V4 ${v4Lan} · V6 ${v6Net.slice(0, 14)}`,
+        `${targetHubId.toUpperCase()}`,
+        leds,
+        s.id
+      )
+    );
+    // Extra telemetry line inside 2U Spoke Blade
+    parts.push(
+      `<text x="${sx + 10}" y="${sy + 38}" fill="${col}" font-size="9" font-family="monospace">${escapeHtml(s.tunnel_ip_v4)} · &darr;${rxMbps.toFixed(0)} &uarr;${txMbps.toFixed(0)} Mbps · M:${metric}</text>`
+    );
+  });
+
+  svg.innerHTML = parts.join("");
+}
+
+function renderRoutingOverview() {
+  const tbody = document.getElementById("routing-overview-tbody");
+  const filterVal = (document.getElementById("route-filter")?.value || "").trim().toLowerCase();
+  const routes = state.routingOverview?.routes || [];
+  const filtered = filterVal
+    ? routes.filter((r) =>
+        `${r.source} ${r.destination} ${r.target_cidr} ${r.cidr_kind} ${r.via} ${r.protocol}`
+          .toLowerCase()
+          .includes(filterVal)
+      )
+    : routes;
+
+  const cntTag = document.getElementById("route-count-tag");
+  if (cntTag) cntTag.textContent = `${filtered.length} / ${routes.length} ACTIVE ROUTES`;
+
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">NO MATCHING ROUTES.</td></tr>`;
+    return;
+  }
+
+  const tagLabels = { ipv4: "V4", "ipv6-ula": "ULA", "ipv6-gua": "GUA", "ipv6-other": "V6" };
+  tbody.innerHTML = filtered
+    .map((r) => {
+      const stCls = r.status === "LIVE" ? "cyan" : "amber";
+      const hopCls = r.hop_type.includes("CROSS-HUB") || r.hop_type.includes("HA") ? "amber" : "cyan";
+      return `
+        <tr>
+          <td><span class="hud-tag ${stCls}">${escapeHtml(r.status)}</span></td>
+          <td class="mono"><strong>${escapeHtml(r.source)}</strong><div class="panel-note">${escapeHtml(r.source_nets.slice(0, 36))}</div></td>
+          <td class="mono">
+            <strong>${escapeHtml(r.destination)}</strong>
+            <div><span class="cidr-chip ${r.cidr_kind}"><span class="k">${tagLabels[r.cidr_kind] || "NET"}</span>${escapeHtml(r.target_cidr)}</span></div>
+          </td>
+          <td class="mono">
+            <span class="hud-tag ${hopCls}" style="margin-right:6px">${escapeHtml(r.hop_type)}</span>
+            <span style="color:#C9E3F0">${escapeHtml(r.via)}</span>
+          </td>
+          <td class="mono" style="font-size:10.5px;color:#8FAAC2">${escapeHtml(r.protocol)}</td>
+          <td class="mono"><strong>M:${escapeHtml(r.metric)}</strong></td>
+        </tr>`;
+    })
+    .join("");
+}
+
+function closeModal(id) {
+  document.getElementById(id).classList.add("hidden");
+}
+
+function renderAllowedSpokesCheckboxes(excludeId, selectedIds) {
+  const list = document.getElementById("allowed-spokes-list");
+  const peers = state.spokes.filter((s) => s.id !== excludeId);
+  if (!peers.length) {
+    list.innerHTML = `<span class="panel-note">NO OTHER SPOKES AVAILABLE.</span>`;
+    return;
+  }
+  list.innerHTML = peers
+    .map(
+      (p) => `
+      <label class="checkbox-row">
+        <input type="checkbox" class="allowed-spoke-cb" value="${p.id}" ${selectedIds.includes(p.id) ? "checked" : ""} />
+        <span>${escapeHtml(p.name)} (${escapeHtml(p.tunnel_ip_v4)})</span>
+      </label>`
+    )
+    .join("");
+}
+
+window.openSpokeModal = function (spokeId = null) {
+  const modal = document.getElementById("spoke-modal");
+  document.getElementById("spoke-form-error").classList.add("hidden");
+  const existing = spokeId ? state.spokes.find((s) => s.id === spokeId) : null;
+
+  document.getElementById("spoke-modal-title").textContent = existing
+    ? `EDIT SPOKE // ${existing.name.toUpperCase()}`
+    : "PROVISION NEW SPOKE NODE";
+  document.getElementById("spoke-id").value = existing ? existing.id : "";
+  document.getElementById("spoke-name").value = existing ? existing.name : "";
+  document.getElementById("spoke-ip-v4").value = existing ? existing.tunnel_ip_v4 : "";
+  document.getElementById("spoke-ip-v6").value = existing ? existing.tunnel_ip_v6 : "";
+  document.getElementById("spoke-subnets").value = existing ? existing.lan_subnets.join(", ") : "";
+  document.getElementById("spoke-desc").value = existing ? existing.description : "";
+  document.getElementById("spoke-iface").value = existing ? existing.lan_interface : "eth0";
+  document.getElementById("spoke-keepalive").value = existing ? existing.persistent_keepalive : 15;
+  document.getElementById("spoke-webui-url").value = existing ? (existing.webui_url || "") : "";
+  document.getElementById("spoke-enabled").checked = existing ? existing.enabled : true;
+  document.getElementById("spoke-route-all").checked = existing ? existing.route_to_all : true;
+  document.getElementById("spoke-nat").checked = existing ? existing.nat_masquerade : false;
+
+  renderAllowedSpokesCheckboxes(existing?.id || null, existing?.allowed_spokes || []);
+  document.getElementById("allowed-spokes-wrap").classList.toggle(
+    "hidden",
+    document.getElementById("spoke-route-all").checked
+  );
+  modal.classList.remove("hidden");
+};
+
+window.toggleSpoke = async function (spokeId, enabled) {
+  try {
+    await api(`/api/spokes/${spokeId}`, { method: "PUT", body: JSON.stringify({ enabled }) });
+    await refreshAll();
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+window.deleteSpoke = async function (spokeId, name) {
+  if (!confirm(`DELETE SPOKE "${name}" AND REMOVE ALL V4/V6 ROUTES?`)) return;
+  try {
+    await api(`/api/spokes/${spokeId}`, { method: "DELETE" });
+    await refreshAll();
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+window.openConfigModal = async function (spokeId) {
+  try {
+    const data = await api(`/api/spokes/${spokeId}/config`);
+    document.getElementById("config-modal-title").textContent =
+      `DEPLOYMENT BUNDLE // ${data.spoke_name.toUpperCase()}`;
+    document.getElementById("config-wg-text").textContent = data.wg_conf;
+    document.getElementById("config-compose-text").textContent = data.docker_compose;
+    document.getElementById("btn-download-wg").href = `/api/spokes/${spokeId}/download`;
+
+    const remoteList = data.remote_lans.length
+      ? data.remote_lans
+          .map(
+            (r) =>
+              `<li><span class="cidr-chip ${r.kind}"><span class="k">${r.kind.toUpperCase()}</span>${escapeHtml(r.cidr)}</span> &rarr; <strong>${escapeHtml(r.spoke)}</strong></li>`
+          )
+          .join("")
+      : "<li>NO REMOTE SPOKE LANS REACHABLE YET.</li>";
+
+    document.getElementById("config-routes-info").innerHTML = `
+      <p><strong>DUAL-STACK LAN-TO-LAN ROUTING (IPV4 + IPV6 ULA &amp; GUA):</strong></p>
+      <p>Setze auf dem lokalen Standort-Router statische Routen für folgende Ziel-Subnetze auf die LAN-IP dieses Spoke-Containers (für IPv6 GUA/ULA wird kein NAT verwendet):</p>
+      <ul>${remoteList}</ul>
+    `;
+    document.getElementById("config-modal").classList.remove("hidden");
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+async function loadDiagnostics() {
+  try {
+    const d = await api("/api/diagnostics");
+    document.getElementById("diag-wg").textContent = d.wg_show || "(EMPTY)";
+    document.getElementById("diag-wgha").textContent = d.wg_ha || "(INACTIVE)";
+    document.getElementById("diag-routes-v4").textContent = d.ip_route_v4 || "(NONE)";
+    document.getElementById("diag-routes-v6").textContent = d.ip_route_v6 || "(NONE)";
+    document.getElementById("diag-ipt-v4").textContent = d.iptables_v4 || "(NONE)";
+    document.getElementById("diag-ipt-v6").textContent = d.iptables_v6 || "(NONE)";
+  } catch (err) {
+    document.getElementById("diag-wg").textContent = err.message;
+  }
+}
+
+// Event bindings
+document.getElementById("login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errEl = document.getElementById("login-error");
+  errEl.classList.add("hidden");
+  try {
+    await api("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({
+        username: document.getElementById("login-user").value,
+        password: document.getElementById("login-pass").value,
+      }),
+    });
+    const ssoNext = new URLSearchParams(window.location.search).get("sso_next");
+    if (ssoNext && ssoNext.startsWith("/api/auth/sso/authorize")) {
+      window.location.href = ssoNext;
+      return;
+    }
+    showApp();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove("hidden");
+  }
+});
+
+document.getElementById("btn-logout").addEventListener("click", async () => {
+  await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+  initAuth();
+});
+document.getElementById("btn-refresh").addEventListener("click", refreshAll);
+document.getElementById("btn-add-spoke").addEventListener("click", () => openSpokeModal(null));
+document.getElementById("btn-reload-diag").addEventListener("click", loadDiagnostics);
+
+document.getElementById("btn-ha-push").addEventListener("click", async () => {
+  await api("/api/ha/push", { method: "POST" });
+  await refreshAll();
+});
+document.getElementById("btn-ha-promote").addEventListener("click", async () => {
+  await api("/api/ha/promote", { method: "POST" });
+  await refreshAll();
+});
+document.getElementById("btn-ha-demote").addEventListener("click", async () => {
+  await api("/api/ha/demote", { method: "POST" });
+  await refreshAll();
+});
+
+document.getElementById("spoke-route-all").addEventListener("change", (e) => {
+  document.getElementById("allowed-spokes-wrap").classList.toggle("hidden", e.target.checked);
+});
+
+document.getElementById("spoke-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errEl = document.getElementById("spoke-form-error");
+  errEl.classList.add("hidden");
+  const spokeId = document.getElementById("spoke-id").value;
+  const lanSubnets = document
+    .getElementById("spoke-subnets")
+    .value.split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowedSpokes = Array.from(document.querySelectorAll(".allowed-spoke-cb:checked")).map(
+    (cb) => cb.value
+  );
+  const payload = {
+    name: document.getElementById("spoke-name").value.trim(),
+    tunnel_ip_v4: document.getElementById("spoke-ip-v4").value.trim() || null,
+    tunnel_ip_v6: document.getElementById("spoke-ip-v6").value.trim() || null,
+    lan_subnets: lanSubnets,
+    description: document.getElementById("spoke-desc").value.trim(),
+    lan_interface: document.getElementById("spoke-iface").value.trim() || "eth0",
+    persistent_keepalive: parseInt(document.getElementById("spoke-keepalive").value, 10) || 15,
+    webui_url: document.getElementById("spoke-webui-url").value.trim(),
+    enabled: document.getElementById("spoke-enabled").checked,
+    route_to_all: document.getElementById("spoke-route-all").checked,
+    allowed_spokes: allowedSpokes,
+    nat_masquerade: document.getElementById("spoke-nat").checked,
+  };
+  try {
+    if (spokeId) {
+      await api(`/api/spokes/${spokeId}`, { method: "PUT", body: JSON.stringify(payload) });
+    } else {
+      await api("/api/spokes", { method: "POST", body: JSON.stringify(payload) });
+    }
+    closeModal("spoke-modal");
+    await refreshAll();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove("hidden");
+  }
+});
+
+document.getElementById("hub-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("hub-save-msg");
+  msg.textContent = "SYNCING...";
+  try {
+    const failoverList = document
+      .getElementById("hub-failover-endpoint")
+      .value.split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+    await api("/api/hub", {
+      method: "PUT",
+      body: JSON.stringify({
+        public_endpoint: document.getElementById("hub-endpoint").value.trim(),
+        failover_endpoints: failoverList,
+        listen_port: parseInt(document.getElementById("hub-port").value, 10),
+        mtu: parseInt(document.getElementById("hub-mtu").value, 10),
+        dns: document.getElementById("hub-dns").value.trim(),
+      }),
+    });
+    msg.textContent = "COMMITTED LIVE.";
+    await refreshAll();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("pqc-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("pqc-save-msg");
+  msg.textContent = "APPLYING PQC POLICY...";
+  try {
+    await api("/api/pqc", {
+      method: "PUT",
+      body: JSON.stringify({
+        mode: document.getElementById("pqc-mode-select").value,
+        cert_algo: document.getElementById("pqc-cert-select").value,
+      }),
+    });
+    msg.textContent = "NGINX RELOADED WITH NEW PQC POLICY.";
+    await refreshAll();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.querySelectorAll(".hud-tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".hud-tab").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
+    btn.classList.add("active");
+    const target = btn.dataset.tab;
+    document.getElementById(`tab-${target}`).classList.remove("hidden");
+    if (target === "diagnostics") loadDiagnostics();
+  });
+});
+
+document.querySelectorAll(".subtab[data-subtab]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".subtab[data-subtab]").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".subtab-panel").forEach((p) => p.classList.add("hidden"));
+    btn.classList.add("active");
+    document.getElementById(`subtab-${btn.dataset.subtab}`)?.classList.remove("hidden");
+  });
+});
+
+document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+  btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
+});
+
+document.getElementById("btn-copy-wg").addEventListener("click", () => {
+  navigator.clipboard.writeText(document.getElementById("config-wg-text").textContent);
+});
+document.getElementById("btn-copy-compose").addEventListener("click", () => {
+  navigator.clipboard.writeText(document.getElementById("config-compose-text").textContent);
+});
+
+function renderGatewaysPanel() {
+  const gws = state.status?.gateways;
+  if (!gws) return;
+  const ovpn = gws.openvpn;
+  const se = gws.softether;
+
+  const ovTag = document.getElementById("ovpn-status-tag");
+  ovTag.textContent = !ovpn.enabled ? "DISABLED" : ovpn.running ? `LIVE · ${ovpn.connected_clients} CLIENTS` : "ENABLED (SIM)";
+  ovTag.className = `hud-tag ${ovpn.running ? "cyan" : ovpn.enabled ? "amber" : "muted"}`;
+
+  if (document.activeElement?.closest("#ovpn-form") === null) {
+    document.getElementById("ovpn-enabled").checked = Boolean(ovpn.enabled);
+    document.getElementById("ovpn-port").value = ovpn.port;
+    document.getElementById("ovpn-proto").value = ovpn.protocol || "udp";
+    document.getElementById("ovpn-v4").value = ovpn.subnet_v4;
+    document.getElementById("ovpn-v6").value = ovpn.subnet_v6;
+  }
+
+  const ovTbody = document.getElementById("ovpn-clients-tbody");
+  const ovClients = ovpn.clients || [];
+  ovTbody.innerHTML = ovClients.length
+    ? ovClients
+        .map(
+          (c) => `
+        <tr>
+          <td class="mono"><strong>${escapeHtml(c.name)}</strong></td>
+          <td>
+            <div class="action-group">
+              <a class="hud-btn primary sm" href="/api/gateways/openvpn/clients/${c.id}/ovpn" download>.OVPN</a>
+              <button class="hud-btn danger sm" onclick="deleteOvpnClient('${c.id}')">DEL</button>
+            </div>
+          </td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="2" class="empty-cell">NO OPENVPN CLIENTS.</td></tr>`;
+
+  const seTag = document.getElementById("se-status-tag");
+  seTag.textContent = !se.enabled ? "DISABLED" : se.running ? "LIVE" : "ENABLED (SIM)";
+  seTag.className = `hud-tag ${se.running ? "cyan" : se.enabled ? "amber" : "muted"}`;
+
+  if (document.activeElement?.closest("#se-form") === null) {
+    document.getElementById("se-enabled").checked = Boolean(se.enabled);
+    document.getElementById("se-vhub").value = se.virtual_hub;
+    document.getElementById("se-port").value = se.port;
+    document.getElementById("se-v4").value = se.subnet_v4;
+    document.getElementById("se-v6").value = se.subnet_v6;
+    document.getElementById("se-ovpn-clone").checked = Boolean(se.enable_openvpn_clone);
+    document.getElementById("se-sstp").checked = Boolean(se.enable_sstp);
+    document.getElementById("se-l2tp").checked = Boolean(se.enable_l2tp);
+  }
+
+  const seTbody = document.getElementById("se-users-tbody");
+  const seUsers = se.users || [];
+  seTbody.innerHTML = seUsers.length
+    ? seUsers
+        .map(
+          (u) => `
+        <tr>
+          <td class="mono"><strong>${escapeHtml(u.username)}</strong></td>
+          <td>
+            <div class="action-group">
+              <a class="hud-btn primary sm" href="/api/gateways/softether/users/${u.id}/profile" download>PROFILE</a>
+              <button class="hud-btn danger sm" onclick="deleteSeUser('${u.id}')">DEL</button>
+            </div>
+          </td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="2" class="empty-cell">NO SOFTETHER USERS.</td></tr>`;
+}
+
+window.deleteOvpnClient = async function (id) {
+  await api(`/api/gateways/openvpn/clients/${id}`, { method: "DELETE" });
+  refreshAll();
+};
+
+window.deleteSeUser = async function (id) {
+  await api(`/api/gateways/softether/users/${id}`, { method: "DELETE" });
+  refreshAll();
+};
+
+document.getElementById("ovpn-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("ovpn-msg");
+  msg.textContent = "SYNCING...";
+  await api("/api/gateways/openvpn", {
+    method: "PUT",
+    body: JSON.stringify({
+      enabled: document.getElementById("ovpn-enabled").checked,
+      port: parseInt(document.getElementById("ovpn-port").value, 10),
+      protocol: document.getElementById("ovpn-proto").value,
+      subnet_v4: document.getElementById("ovpn-v4").value.trim(),
+      subnet_v6: document.getElementById("ovpn-v6").value.trim(),
+    }),
+  });
+  msg.textContent = "OPENVPN APPLIED.";
+  refreshAll();
+});
+
+document.getElementById("ovpn-client-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const inp = document.getElementById("ovpn-client-name");
+  await api("/api/gateways/openvpn/clients", {
+    method: "POST",
+    body: JSON.stringify({ name: inp.value.trim() }),
+  });
+  inp.value = "";
+  refreshAll();
+});
+
+document.getElementById("se-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("se-msg");
+  msg.textContent = "SYNCING...";
+  await api("/api/gateways/softether", {
+    method: "PUT",
+    body: JSON.stringify({
+      enabled: document.getElementById("se-enabled").checked,
+      virtual_hub: document.getElementById("se-vhub").value.trim(),
+      port: parseInt(document.getElementById("se-port").value, 10),
+      subnet_v4: document.getElementById("se-v4").value.trim(),
+      subnet_v6: document.getElementById("se-v6").value.trim(),
+      enable_openvpn_clone: document.getElementById("se-ovpn-clone").checked,
+      enable_sstp: document.getElementById("se-sstp").checked,
+      enable_l2tp: document.getElementById("se-l2tp").checked,
+    }),
+  });
+  msg.textContent = "SOFTETHER APPLIED.";
+  refreshAll();
+});
+
+document.getElementById("se-user-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const u = document.getElementById("se-user-name");
+  const p = document.getElementById("se-user-pass");
+  await api("/api/gateways/softether/users", {
+    method: "POST",
+    body: JSON.stringify({ username: u.value.trim(), password: p.value }),
+  });
+  u.value = "";
+  p.value = "";
+  refreshAll();
+});
+
+document.getElementById("btn-view-2d").addEventListener("click", () => {
+  state.viewMode = "2d";
+  document.getElementById("btn-view-2d").className = "hud-btn primary sm";
+  document.getElementById("btn-view-3d").className = "hud-btn ghost sm";
+  renderTopology();
+});
+document.getElementById("btn-view-3d").addEventListener("click", () => {
+  state.viewMode = "3d";
+  document.getElementById("btn-view-3d").className = "hud-btn primary sm";
+  document.getElementById("btn-view-2d").className = "hud-btn ghost sm";
+  renderTopology();
+});
+document.getElementById("route-filter").addEventListener("input", renderRoutingOverview);
+
+// ============================================================================
+// IN-APP ROUTER RUNBOOK GENERATOR (UDM PRO, OPNSENSE, FRITZ!BOX, PFSENSE)
+// ============================================================================
+function cidrToMask(prefix) {
+  const bits = Number(prefix);
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  return [(mask >>> 24) & 255, (mask >>> 16) & 255, (mask >>> 8) & 255, mask & 255].join(".");
+}
+
+function getRunbookRoutes(selectedSpokeId) {
+  const hub = state.status?.hub;
+  const gws = state.status?.gateways || {};
+  if (!hub) return { spoke: null, v4: [], v6: [] };
+
+  const spoke = state.spokes.find((s) => s.id === selectedSpokeId) || state.spokes[0] || null;
+  const v4 = [];
+  const v6 = [];
+  const pushNet = (cidr, desc, kind) => {
+    if (!cidr) return;
+    if (cidr.includes(":")) {
+      if (!v6.some((x) => x.cidr === cidr)) v6.push({ cidr, desc, kind: kind || (cidr.toLowerCase().startsWith("fd") || cidr.toLowerCase().startsWith("fc") ? "ULA" : "GUA") });
+    } else {
+      const [net, pref = "24"] = cidr.split("/");
+      if (!v4.some((x) => x.cidr === cidr)) v4.push({ cidr, net, mask: cidrToMask(pref), prefix: pref, desc });
+    }
+  };
+
+  pushNet(hub.tunnel_cidr_v4, "WireGuard Hub Tunnel (V4)");
+  pushNet(hub.tunnel_cidr_v6, "WireGuard Hub Tunnel (V6 ULA)", "ULA");
+
+  if (gws.openvpn?.enabled) {
+    pushNet(gws.openvpn.subnet_v4, "OpenVPN Client Pool (V4)");
+    pushNet(gws.openvpn.subnet_v6, "OpenVPN Client Pool (V6 ULA)", "ULA");
+  }
+  if (gws.softether?.enabled) {
+    pushNet(gws.softether.subnet_v4, "SoftEther Client Pool (V4)");
+    pushNet(gws.softether.subnet_v6, "SoftEther Client Pool (V6 ULA)", "ULA");
+  }
+
+  state.spokes.forEach((peer) => {
+    if (!peer.enabled || (spoke && peer.id === spoke.id)) return;
+    (peer.lan_subnets || []).forEach((cidr) => pushNet(cidr, `Remote Spoke: ${peer.name}`));
+  });
+
+  return { spoke, v4, v6 };
+}
+
+function renderRunbook() {
+  const sel = document.getElementById("rb-spoke-select");
+  const container = document.getElementById("rb-content");
+  if (!sel || !container) return;
+
+  const prevVal = sel.value;
+  sel.innerHTML = state.spokes.length
+    ? state.spokes.map((s) => `<option value="${s.id}">${escapeHtml(s.name)} (${escapeHtml(s.tunnel_ip_v4)})</option>`).join("")
+    : `<option value="">(Noch kein Spoke angelegt)</option>`;
+  if (prevVal && state.spokes.some((s) => s.id === prevVal)) sel.value = prevVal;
+
+  const { spoke, v4, v6 } = getRunbookRoutes(sel.value);
+  const gw4 = document.getElementById("rb-gw-v4").value.trim() || "192.168.10.2";
+  const gw6 = document.getElementById("rb-gw-v6").value.trim() || "fd00:10::2";
+  const vendor = state.runbookVendor;
+
+  const v4Rows = v4
+    .map((r) => `<tr><td class="mono">${escapeHtml(r.desc)}</td><td class="mono">${escapeHtml(r.cidr)}</td><td class="mono">${escapeHtml(r.net)}</td><td class="mono">${escapeHtml(r.mask)}</td><td class="mono" style="color:#3BE8FF">${escapeHtml(gw4)}</td></tr>`)
+    .join("");
+  const v6Rows = v6
+    .map((r) => `<tr><td class="mono">${escapeHtml(r.desc)}</td><td class="mono"><span class="cidr-chip ${r.kind === "ULA" ? "ipv6-ula" : "ipv6-gua"}"><span class="k">${r.kind}</span>${escapeHtml(r.cidr)}</span></td><td class="mono" style="color:#FFB020">${escapeHtml(gw6)}</td></tr>`)
+    .join("");
+
+  let guideHtml = "";
+  if (vendor === "udm") {
+    guideHtml = `
+      <div class="info-box" style="margin-bottom:12px">
+        <strong style="color:#3BE8FF">UBIQUITI UNIFI (UDM PRO / UDM SE / UNIFI OS 4.x) — SCHRITT-FÜR-SCHRITT:</strong>
+        <ol style="margin:8px 0 0 18px;line-height:1.65">
+          <li><strong>Statische Routen (IPv4 &amp; IPv6):</strong> Öffne <code>Settings &rarr; Routing &rarr; Static Routes &rarr; Create Entry</code>.</li>
+          <li>Wähle <strong>Type: Next Hop</strong>, <strong>Distance: 1</strong> und trage untenstehende Ziel-Netze mit Next Hop <code>${escapeHtml(gw4)}</code> (IPv4) bzw. <code>${escapeHtml(gw6)}</code> (IPv6) ein.</li>
+          <li><strong>Firewall (LAN In / Zone-Based):</strong> Erlaube Traffic zwischen dem lokalen LAN und den Remote-Spoke-Subnetzen (inkl. <em>ICMP / ICMPv6</em> für Pings).</li>
+          <li><strong>Wichtig bei Same-LAN Spoke:</strong> Falls die UDM Pro asymmetrisches Routing blockiert, setze den Ubuntu-Spoke-Container idealerweise in ein eigenes kleines Transfer-VLAN (z. B. <code>/29</code>) oder aktiviere IPv4-NAT-Fallback am Spoke (IPv6 bleibt Pure Routed).</li>
+        </ol>
+      </div>`;
+  } else if (vendor === "opnsense") {
+    guideHtml = `
+      <div class="info-box" style="margin-bottom:12px">
+        <strong style="color:#3BE8FF">OPNSENSE — SCHRITT-FÜR-SCHRITT:</strong>
+        <ol style="margin:8px 0 0 18px;line-height:1.65">
+          <li><strong>Gateways anlegen:</strong> <code>System &rarr; Gateways &rarr; Configuration &rarr; Add</code>:
+            <br/>• <code>WG_SPOKE_GW4</code> (Interface: LAN, IPv4, Gateway IP: <code>${escapeHtml(gw4)}</code>, Far Gateway: aus)
+            <br/>• <code>WG_SPOKE_GW6</code> (Interface: LAN, IPv6, Gateway IP: <code>${escapeHtml(gw6)}</code>)</li>
+          <li><strong>Statische Routen:</strong> <code>System &rarr; Routes &rarr; Configuration &rarr; Add</code> — lege alle untenstehenden IPv4-Netze auf <code>WG_SPOKE_GW4</code> und alle IPv6-Netze (ULA &amp; GUA) auf <code>WG_SPOKE_GW6</code> an.</li>
+          <li><strong>Asymmetrisches Routing vermeiden (Pflicht bei Same-LAN):</strong> <code>Firewall &rarr; Settings &rarr; Advanced</code> &rarr; aktiviere <strong>„Bypass firewall rules for traffic on the same interface“</strong>.</li>
+          <li><strong>Firewall-Regeln:</strong> <code>Firewall &rarr; Rules &rarr; LAN</code> &rarr; Pass-Regel für IPv4+IPv6 von lokalem LAN zu den Remote-Spoke-Netzen.</li>
+        </ol>
+      </div>`;
+  } else if (vendor === "fritzbox") {
+    guideHtml = `
+      <div class="info-box" style="margin-bottom:12px">
+        <strong style="color:#3BE8FF">AVM FRITZ!BOX (FRITZ!OS 7.5+ / 8.x) — SCHRITT-FÜR-SCHRITT:</strong>
+        <ol style="margin:8px 0 0 18px;line-height:1.65">
+          <li><strong>IPv4-Routen:</strong> <code>Heimnetz &rarr; Netzwerk &rarr; Netzwerkeinstellungen &rarr; Statische Routingtabelle &rarr; IPv4-Routen &rarr; Neue IPv4-Route</code>. Trage Netzwerk, Subnetzmaske (siehe Tabelle) und Gateway <code>${escapeHtml(gw4)}</code> ein.</li>
+          <li><strong>IPv6-ULA aktivieren:</strong> <code>Heimnetz &rarr; Netzwerk &rarr; Netzwerkeinstellungen &rarr; IPv6-Einstellungen</code> &rarr; <strong>„Unique Local Addresses (ULA) immer zuweisen“</strong> aktivieren.</li>
+          <li><strong>IPv6-Routen (ULA &amp; GUA):</strong> <code>Statische Routingtabelle &rarr; IPv6-Routen &rarr; Neue IPv6-Route</code> — trage die IPv6-Präfixe mit Gateway <code>${escapeHtml(gw6)}</code> (oder Link-Local <code>fe80::...</code> des Spoke-Hosts) ein.</li>
+          <li><strong>Praxis-Hinweis:</strong> Feste IP für den Ubuntu-Spoke-Host in der FRITZ!Box aktivieren (<em>„Diesem Netzwerkgerät immer die gleiche IPv4-Adresse zuweisen“</em>).</li>
+        </ol>
+      </div>`;
+  } else {
+    guideHtml = `
+      <div class="info-box" style="margin-bottom:12px">
+        <strong style="color:#3BE8FF">PFSENSE (CE / PLUS) — SCHRITT-FÜR-SCHRITT:</strong>
+        <ol style="margin:8px 0 0 18px;line-height:1.65">
+          <li><strong>Gateways anlegen:</strong> <code>System &rarr; Routing &rarr; Gateways &rarr; Add</code>:
+            <br/>• <code>WG_SPOKE_GW4</code> (Interface: LAN, IPv4, Gateway: <code>${escapeHtml(gw4)}</code>)
+            <br/>• <code>WG_SPOKE_GW6</code> (Interface: LAN, IPv6, Gateway: <code>${escapeHtml(gw6)}</code>)</li>
+          <li><strong>Statische Routen:</strong> <code>System &rarr; Routing &rarr; Static Routes &rarr; Add</code> — trage alle untenstehenden IPv4- &amp; IPv6-Netze (ULA &amp; GUA) ein.</li>
+          <li><strong>Static Route Filtering (Pflicht bei Same-LAN):</strong> <code>System &rarr; Advanced &rarr; Firewall &amp; NAT</code> &rarr; aktiviere <strong>„Bypass firewall rules for traffic on the same interface“</strong>.</li>
+          <li><strong>NAT-Ausnahme &amp; Firewall:</strong> Unter <code>Firewall &rarr; NAT &rarr; Outbound</code> sicherstellen, dass Traffic zu den Remote-Spoke-Netzen <em>nicht</em> ge-NATet wird, und unter <code>Firewall &rarr; Rules &rarr; LAN</code> IPv4+IPv6 erlauben.</li>
+        </ol>
+      </div>`;
+  }
+
+  container.innerHTML = `
+    ${guideHtml}
+    <div class="two-col">
+      <div>
+        <div class="panel-eyebrow" style="margin-bottom:6px">ERFORDERLICHE IPV4 STATISCHE ROUTEN (${v4.length}) — STANDORT: ${escapeHtml((spoke?.name || "ALL").toUpperCase())}</div>
+        <div class="table-wrap">
+          <table class="hud-table">
+            <thead><tr><th>BESCHREIBUNG</th><th>CIDR</th><th>NETZWERK</th><th>SUBNETZMASKE</th><th>NEXT HOP (GW)</th></tr></thead>
+            <tbody>${v4Rows || `<tr><td colspan="5" class="empty-cell">KEINE REMOTE IPV4 ROUTEN.</td></tr>`}</tbody>
+          </table>
+        </div>
+      </div>
+      <div>
+        <div class="panel-eyebrow" style="margin-bottom:6px">ERFORDERLICHE IPV6 STATISCHE ROUTEN ULA &amp; GUA (${v6.length})</div>
+        <div class="table-wrap">
+          <table class="hud-table">
+            <thead><tr><th>BESCHREIBUNG</th><th>IPV6 PRÄFIX (ULA / GUA)</th><th>NEXT HOP (GW6)</th></tr></thead>
+            <tbody>${v6Rows || `<tr><td colspan="3" class="empty-cell">KEINE REMOTE IPV6 ROUTEN.</td></tr>`}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+document.querySelectorAll("[data-rb-vendor]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-rb-vendor]").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.runbookVendor = btn.dataset.rbVendor;
+    renderRunbook();
+  });
+});
+document.getElementById("rb-spoke-select").addEventListener("change", renderRunbook);
+document.getElementById("rb-gw-v4").addEventListener("input", renderRunbook);
+document.getElementById("rb-gw-v6").addEventListener("input", renderRunbook);
+document.getElementById("btn-copy-runbook").addEventListener("click", () => {
+  const { spoke, v4, v6 } = getRunbookRoutes(document.getElementById("rb-spoke-select").value);
+  const gw4 = document.getElementById("rb-gw-v4").value.trim();
+  const gw6 = document.getElementById("rb-gw-v6").value.trim();
+  const md = [
+    `# Router Runbook (${state.runbookVendor.toUpperCase()}) — Spoke: ${spoke?.name || "site"}`,
+    `Next-Hop IPv4: ${gw4} | Next-Hop IPv6: ${gw6}`,
+    "",
+    "## IPv4 Static Routes",
+    ...v4.map((r) => `- ${r.cidr} (Mask ${r.mask}) via ${gw4}  # ${r.desc}`),
+    "",
+    "## IPv6 Static Routes (ULA & GUA)",
+    ...v6.map((r) => `- ${r.cidr} [${r.kind}] via ${gw6}  # ${r.desc}`),
+  ].join("\n");
+  navigator.clipboard.writeText(md);
+});
+
+// Full & Gateway Config Import / Export Handlers
+document.getElementById("btn-export-full").addEventListener("click", async () => {
+  const data = await api("/api/config/export");
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "retkerno-hub-backup.json";
+  a.click();
+});
+
+document.getElementById("hub-import-file").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  document.getElementById("hub-import-json").value = await file.text();
+  document.getElementById("hub-import-msg").textContent = `DATEI GELADEN: ${file.name} — KLICKE AUF "IMPORT & LIVE ANWENDEN".`;
+  e.target.value = "";
+});
+
+document.getElementById("btn-import-full").addEventListener("click", async () => {
+  const msg = document.getElementById("hub-import-msg");
+  const raw = document.getElementById("hub-import-json").value.trim();
+  if (!raw) {
+    msg.textContent = "BITTE ZUERST JSON EINFÜGEN ODER DATEI LADEN.";
+    return;
+  }
+  msg.textContent = "IMPORTING...";
+  try {
+    const bundle = JSON.parse(raw);
+    const res = await api("/api/config/import", {
+      method: "POST",
+      body: JSON.stringify({
+        bundle,
+        include_hub: document.getElementById("imp-hub").checked,
+        include_spokes: document.getElementById("imp-spokes").checked,
+        include_openvpn: document.getElementById("imp-ovpn").checked,
+        include_softether: document.getElementById("imp-se").checked,
+        include_sso: document.getElementById("imp-sso").checked,
+        include_pqc: document.getElementById("imp-pqc").checked,
+      }),
+    });
+    msg.textContent = `IMPORTIERT: ${(res.imported_sections || []).join(", ").toUpperCase()} (REV ${res.revision}).`;
+    await refreshAll();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("ovpn-import-file").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const msg = document.getElementById("ovpn-msg");
+  msg.textContent = "IMPORTING OPENVPN...";
+  try {
+    await api("/api/gateways/openvpn/import", {
+      method: "POST",
+      body: JSON.stringify({ content: await file.text() }),
+    });
+    msg.textContent = `OPENVPN CONFIG (${file.name}) IMPORTIERT.`;
+    await refreshAll();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+  e.target.value = "";
+});
+
+// ============================================================================
+// HUB-TO-HUB SSO & SPOKE SSO PANEL
+// ============================================================================
+function renderSSOPanel() {
+  const sso = state.status?.sso;
+  if (!sso) return;
+  if (document.activeElement?.closest("#sso-form") === null) {
+    document.getElementById("sso-enabled").checked = Boolean(sso.enabled);
+    document.getElementById("sso-hub-enabled").checked = Boolean(sso.allow_hub_sso);
+    document.getElementById("sso-spoke-enabled").checked = Boolean(sso.allow_spoke_sso);
+    document.getElementById("sso-ttl").value = sso.token_ttl_sec || 60;
+    document.getElementById("sso-fp").value = sso.key_fingerprint || "—";
+    document.getElementById("sso-hub-urls").value = JSON.stringify(sso.hub_webui_urls || {});
+  }
+
+  const jumpBox = document.getElementById("sso-jump-buttons");
+  const localId = state.status?.ha?.node_id || "hub-1";
+  const hubBtns = Object.keys(sso.hub_webui_urls || {})
+    .filter((hid) => hid !== localId)
+    .map(
+      (hid) =>
+        `<button type="button" class="hud-btn primary sm" onclick="ssoJump('hub', '${escapeHtml(hid)}')">SSO &rarr; ${escapeHtml(hid.toUpperCase())}</button>`
+    );
+  const spokeBtns = state.spokes.map(
+    (s) =>
+      `<button type="button" class="hud-btn ghost sm" onclick="ssoJump('spoke', '${s.id}')">SSO &rarr; ${escapeHtml(s.name.toUpperCase())}</button>`
+  );
+  jumpBox.innerHTML = [...hubBtns, ...spokeBtns].join("") || `<span class="panel-note">KEINE SSO-ZIELE KONFIGURIERT.</span>`;
+
+  const tbody = document.getElementById("sso-users-tbody");
+  const users = sso.users || [];
+  tbody.innerHTML = users.length
+    ? users
+        .map(
+          (u) => `
+        <tr>
+          <td class="mono"><strong>${escapeHtml(u.username)}</strong></td>
+          <td><span class="hud-tag ${u.role === "admin" ? "cyan" : "muted"}">${escapeHtml(u.role.toUpperCase())}</span></td>
+          <td><button class="hud-btn danger sm" onclick="deleteSSOUser('${u.id}')">DEL</button></td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="3" class="empty-cell">NO USERS.</td></tr>`;
+}
+
+window.ssoJump = async function (targetType, targetId) {
+  try {
+    const res = await api("/api/sso/issue", {
+      method: "POST",
+      body: JSON.stringify({ target_type: targetType, target_id: targetId }),
+    });
+    if (res.redirect_url) {
+      window.open(res.redirect_url, "_blank", "noopener");
+    } else {
+      alert(`SSO Ticket ausgestellt (TTL ${res.ttl_sec}s), aber keine Ziel-URL konfiguriert.`);
+    }
+  } catch (err) {
+    alert(`SSO Fehler: ${err.message}`);
+  }
+};
+
+window.deleteSSOUser = async function (uid) {
+  try {
+    await api(`/api/sso/users/${uid}`, { method: "DELETE" });
+    refreshAll();
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+document.getElementById("sso-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("sso-msg");
+  msg.textContent = "SYNCING SSO...";
+  try {
+    const hubUrls = JSON.parse(document.getElementById("sso-hub-urls").value || "{}");
+    await api("/api/sso/config", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: document.getElementById("sso-enabled").checked,
+        allow_hub_sso: document.getElementById("sso-hub-enabled").checked,
+        allow_spoke_sso: document.getElementById("sso-spoke-enabled").checked,
+        token_ttl_sec: parseInt(document.getElementById("sso-ttl").value, 10) || 60,
+        hub_webui_urls: hubUrls,
+      }),
+    });
+    msg.textContent = "SSO GESPEICHERT & ÜBER WG-HA SYNCHRONISIERT.";
+    refreshAll();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("btn-sso-rotate").addEventListener("click", async () => {
+  if (!confirm("Cluster-SSO-Signing-Key rotieren? Alle HA-Hubs und Spoke-Bundles werden aktualisiert.")) return;
+  await api("/api/sso/rotate-key", { method: "POST" });
+  refreshAll();
+});
+
+document.getElementById("sso-user-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const u = document.getElementById("sso-u-name");
+  const p = document.getElementById("sso-u-pass");
+  const r = document.getElementById("sso-u-role");
+  try {
+    await api("/api/sso/users", {
+      method: "POST",
+      body: JSON.stringify({ username: u.value.trim(), password: p.value, role: r.value }),
+    });
+    u.value = "";
+    p.value = "";
+    refreshAll();
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+document.getElementById("se-import-file").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const msg = document.getElementById("se-msg");
+  msg.textContent = "IMPORTING SOFTETHER...";
+  try {
+    await api("/api/gateways/softether/import", {
+      method: "POST",
+      body: JSON.stringify({ content: await file.text() }),
+    });
+    msg.textContent = `SOFTETHER CONFIG (${file.name}) IMPORTIERT.`;
+    await refreshAll();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+  e.target.value = "";
+});
+
+function renderDirectLinks() {
+  const links = state.directLinks || [];
+  const countEl = document.getElementById("direct-links-count");
+  if (countEl) {
+    countEl.textContent = `${links.length} DIRECT LINK${links.length === 1 ? "" : "S"}`;
+    countEl.className = `hud-tag ${links.some((l) => l.enabled) ? "cyan" : "muted"}`;
+  }
+
+  const selA = document.getElementById("dl-spoke-a");
+  const selB = document.getElementById("dl-spoke-b");
+  if (selA && selB && document.activeElement !== selA && document.activeElement !== selB) {
+    const prevA = selA.value;
+    const prevB = selB.value;
+    const opts = state.spokes
+      .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.tunnel_ip_v4)})</option>`)
+      .join("");
+    selA.innerHTML = opts || `<option value="">-- KEINE SPOKES --</option>`;
+    selB.innerHTML = opts || `<option value="">-- KEINE SPOKES --</option>`;
+    if (prevA && state.spokes.some((s) => s.id === prevA)) selA.value = prevA;
+    if (prevB && state.spokes.some((s) => s.id === prevB)) selB.value = prevB;
+    else if (state.spokes.length >= 2) selB.value = state.spokes[1].id;
+  }
+
+  const tbody = document.getElementById("direct-links-tbody");
+  if (!tbody) return;
+  if (!links.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">KEINE OPTIONALEN DIRECT-LINKS KONFIGURIERT (STANDARD: HUB-AND-SPOKE).</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = links
+    .map(
+      (dl) => `
+    <tr>
+      <td><span class="hud-tag ${dl.enabled ? "cyan" : "muted"}">${dl.enabled ? "ACTIVE" : "DISABLED"}</span></td>
+      <td><strong>${escapeHtml(dl.name)}</strong>${dl.site_label ? `<div class="cell-sub">${escapeHtml(dl.site_label)}</div>` : ""}</td>
+      <td class="mono">${escapeHtml(dl.spoke_a_name || dl.spoke_a_id)} (${escapeHtml(dl.endpoint_a)})<br/>&harr; ${escapeHtml(dl.spoke_b_name || dl.spoke_b_id)} (${escapeHtml(dl.endpoint_b)})</td>
+      <td class="mono">${escapeHtml(dl.direct_ip_a_v4)} &harr; ${escapeHtml(dl.direct_ip_b_v4)}<div class="cell-sub">${escapeHtml(dl.direct_ip_a_v6)} &harr; ${escapeHtml(dl.direct_ip_b_v6)}</div></td>
+      <td class="mono">M:${dl.metric_direct} / HUB M:${dl.metric_hub_failover}<div class="cell-sub">${dl.failover_via_hub ? "AUTO FAILOVER: HA-HUBS" : "DIRECT ONLY"}</div></td>
+      <td class="actions-cell">
+        <button class="hud-btn ghost sm" onclick="toggleDirectLink('${dl.id}', ${!dl.enabled})">${dl.enabled ? "DISABLE" : "ENABLE"}</button>
+        <button class="hud-btn danger sm" onclick="deleteDirectLink('${dl.id}')">DEL</button>
+      </td>
+    </tr>`
+    )
+    .join("");
+}
+
+window.toggleDirectLink = async (id, enabled) => {
+  await api(`/api/direct-links/${id}`, { method: "PUT", body: JSON.stringify({ enabled }) });
+  refreshAll();
+};
+
+window.deleteDirectLink = async (id) => {
+  if (!confirm("Optionalen Direct-Link entfernen? Routing fällt auf HA-Hubs zurück.")) return;
+  await api(`/api/direct-links/${id}`, { method: "DELETE" });
+  refreshAll();
+};
+
+const dlForm = document.getElementById("direct-link-form");
+if (dlForm) {
+  dlForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("dl-msg");
+    msg.textContent = "CREATING...";
+    try {
+      await api("/api/direct-links", {
+        method: "POST",
+        body: JSON.stringify({
+          spoke_a_id: document.getElementById("dl-spoke-a").value,
+          spoke_b_id: document.getElementById("dl-spoke-b").value,
+          endpoint_a: document.getElementById("dl-ep-a").value.trim(),
+          endpoint_b: document.getElementById("dl-ep-b").value.trim(),
+          site_label: document.getElementById("dl-site").value.trim(),
+          metric_direct: parseInt(document.getElementById("dl-metric").value, 10) || 50,
+          failover_via_hub: document.getElementById("dl-failover").checked,
+          enabled: true,
+        }),
+      });
+      msg.textContent = "DIRECT-LINK GESPEICHERT & IN SPOKE-BUNDLES EXPORTIERT.";
+      dlForm.reset();
+      document.getElementById("dl-metric").value = "50";
+      document.getElementById("dl-failover").checked = true;
+      await refreshAll();
+    } catch (err) {
+      msg.textContent = `ERR: ${err.message}`;
+    }
+  });
+}
+
+(function setDynamicCopyright() {
+  const el = document.getElementById("vardnet-copyright");
+  if (!el) return;
+  const yr = new Date().getFullYear();
+  const range = yr > 2026 ? `2026\u2013${yr}` : "2026";
+  el.textContent = `\u00A9 ${range} Thomas M\u00FCller (itm)`;
+})();
+
+initAuth();

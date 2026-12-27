@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VARD网 (VARDNET) // PQC HUB TELEMETRY CONSOLE</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="hud-grid-bg" aria-hidden="true"></div>
+
+  <!-- Login HUD Overlay -->
+  <div id="login-view" class="login-wrapper hidden">
+    <div class="hud-panel login-card">
+      <span class="corner tl"></span><span class="corner tr"></span>
+      <span class="corner bl"></span><span class="corner br"></span>
+      <div class="panel-eyebrow">SYS.AUTH // UBUNTU 26.04 LTS // DUAL-STACK HUB</div>
+      <h1 class="hud-title">VARD网 // VARDNET PQC CONSOLE</h1>
+      <div id="login-pqc-pill" class="pqc-telemetry-bar">TLS 1.3 · PROBING KEM...</div>
+      <form id="login-form">
+        <label class="hud-field"><span>OPERATOR ID</span><input type="text" id="login-user" value="admin" autocomplete="username" required /></label>
+        <label class="hud-field"><span>ACCESS KEY</span><input type="password" id="login-pass" autocomplete="current-password" required /></label>
+        <div id="login-error" class="hud-alert alarm hidden"></div>
+        <button type="submit" class="hud-btn primary full">AUTHENTICATE &gt;</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Main HUD Console -->
+  <div id="app-view" class="hidden">
+    <header class="hud-topbar">
+      <div class="topbar-left">
+        <div class="hud-emblem">VN//26</div>
+        <div>
+          <div class="topbar-title">VARD网 (VARDNET) // PQC HUB &amp; SPOKE CONSOLE</div>
+          <div class="topbar-meta">UBUNTU 26.04 LTS · IPV4 + IPV6 (ULA/GUA) · OPENSSL 3.5 · ACTIVE/ACTIVE HA</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span id="ha-badge" class="hud-tag cyan">HA: ACTIVE/ACTIVE</span>
+        <span id="pqc-badge" class="hud-tag cyan">KEM: MLKEM1024</span>
+        <span id="cert-badge" class="hud-tag muted">CERT: ML-DSA-87</span>
+        <span id="wg-mode-badge" class="hud-tag muted">WG0: INIT</span>
+        <button id="btn-refresh" class="hud-btn ghost">SYNC</button>
+        <button id="btn-logout" class="hud-btn danger">LOGOUT</button>
+      </div>
+    </header>
+
+    <main class="hud-container">
+      <!-- KPI Telemetry Strip -->
+      <section class="telemetry-strip">
+        <div class="hud-panel kpi-cell">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="kpi-label">SPOKES ONLINE / ACTIVE</div>
+          <div id="kpi-spokes" class="kpi-readout">00 / 00</div>
+          <div id="kpi-spokes-total" class="kpi-foot">0 CONFIGURED NODES</div>
+        </div>
+        <div class="hud-panel kpi-cell">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="kpi-label">ROUTED LAN PREFIXES</div>
+          <div id="kpi-subnets" class="kpi-readout">00</div>
+          <div id="kpi-subnets-split" class="kpi-foot">V4: 0 · ULA: 0 · GUA: 0</div>
+        </div>
+        <div class="hud-panel kpi-cell">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="kpi-label">HUB FAILOVER STATE</div>
+          <div id="kpi-ha-state" class="kpi-readout accent">ACTIVE/ACTIVE</div>
+          <div id="kpi-ha-meta" class="kpi-foot">CLUSTER: 3 NODES · WG-HA UP</div>
+        </div>
+        <div class="hud-panel kpi-cell">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="kpi-label">TLS 1.3 PQC CHANNEL</div>
+          <div id="kpi-pqc-kem" class="kpi-readout">MLKEM1024</div>
+          <div id="kpi-pqc-meta" class="kpi-foot">PQC-FULL · ML-DSA-87</div>
+        </div>
+      </section>
+
+      <!-- Navigation Rail Tabs -->
+      <nav class="hud-tabs">
+        <button class="hud-tab active" data-tab="spokes">01 // TOPOLOGY, 3D RACK &amp; ROUTING</button>
+        <button class="hud-tab" data-tab="ha">02 // HUB FAILOVER (WG-HA)</button>
+        <button class="hud-tab" data-tab="hub">03 // HUB &amp; PQC CRYPTO</button>
+        <button class="hud-tab" data-tab="gateways">04 // OPENVPN &amp; SOFTETHER</button>
+        <button class="hud-tab" data-tab="diagnostics">05 // KERNEL DIAGNOSTICS</button>
+        <button class="hud-tab" data-tab="runbook">06 // ROUTER RUNBOOK</button>
+        <button class="hud-tab" data-tab="sso">07 // SSO &amp; ACCESS</button>
+      </nav>
+
+      <!-- TAB 01: TOPOLOGY, 3D RACK, SPOKES & LIVE ROUTING MATRIX -->
+      <section id="tab-spokes" class="tab-panel active">
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">LIVE DUAL-STACK TELEMETRY VIEW</div>
+              <h2>HUB-AND-SPOKE NETWORK TOPOLOGY</h2>
+            </div>
+            <div class="head-actions">
+              <div class="view-toggle" role="group" aria-label="Topology View Mode">
+                <button id="btn-view-2d" class="hud-btn ghost sm" type="button">2D RADAR</button>
+                <button id="btn-view-3d" class="hud-btn primary sm" type="button">3D RACK</button>
+              </div>
+              <span id="hub-cidr-readout" class="mono-inline">10.100.0.1/24 · fd10:100::1/64</span>
+              <button id="btn-add-spoke" class="hud-btn primary">+ ADD SPOKE</button>
+            </div>
+          </div>
+          <div class="topology-frame">
+            <svg id="topology-svg" viewBox="0 0 1200 440" preserveAspectRatio="xMidYMid meet"></svg>
+          </div>
+        </div>
+
+        <!-- LIVE ROUTING MATRIX: WAS -> WOHIN -> WORÜBER -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">LIVE PATH TELEMETRY // AUTO-UPDATED</div>
+              <h2>ROUTING MATRIX: WAS &rarr; WOHIN &rarr; WORÜBER</h2>
+            </div>
+            <div class="head-actions">
+              <input type="text" id="route-filter" placeholder="FILTER (BERLIN, ULA, GUA, WG-HA, OPENVPN)" style="width:290px;padding:4px 8px;font-size:11px" />
+              <span id="route-count-tag" class="hud-tag cyan">0 ROUTES</span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead>
+                <tr>
+                  <th>STATUS</th>
+                  <th>QUELLE (WAS)</th>
+                  <th>ZIEL-NETZ (WOHIN)</th>
+                  <th>TRANSIT-PFAD (WORÜBER)</th>
+                  <th>PROTOKOLL</th>
+                  <th>METRIK</th>
+                </tr>
+              </thead>
+              <tbody id="routing-overview-tbody">
+                <tr><td colspan="6" class="empty-cell">LOADING LIVE ROUTING MATRIX...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SPOKE PEER REGISTRY -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">ACTIVE PEER REGISTRY</div>
+              <h2>SPOKE NODES &amp; LAN ROUTING MATRIX</h2>
+            </div>
+            <span class="panel-note">LIVE SYNC: WG SYNCCONF · IP -4/-6 ROUTE · IPTABLES / IP6TABLES</span>
+          </div>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead>
+                <tr>
+                  <th>STATE</th>
+                  <th>NODE ID</th>
+                  <th>TUNNEL V4 / V6</th>
+                  <th>LOCAL LAN SUBNETS (V4 / ULA / GUA)</th>
+                  <th>POLICY</th>
+                  <th>SPEED / METRIC</th>
+                  <th>RX / TX</th>
+                  <th>CONTROLS</th>
+                </tr>
+              </thead>
+              <tbody id="spokes-tbody">
+                <tr><td colspan="8" class="empty-cell">NO SPOKES REGISTERED.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- OPTIONAL DIRECT SPOKE-TO-SPOKE LINKS (SAME-SITE MESH + HUB FAILOVER) -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">OPTIONAL SAME-SITE MESH // WG-DIRECT (:51822) + AUTO HUB FAILOVER</div>
+              <h2>DIRECT SPOKE-TO-SPOKE LINKS (OPTIONAL)</h2>
+            </div>
+            <span id="direct-links-count" class="hud-tag muted">0 DIRECT LINKS</span>
+          </div>
+          <p class="panel-note" style="margin-bottom:10px">
+            Für Spokes am selben physischen Standort: baut optional einen direkten WireGuard-Tunnel (<code>wg-direct</code>, Metrik 50) zwischen 2 Spoke-Containern auf. Fällt der direkte Link aus, routet der Kernel automatisch über die HA-Hubs (<code>wg0</code>, Metrik 200) weiter.
+          </p>
+          <form id="direct-link-form" class="form-grid" style="margin-bottom:14px">
+            <label class="hud-field">
+              <span>SPOKE A</span>
+              <select id="dl-spoke-a" required></select>
+            </label>
+            <label class="hud-field">
+              <span>ENDPOINT A (LOKAL IP:PORT)</span>
+              <input type="text" id="dl-ep-a" placeholder="z.B. 192.168.10.11:51822" required />
+            </label>
+            <label class="hud-field">
+              <span>SPOKE B</span>
+              <select id="dl-spoke-b" required></select>
+            </label>
+            <label class="hud-field">
+              <span>ENDPOINT B (LOKAL IP:PORT)</span>
+              <input type="text" id="dl-ep-b" placeholder="z.B. 192.168.10.12:51822" required />
+            </label>
+            <label class="hud-field">
+              <span>STANDORT-LABEL (OPTIONAL)</span>
+              <input type="text" id="dl-site" placeholder="z.B. DC-Berlin-Rack2" />
+            </label>
+            <label class="hud-field">
+              <span>DIRECT METRIK / HUB FAILOVER</span>
+              <div style="display:flex;gap:8px;align-items:center">
+                <input type="number" id="dl-metric" value="50" min="1" max="199" style="width:90px" />
+                <label class="checkbox-row" style="margin:0"><input type="checkbox" id="dl-failover" checked /><span>AUTO FAILOVER ÜBER HUBS</span></label>
+              </div>
+            </label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary sm">+ ADD OPTIONAL DIRECT LINK</button>
+              <span id="dl-msg" class="panel-note"></span>
+            </div>
+          </form>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead>
+                <tr>
+                  <th>STATE</th>
+                  <th>LINK / STANDORT</th>
+                  <th>SPOKE A &harr; SPOKE B</th>
+                  <th>DIRECT TUNNEL V4 / V6</th>
+                  <th>METRIK &amp; FAILOVER</th>
+                  <th>CONTROLS</th>
+                </tr>
+              </thead>
+              <tbody id="direct-links-tbody">
+                <tr><td colspan="6" class="empty-cell">KEINE OPTIONALEN DIRECT-LINKS KONFIGURIERT (STANDARD: HUB-AND-SPOKE).</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 02: HUB FAILOVER (WG-HA) -->
+      <section id="tab-ha" class="tab-panel hidden">
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">CROSS-HOST REDUNDANCY // INTERNAL WG-HA FULL MESH</div>
+              <h2>HUB HIGH-AVAILABILITY &amp; FAILOVER CONTROL</h2>
+            </div>
+            <div class="head-actions">
+              <button id="btn-ha-push" class="hud-btn ghost">FORCE SYNC</button>
+              <button id="btn-ha-promote" class="hud-btn primary">PROMOTE ACTIVE</button>
+              <button id="btn-ha-demote" class="hud-btn warn">STEP DOWN STANDBY</button>
+            </div>
+          </div>
+          <div id="ha-kv-grid" class="kv-grid"></div>
+          <div class="table-wrap compact-top">
+            <table class="hud-table">
+              <thead>
+                <tr>
+                  <th>STATUS</th>
+                  <th>HA NODE ID</th>
+                  <th>PRIORITY</th>
+                  <th>WG-HA V4 / V6</th>
+                  <th>ENDPOINT</th>
+                  <th>LAST SEEN</th>
+                </tr>
+              </thead>
+              <tbody id="ha-peers-tbody">
+                <tr><td colspan="6" class="empty-cell">NO CLUSTER PEERS CONFIGURED (STANDALONE).</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">TELEMETRY LOG</div>
+              <h2>FAILOVER &amp; SYNC EVENTS</h2>
+            </div>
+          </div>
+          <pre id="ha-events-log" class="code-box">NO EVENTS RECORDED.</pre>
+        </div>
+      </section>
+
+      <!-- TAB 03: HUB & PQC CRYPTO -->
+      <section id="tab-hub" class="tab-panel hidden">
+        <div class="two-col">
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">INTERFACE WG0</div>
+                <h2>HUB ENDPOINTS &amp; TUNNEL</h2>
+              </div>
+            </div>
+            <form id="hub-form" class="form-grid">
+              <label class="hud-field"><span>PRIMARY PUBLIC ENDPOINT</span><input type="text" id="hub-endpoint" required placeholder="hub1.example.com" /></label>
+              <label class="hud-field"><span>FAILOVER HUB ENDPOINTS (COMMA SEPARATED, 2..N)</span><input type="text" id="hub-failover-endpoint" placeholder="hub2.example.com, hub3.example.com" /></label>
+              <label class="hud-field"><span>UDP LISTEN PORT</span><input type="number" id="hub-port" min="1" max="65535" required /></label>
+              <label class="hud-field"><span>MTU</span><input type="number" id="hub-mtu" min="1280" max="1500" required /></label>
+              <label class="hud-field full-width"><span>DEFAULT DNS (V4 / V6)</span><input type="text" id="hub-dns" placeholder="10.100.0.1, fd10:100::1" /></label>
+              <label class="hud-field full-width"><span>HUB PUBLIC KEY (SYNCED ACROSS HA NODES)</span><input type="text" id="hub-pubkey" readonly class="mono" /></label>
+              <div class="full-width form-actions">
+                <button type="submit" class="hud-btn primary">COMMIT HUB CONFIG</button>
+                <span id="hub-save-msg" class="panel-note"></span>
+              </div>
+            </form>
+          </div>
+
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">OPENSSL 3.5 // FIPS 203 &amp; FIPS 204</div>
+                <h2>POST-QUANTUM TLS 1.3 POLICY</h2>
+              </div>
+            </div>
+            <form id="pqc-form" class="form-grid">
+              <label class="hud-field full-width">
+                <span>TLS 1.3 KEM PROFILE</span>
+                <select id="pqc-mode-select">
+                  <option value="mlkem1024-strict">MLKEM1024-STRICT (MLKEM1024 : SecP384r1MLKEM1024)</option>
+                  <option value="pqc-full">PQC-FULL (MLKEM1024 : SecP384r1MLKEM1024 : MLKEM768 : X25519MLKEM768)</option>
+                  <option value="hybrid-browser">HYBRID-BROWSER (MLKEM1024 + MLKEM768 + X25519 Fallback)</option>
+                </select>
+              </label>
+              <label class="hud-field full-width">
+                <span>SERVER CERTIFICATE SIGNATURE</span>
+                <select id="pqc-cert-select">
+                  <option value="ecdsa-p384">ECDSA P-384 (secp384r1)</option>
+                  <option value="ml-dsa-87">ML-DSA-87 (Pure Post-Quantum FIPS 204)</option>
+                </select>
+              </label>
+              <div class="full-width form-actions">
+                <button type="submit" class="hud-btn primary">APPLY &amp; RELOAD NGINX</button>
+                <span id="pqc-save-msg" class="panel-note"></span>
+              </div>
+            </form>
+            <div id="pqc-details" class="kv-grid compact-top"></div>
+          </div>
+        </div>
+
+        <!-- FULL CONFIG BACKUP & IMPORT (HUB + SPOKES + OPENVPN + SOFTETHER + PQC) -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">BACKUP &amp; RESTORE // HUB · SPOKES · OPENVPN · SOFTETHER · PQC</div>
+              <h2>KONFIGURATION IMPORTIEREN &amp; EXPORTIEREN</h2>
+            </div>
+            <div class="head-actions">
+              <button id="btn-export-full" class="hud-btn ghost sm" type="button">EXPORT FULL JSON</button>
+              <label class="hud-btn primary sm" style="cursor:pointer">
+                LOAD .JSON FILE
+                <input type="file" id="hub-import-file" accept=".json" style="display:none" />
+              </label>
+            </div>
+          </div>
+          <div class="checkbox-grid" style="margin-bottom:10px">
+            <label class="checkbox-row"><input type="checkbox" id="imp-hub" checked /><span>HUB</span></label>
+            <label class="checkbox-row"><input type="checkbox" id="imp-spokes" checked /><span>SPOKES</span></label>
+            <label class="checkbox-row"><input type="checkbox" id="imp-ovpn" checked /><span>OPENVPN</span></label>
+            <label class="checkbox-row"><input type="checkbox" id="imp-se" checked /><span>SOFTETHER</span></label>
+            <label class="checkbox-row"><input type="checkbox" id="imp-sso" checked /><span>SSO &amp; USERS</span></label>
+            <label class="checkbox-row"><input type="checkbox" id="imp-pqc" checked /><span>PQC POLICY</span></label>
+          </div>
+          <textarea id="hub-import-json" class="code-box" style="width:100%;min-height:110px" placeholder='Retkerno JSON Backup hier einfügen oder oben über "LOAD .JSON FILE" laden...'></textarea>
+          <div class="form-actions compact-top">
+            <button id="btn-import-full" class="hud-btn primary" type="button">IMPORT &amp; LIVE ANWENDEN</button>
+            <span id="hub-import-msg" class="panel-note"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 04: OPENVPN & SOFTETHER CROSS-PROTOCOL GATEWAYS -->
+      <section id="tab-gateways" class="tab-panel hidden">
+        <div class="two-col">
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">TUN0 // ECDSA P-384 + TLS-CRYPT // CROSS-PROTOCOL</div>
+                <h2>OPENVPN DUAL-STACK GATEWAY</h2>
+              </div>
+              <span id="ovpn-status-tag" class="hud-tag muted">DISABLED</span>
+            </div>
+            <form id="ovpn-form" class="form-grid">
+              <label class="checkbox-row full-width"><input type="checkbox" id="ovpn-enabled" /><span>OPENVPN GATEWAY AKTIVIEREN (ROUTET ZU ALLEN SPOKE-LANS &amp; SOFTETHER)</span></label>
+              <label class="hud-field"><span>PORT</span><input type="number" id="ovpn-port" value="1194" /></label>
+              <label class="hud-field"><span>PROTOKOLL</span><select id="ovpn-proto"><option value="udp">UDP (EMPFOHLEN)</option><option value="tcp">TCP</option></select></label>
+              <label class="hud-field"><span>CLIENT POOL IPV4</span><input type="text" id="ovpn-v4" value="10.110.0.0/24" /></label>
+              <label class="hud-field"><span>CLIENT POOL IPV6</span><input type="text" id="ovpn-v6" value="fd10:110::/64" /></label>
+              <div class="full-width form-actions">
+                <button type="submit" class="hud-btn primary">APPLY OPENVPN</button>
+                <label class="hud-btn ghost sm" style="cursor:pointer">
+                  IMPORT .CONF / .OVPN
+                  <input type="file" id="ovpn-import-file" accept=".conf,.ovpn,.txt" style="display:none" />
+                </label>
+                <span id="ovpn-msg" class="panel-note"></span>
+              </div>
+            </form>
+            <div class="panel-head compact-top"><h2>OPENVPN CLIENTS (.OVPN EXPORT)</h2></div>
+            <form id="ovpn-client-form" class="form-actions">
+              <input type="text" id="ovpn-client-name" placeholder="z. B. laptop-max" required style="flex:1" />
+              <button type="submit" class="hud-btn primary">+ ADD CLIENT</button>
+            </form>
+            <div class="table-wrap compact-top">
+              <table class="hud-table">
+                <thead><tr><th>CLIENT</th><th>EXPORT / ACTIONS</th></tr></thead>
+                <tbody id="ovpn-clients-tbody"><tr><td colspan="2" class="empty-cell">NO OPENVPN CLIENTS.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">TAP_SE // SSL-VPN · SSTP · L2TP · OPENVPN-CLONE</div>
+                <h2>SOFTETHER VPN GATEWAY</h2>
+              </div>
+              <span id="se-status-tag" class="hud-tag muted">DISABLED</span>
+            </div>
+            <form id="se-form" class="form-grid">
+              <label class="checkbox-row full-width"><input type="checkbox" id="se-enabled" /><span>SOFTETHER GATEWAY AKTIVIEREN (ROUTET ZU ALLEN SPOKE-LANS &amp; OPENVPN)</span></label>
+              <label class="hud-field"><span>VIRTUAL HUB NAME</span><input type="text" id="se-vhub" value="WG_PQC_HUB" /></label>
+              <label class="hud-field"><span>TCP PORT</span><input type="number" id="se-port" value="5555" /></label>
+              <label class="hud-field"><span>CLIENT POOL IPV4</span><input type="text" id="se-v4" value="10.120.0.0/24" /></label>
+              <label class="hud-field"><span>CLIENT POOL IPV6</span><input type="text" id="se-v6" value="fd10:120::/64" /></label>
+              <label class="checkbox-row"><input type="checkbox" id="se-ovpn-clone" checked /><span>OPENVPN-CLONE</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="se-sstp" checked /><span>MS-SSTP</span></label>
+              <label class="checkbox-row full-width"><input type="checkbox" id="se-l2tp" /><span>L2TP / IPSEC</span></label>
+              <div class="full-width form-actions">
+                <button type="submit" class="hud-btn primary">APPLY SOFTETHER</button>
+                <label class="hud-btn ghost sm" style="cursor:pointer">
+                  IMPORT SOFTETHER CONFIG
+                  <input type="file" id="se-import-file" accept=".json,.config,.txt,.vpn" style="display:none" />
+                </label>
+                <span id="se-msg" class="panel-note"></span>
+              </div>
+            </form>
+            <div class="panel-head compact-top"><h2>SOFTETHER USERS</h2></div>
+            <form id="se-user-form" class="form-actions">
+              <input type="text" id="se-user-name" placeholder="username" required style="flex:1" />
+              <input type="password" id="se-user-pass" placeholder="password" required style="flex:1" />
+              <button type="submit" class="hud-btn primary">+ ADD USER</button>
+            </form>
+            <div class="table-wrap compact-top">
+              <table class="hud-table">
+                <thead><tr><th>USER</th><th>PROFILE / ACTIONS</th></tr></thead>
+                <tbody id="se-users-tbody"><tr><td colspan="2" class="empty-cell">NO SOFTETHER USERS.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 05: KERNEL DIAGNOSTICS -->
+      <section id="tab-diagnostics" class="tab-panel hidden">
+        <div class="two-col">
+          <div class="hud-panel"><span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span><div class="panel-head"><h2>WG SHOW (WG0)</h2><button id="btn-reload-diag" class="hud-btn ghost">REFRESH</button></div><pre id="diag-wg" class="code-box">LOADING...</pre></div>
+          <div class="hud-panel"><span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span><div class="panel-head"><h2>WG-HA INTERNAL MESH</h2></div><pre id="diag-wgha" class="code-box">LOADING...</pre></div>
+          <div class="hud-panel"><span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span><div class="panel-head"><h2>IPV4 ROUTES (IP -4 ROUTE)</h2></div><pre id="diag-routes-v4" class="code-box">LOADING...</pre></div>
+          <div class="hud-panel"><span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span><div class="panel-head"><h2>IPV6 ROUTES ULA/GUA (IP -6 ROUTE)</h2></div><pre id="diag-routes-v6" class="code-box">LOADING...</pre></div>
+          <div class="hud-panel"><span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span><div class="panel-head"><h2>IPTABLES (WG_SPOKE_FWD)</h2></div><pre id="diag-ipt-v4" class="code-box">LOADING...</pre></div>
+          <div class="hud-panel"><span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span><div class="panel-head"><h2>IP6TABLES (WG_SPOKE_FWD6)</h2></div><pre id="diag-ipt-v6" class="code-box">LOADING...</pre></div>
+        </div>
+      </section>
+      <!-- TAB 06: IN-APP ROUTER RUNBOOK (UDM PRO, OPNSENSE, FRITZBOX, PFSENSE) -->
+      <section id="tab-runbook" class="tab-panel hidden">
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">SITE DEPLOYMENT RUNBOOK // AUTO-COMPUTED FROM LIVE TOPOLOGY</div>
+              <h2>ROUTER-KONFIGURATION &amp; STATISCHE ROUTEN (IPV4 + IPV6 ULA / GUA)</h2>
+            </div>
+            <div class="head-actions">
+              <button id="btn-copy-runbook" class="hud-btn primary sm">COPY MARKDOWN</button>
+            </div>
+          </div>
+
+          <div class="form-grid" style="grid-template-columns: 1fr 1fr 1fr; margin-bottom: 12px;">
+            <label class="hud-field">
+              <span>ZIEL-STANDORT (SPOKE)</span>
+              <select id="rb-spoke-select"></select>
+            </label>
+            <label class="hud-field">
+              <span>LOKALE SPOKE-CONTAINER IPV4 (NEXT HOP)</span>
+              <input type="text" id="rb-gw-v4" value="192.168.10.2" placeholder="z. B. 192.168.10.2" />
+            </label>
+            <label class="hud-field">
+              <span>LOKALE SPOKE-CONTAINER IPV6 (NEXT HOP)</span>
+              <input type="text" id="rb-gw-v6" value="fd00:10::2" placeholder="z. B. fd00:10::2" />
+            </label>
+          </div>
+
+          <div class="subtabs" id="rb-vendor-tabs">
+            <button class="subtab active" data-rb-vendor="udm">UBIQUITI (UDM PRO / SE)</button>
+            <button class="subtab" data-rb-vendor="opnsense">OPNSENSE</button>
+            <button class="subtab" data-rb-vendor="fritzbox">AVM FRITZ!BOX</button>
+            <button class="subtab" data-rb-vendor="pfsense">PFSENSE</button>
+          </div>
+
+          <div id="rb-content"></div>
+        </div>
+      </section>
+      <!-- TAB 07: HUB-TO-HUB SSO, CONFIG SYNC & SPOKE SSO -->
+      <section id="tab-sso" class="tab-panel hidden">
+        <div class="two-col">
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">HMAC-SHA256 ONE-TIME TICKETS // SYNCED VIA WG-HA</div>
+                <h2>HUB &amp; SPOKE SSO KONFIGURATION</h2>
+              </div>
+              <button id="btn-sso-rotate" class="hud-btn warn sm" type="button">ROTATE KEY</button>
+            </div>
+            <form id="sso-form" class="form-grid">
+              <label class="checkbox-row full-width"><input type="checkbox" id="sso-enabled" checked /><span>RETKERNO SSO AKTIVIERT (CLUSTER-WEIT ÜBER WG-HA SYNCHRONISIERT)</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="sso-hub-enabled" checked /><span>HUB-ZU-HUB SSO</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="sso-spoke-enabled" checked /><span>SPOKE SSO</span></label>
+              <label class="hud-field"><span>TICKET TTL (SEK.)</span><input type="number" id="sso-ttl" value="60" min="10" max="300" /></label>
+              <label class="hud-field"><span>KEY FINGERPRINT</span><input type="text" id="sso-fp" readonly class="mono" /></label>
+              <label class="hud-field full-width"><span>HUB WEB-UI URLS (JSON, FÜR 1-KLICK HUB-SSO)</span><input type="text" id="sso-hub-urls" placeholder='{"hub-1":"https://localhost:8443","hub-2":"https://localhost:8445","hub-3":"https://localhost:8448"}' /></label>
+              <div class="full-width form-actions">
+                <button type="submit" class="hud-btn primary">SAVE &amp; SYNC SSO</button>
+                <span id="sso-msg" class="panel-note"></span>
+              </div>
+            </form>
+            <div class="panel-head compact-top"><h2>1-KLICK SSO JUMP (HA HUBS &amp; SPOKES)</h2></div>
+            <div id="sso-jump-buttons" class="action-group" style="flex-wrap:wrap;gap:6px"></div>
+          </div>
+
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">PBKDF2-HMAC-SHA256 // AUTO-REPLICATED TO ALL HA HUBS</div>
+                <h2>CLUSTER-BENUTZER (SSO USER STORE)</h2>
+              </div>
+            </div>
+            <form id="sso-user-form" class="form-grid">
+              <label class="hud-field"><span>BENUTZERNAME</span><input type="text" id="sso-u-name" placeholder="operator1" required /></label>
+              <label class="hud-field"><span>PASSWORT</span><input type="password" id="sso-u-pass" placeholder="min. 4 Zeichen" required /></label>
+              <label class="hud-field">
+                <span>ROLLE</span>
+                <select id="sso-u-role"><option value="admin">ADMIN</option><option value="operator" selected>OPERATOR</option><option value="viewer">VIEWER</option></select>
+              </label>
+              <div class="form-actions" style="align-items:flex-end">
+                <button type="submit" class="hud-btn primary">+ ADD USER</button>
+              </div>
+            </form>
+            <div class="table-wrap compact-top">
+              <table class="hud-table">
+                <thead><tr><th>USER</th><th>ROLLE</th><th>ACTIONS</th></tr></thead>
+                <tbody id="sso-users-tbody"><tr><td colspan="3" class="empty-cell">NO USERS.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
+      VARD网 (VARDNET) v2026.5.1.0 "ELEKTRA ELEFANTO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+    </footer>
+  </div>
+
+  <!-- Modal: Add / Edit Spoke -->
+  <div id="spoke-modal" class="modal hidden">
+    <div class="hud-panel modal-card">
+      <span class="corner tl"></span><span class="corner tr"></span>
+      <span class="corner bl"></span><span class="corner br"></span>
+      <div class="modal-header">
+        <h3 id="spoke-modal-title">NEW SPOKE NODE</h3>
+        <button class="btn-icon" data-close-modal="spoke-modal">&times;</button>
+      </div>
+      <form id="spoke-form" class="form-grid">
+        <input type="hidden" id="spoke-id" />
+        <label class="hud-field"><span>SPOKE NAME *</span><input type="text" id="spoke-name" required placeholder="spoke-berlin" /></label>
+        <label class="hud-field"><span>LAN INTERFACE</span><input type="text" id="spoke-iface" value="eth0" /></label>
+        <label class="hud-field"><span>TUNNEL IPV4 (AUTO IF EMPTY)</span><input type="text" id="spoke-ip-v4" placeholder="10.100.0.2" /></label>
+        <label class="hud-field"><span>TUNNEL IPV6 ULA (AUTO IF EMPTY)</span><input type="text" id="spoke-ip-v6" placeholder="fd10:100::2" /></label>
+        <label class="hud-field full-width"><span>LOCAL LAN SUBNETS (IPV4, IPV6 ULA &amp; IPV6 GUA — COMMA SEPARATED)</span><input type="text" id="spoke-subnets" placeholder="192.168.10.0/24, fd00:10::/64, 2001:db8:10::/64" /></label>
+        <label class="hud-field"><span>DESCRIPTION</span><input type="text" id="spoke-desc" placeholder="Standort / DC / Router" /></label>
+        <label class="hud-field"><span>PERSISTENT KEEPALIVE (SEC)</span><input type="number" id="spoke-keepalive" value="15" min="0" max="65535" /></label>
+        <label class="hud-field full-width"><span>SPOKE WEB-UI URL (OPTIONAL, FÜR 1-KLICK SPOKE-SSO)</span><input type="text" id="spoke-webui-url" placeholder="https://localhost:8446" /></label>
+        <label class="checkbox-row full-width"><input type="checkbox" id="spoke-enabled" checked /><span>NODE ENABLED</span></label>
+        <label class="checkbox-row full-width"><input type="checkbox" id="spoke-route-all" checked /><span>ALLOW INTER-SPOKE ROUTING TO ALL NODES (DUAL-STACK)</span></label>
+        <div id="allowed-spokes-wrap" class="full-width hidden">
+          <div class="field-label">SELECTIVE TARGET SPOKES:</div>
+          <div id="allowed-spokes-list" class="checkbox-grid"></div>
+        </div>
+        <label class="checkbox-row full-width"><input type="checkbox" id="spoke-nat" /><span>IPV4 NAT/MASQUERADE FALLBACK ON SPOKE (IPV6 ULA/GUA REMAINS PURE ROUTED)</span></label>
+        <div id="spoke-form-error" class="hud-alert alarm full-width hidden"></div>
+        <div class="full-width modal-footer">
+          <button type="button" class="hud-btn ghost" data-close-modal="spoke-modal">ABORT</button>
+          <button type="submit" class="hud-btn primary">DEPLOY LIVE</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Export Spoke Config -->
+  <div id="config-modal" class="modal hidden">
+    <div class="hud-panel modal-card wide">
+      <span class="corner tl"></span><span class="corner tr"></span>
+      <span class="corner bl"></span><span class="corner br"></span>
+      <div class="modal-header">
+        <h3 id="config-modal-title">SPOKE DEPLOYMENT BUNDLE</h3>
+        <button class="btn-icon" data-close-modal="config-modal">&times;</button>
+      </div>
+      <div class="subtabs">
+        <button class="subtab active" data-subtab="wg">WG0.CONF</button>
+        <button class="subtab" data-subtab="compose">DOCKER-COMPOSE (UBUNTU 26.04 SPOKE)</button>
+        <button class="subtab" data-subtab="routes">ROUTING TABLE</button>
+      </div>
+      <div id="subtab-wg" class="subtab-panel">
+        <pre id="config-wg-text" class="code-box"></pre>
+        <div class="modal-footer">
+          <button id="btn-copy-wg" class="hud-btn ghost">COPY</button>
+          <a id="btn-download-wg" class="hud-btn primary" href="#" download>DOWNLOAD WG0.CONF</a>
+        </div>
+      </div>
+      <div id="subtab-compose" class="subtab-panel hidden">
+        <pre id="config-compose-text" class="code-box"></pre>
+        <div class="modal-footer"><button id="btn-copy-compose" class="hud-btn ghost">COPY</button></div>
+      </div>
+      <div id="subtab-routes" class="subtab-panel hidden">
+        <div id="config-routes-info" class="info-box"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

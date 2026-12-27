@@ -1,0 +1,95 @@
+# Changelog — Vard网 (VardNet)
+
+All notable changes to **Vard网 (VardNet)** are documented in this file.
+
+**Versioning Scheme:** `Year.Milestone.Shipment.Fix` (e.g. `2026.5.0.0`).
+Each Milestone carries a retrospective **Esperanto Animal Alliteration** codename.
+
+---
+
+## [2026.5.1.0] — *"Elektra Elefanto"* (2026-12-27)
+### Added
+- **Optional Direct Spoke-to-Spoke Links (Same-Site Mesh + Automatic Hub Failover):** Co-located Spokes can now optionally establish a direct WireGuard tunnel (`wg-direct`, UDP `:51822`, default metric `50`) directly between two Spoke containers, with automatic kernel-route failover over the HA Hubs (`wg0`, metric `200`) if the direct link drops and automatic failback on recovery.
+- **Hub & Spoke Web UI Panels:** Full management panels in both the Hub Console (`01 // TOPOLOGY` + live 2D Radar `WG-DIRECT` link + Routing Matrix `DIRECT+FAILOVER`) and the Spoke Console (`DIRECT SPOKE-TO-SPOKE LINKS` with live `DIRECT_ACTIVE` / `FAILOVER_HUB` state & RTT).
+- **Spoke Bundle & Backup Sync:** Direct links are automatically exported into Spoke JSON bundles, synced over `wg-ha`, and included in full JSON config backup/import.
+
+## [2026.5.0.7] — *"Elektra Elefanto"* (2026-12-27)
+### Fixed
+- **Active/Active Fast Route Convergence & Anti-Flap:** Reduced local `wg0` handshake polling in `hub/app/ha_manager.py` to 1.0s, triggered `wg-ha` + `wg0` route sync immediately on handshake changes, and raised default Spoke `failover_threshold` to `3` to prevent Hub endpoint flapping during Active/Active failover.
+
+## [2026.5.0.6] — *"Elektra Elefanto"* (2026-12-27)
+### Fixed
+- **Active/Active Cross-Hub Ownership Handoff:** Hubs now exchange exact WireGuard `latest_handshake` timestamps (`spoke_handshakes`) over `wg-ha` so the Hub with the newest handshake immediately owns the Spoke and peer Hubs route cross-hub traffic via `wg-ha`.
+
+## [2026.5.0.5] — *"Elektra Elefanto"* (2026-12-27)
+### Fixed
+- Cleaned up stale `/32` and `/128` transit host routes on `wg-ha` in `hub/app/wg_manager.py` when a Spoke switches back to a local Hub's `wg0`.
+
+## [2026.5.0.4] — *"Elektra Elefanto"* (2026-12-27)
+### Fixed
+- Added automatic background `get_online_spokes_fn` and `on_transit_change_fn` callbacks in `hub/app/ha_manager.py` plus dynamic `wg-ha` `AllowedIPs` for remote Spoke LAN subnets so Active/Active transit works autonomously without an open Web UI.
+
+## [2026.5.0.3] — *"Elektra Elefanto"* (2026-12-27)
+### Fixed
+- Updated `hub/app/requirements.txt` and `spoke/app/requirements.txt` (`pydantic>=2.12.0`, `fastapi>=0.115.0`) to use native Python 3.14 wheels on Ubuntu 26.04 LTS instead of triggering a Rust/maturin source build.
+
+## [2026.5.0.2] — *"Elektra Elefanto"* (2026-12-27)
+### Fixed
+- Switched Hub & Spoke Dockerfiles from parallel OpenSSL/Nginx C source builds to **Ubuntu 26.04 LTS native OpenSSL 3.5.5 + Nginx** (cuts build time to ~10s and prevents Docker BuildKit OOM).
+
+## [2026.5.0.1] — *"Elektra Elefanto"* (2026-12-27)
+### Fixed
+- Removed duplicate `devices:` mapping key on `spoke-berlin` and `spoke-munich` in `docker-compose.yml`.
+
+## [2026.5.0.0] — *"Elektra Elefanto"* (2026-12-27)
+*Electric Elephant — Cluster SSO, Live RTT Telemetry, Security Hardening & Vard网 (VardNet) Release*
+
+### Added
+- **Hub-to-Hub SSO & Spoke SSO (`07 // SSO & ACCESS`):** HMAC-SHA256 signed one-time SSO tickets with `jti` replay protection, per-Spoke derived SSO keys, automatic `wg-ha` cluster sync, PBKDF2-HMAC-SHA256 user store, key rotation, and 1-click SSO jump buttons between all HA Hubs and Spokes.
+- **Spoke-initiated SSO Return-Bounce:** Unauthenticated Spoke SSO requests redirect through Hub login (`?sso_next=...`) and seamlessly bounce back into the Spoke console.
+- **Role-Based Access Control (RBAC):** Enforced `admin` / `operator` / `viewer` roles across all Hub API endpoints and SSO tickets.
+- **Live ICMP RTT Probing:** Cached live RTT measurement (`probe_peer_rtt_ms`) feeding real latency into the routing metric engine.
+- **Project Identity & Compliance:** Official **Vard网 (VardNet)** branding, MIT License (`Copyright © 2026 Thomas Müller (itm)` with dynamic `2026–<year>` footer from 2027), `THIRD_PARTY_LICENSES.md`, `CHANGELOG.md`, and GitHub Actions CI/CD workflow (`.github/workflows/docker-build.yml`) building Hub & Spoke images to GHCR.
+
+### Changed
+- Switched Hub & Spoke Dockerfiles to **Ubuntu 26.04 LTS native OpenSSL 3.5.5 + Nginx** (eliminating multi-minute source compilation while retaining native `MLKEM1024`, `SecP384r1MLKEM1024`, `MLKEM768`, `X25519MLKEM768`, `ECDSA P-384`, and `ML-DSA-87`).
+- Removed unused OIDC schema stub fields and wired SoftEther `SstpEnable` & `IPsecEnable` directly to `vpncmd`.
+
+---
+
+## [2026.4.0.0] — *"Densa Delfeno"* (2026-12-27)
+*Swift Dolphin — Cross-Protocol Gateways, In-App Router Runbook & Full Config Import/Export*
+
+### Added
+- **Cross-Protocol Gateways (OpenVPN & SoftEther)** on both Hub (`04 // OPENVPN & SOFTETHER`) and Spokes: dual-stack IPv4 + IPv6 client pools, automatic ECDSA P-384 PKI + `tls-crypt`, 1-click `.ovpn` and SoftEther profile exports, automatic Spoke `AllowedIPs` injection, and TCP MSS clamping.
+- **In-App Router Runbook (`06 // ROUTER RUNBOOK`):** Auto-computed IPv4 (including subnet masks) & IPv6 ULA/GUA static routes plus step-by-step guides for **Ubiquiti (UDM Pro / SE)**, **OPNsense**, **AVM FRITZ!Box**, and **pfSense**, with 1-click Markdown export.
+- **Full & Partial Config Import/Export:** JSON backup/restore for Hub, Spokes, OpenVPN, SoftEther, SSO & PQC plus direct `.conf`/`.ovpn` and SoftEther config import.
+
+---
+
+## [2026.3.0.0] — *"Certa Cervo"* (2026-12-27)
+*Steadfast Deer — Active/Active 3+ Node HA Mesh, 3D Rack View & Live Routing Matrix*
+
+### Added
+- **N-Node Active/Active HA Mesh (`wg-ha`):** Support for 3 or more HA Hubs across separate physical hosts/datacenters with priority-based leader election (`HA_PRIORITY`), cross-hub `wg-ha` transit routing, and cascading multi-hub Spoke failover watchdog.
+- **3D Isometric Rack Server View (`[2D RADAR | 3D RACK]`):** Central 19" HA Hub Cabinet with stacked 1U Hub & Gateway blades, animated Blinkenlights, and glowing fiber cables to 3D Spoke appliances.
+- **Speed/RTT Routing Metric Engine & Live Routing Overview (`WAS → WOHIN → WORÜBER`):** Live throughput (`rx_mbps` / `tx_mbps`), OSPF-style routing cost calculation, and searchable live path table (`/api/routing-overview`).
+
+---
+
+## [2026.2.0.0] — *"Brila Bufalo"* (2026-12-26)
+*Brilliant Buffalo — Ubuntu 26.04 LTS, IPv6 ULA/GUA Dual-Stack, Full PQC Suite & Sci-Fi HUD Console*
+
+### Added
+- Upgraded Hub & Spoke containers to **Ubuntu 26.04 LTS** (`ubuntu:26.04`).
+- Full **IPv4 + IPv6 (ULA & GUA)** dual-stack routing (`ip -4/-6 route`, `iptables WG_SPOKE_FWD` + `ip6tables WG_SPOKE_FWD6`, automatic ULA/GUA classification and CIDR overlap validation).
+- Expanded PQC TLS 1.3 support to **ML-KEM-1024**, **ML-KEM-768**, **ECDSA P-384**, and **ML-DSA-87** with live Nginx policy switching.
+- Redesigned Hub & Spoke Web UIs in **Sci-Fi HUD Console** aesthetic; added dedicated Ubuntu 26.04 Spoke Web UI (`:8444`) with built-in IPv4/IPv6 ping tester and E2E test scripts.
+
+---
+
+## [2026.1.0.0] — *"Aktiva Aglo"* (2026-12-26)
+*Active Eagle — Initial WireGuard Hub-and-Spoke PQC Foundation*
+
+### Added
+- Initial Dockerized WireGuard Hub-and-Spoke router with FastAPI Web Management UI, dynamic Spoke CRUD, zero-downtime `wg syncconf`, 256-bit PresharedKeys, and ML-KEM-1024 PQC TLS 1.3 reverse proxy.

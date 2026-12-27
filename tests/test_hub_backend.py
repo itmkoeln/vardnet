@@ -1,0 +1,466 @@
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "hub" / "app"))
+
+from gateway_manager import GatewayManager  # noqa: E402
+from ha_manager import HAManager  # noqa: E402
+from pqc_manager import CERT_ALGOS, KEM_PROFILES  # noqa: E402
+from sso_manager import SSOTokenManager, derive_spoke_sso_key, verify_password  # noqa: E402
+from storage import StateError, StateStore, classify_cidr  # noqa: E402
+from wg_manager import WireGuardManager, compute_link_metric, generate_keypair, generate_psk  # noqa: E402
+
+
+class TestWireGuardPQCHub(unittest.TestCase):
+    def _make_store(self, tmp_dir: Path) -> StateStore:
+        return StateStore(tmp_dir / "state.json", keypair_fn=generate_keypair, psk_fn=generate_psk)
+
+    def test_cidr_classification_ipv4_ula_gua(self) -> None:
+        self.assertEqual(classify_cidr("192.168.10.0/24"), "ipv4")
+        self.assertEqual(classify_cidr("fd00:10::/64"), "ipv6-ula")
+        self.assertEqual(classify_cidr("fc12:3456::/48"), "ipv6-ula")
+        self.assertEqual(classify_cidr("2001:db8:10::/64"), "ipv6-gua")
+        self.assertEqual(classify_cidr("2a01:4f8:1234::/48"), "ipv6-gua")
+
+    def test_dual_stack_spoke_creation_and_overlap_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            store = self._make_store(Path(td))
+            s1 = store.create_spoke(
+                {
+                    "name": "berlin",
+                    "lan_subnets": ["172.30.10.0/24", "fd00:10::/64", "2001:db8:10::/64"],
+                }
+            )
+            self.assertEqual(s1["tunnel_ip_v4"], "10.100.0.2")
+            self.assertEqual(s1["tunnel_ip_v6"], "fd10:100::2")
+
+            with self.assertRaises(StateError):
+                store.create_spoke({"name": "dup-v4", "lan_subnets": ["172.30.10.128/25"]})
+            with self.assertRaises(StateError):
+                store.create_spoke({"name": "dup-ula", "lan_subnets": ["fd00:10::/64"]})
+            with self.assertRaises(StateError):
+                store.create_spoke({"name": "dup-gua", "lan_subnets": ["2001:db8:10::/64"]})
+            with self.assertRaises(StateError):
+                store.create_spoke({"name": "dup-hub-v6", "lan_subnets": ["fd10:100::/64"]})
+
+            s2 = store.create_spoke(
+                {
+                    "name": "munich",
+                    "lan_subnets": ["172.30.20.0/24", "fd00:20::/64", "2001:db8:20::/64"],
+                }
+            )
+            self.assertEqual(s2["tunnel_ip_v4"], "10.100.0.3")
+            self.assertEqual(s2["tunnel_ip_v6"], "fd10:100::3")
+
+    def test_hub_and_spoke_dual_stack_config_rendering(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            store = self._make_store(tmp)
+            store.update_hub(
+                {
+                    "public_endpoint": "hub1.example.com",
+                    "failover_endpoints": ["hub2.example.com", "hub3.example.com"],
+                }
+            )
+            s1 = store.create_spoke(
+                {
+                    "name": "berlin",
+                    "lan_subnets": ["172.30.10.0/24", "fd00:10::/64", "2001:db8:10::/64"],
+                }
+            )
+            s2 = store.create_spoke(
+                {
+                    "name": "munich",
+                    "lan_subnets": ["172.30.20.0/24", "fd00:20::/64", "2001:db8:20::/64"],
+                }
+            )
+
+            mgr = WireGuardManager(config_dir=tmp / "wg")
+            snap = store.snapshot()
+
+            hub_conf = mgr.render_hub_config(snap)
+            self.assertIn("10.100.0.1/24, fd10:100::1/64", hub_conf)
+            self.assertIn("fd00:10::/64", hub_conf)
+            self.assertIn("2001:db8:20::/64", hub_conf)
+            self.assertIn("PresharedKey =", hub_conf)
+
+            berlin_conf = mgr.render_spoke_config(snap, s1["id"])
+            self.assertIn("Address = 10.100.0.2/24, fd10:100::2/64", berlin_conf)
+            self.assertIn("172.30.20.0/24", berlin_conf)
+            self.assertIn("fd00:20::/64", berlin_conf)
+            self.assertIn("2001:db8:20::/64", berlin_conf)
+            self.assertIn("ip6tables -A FORWARD", berlin_conf)
+            self.assertIn("Failover Hub #1 Endpoint: hub2.example.com:51820", berlin_conf)
+            self.assertIn("Failover Hub #2 Endpoint: hub3.example.com:51820", berlin_conf)
+
+            bundle = mgr.render_spoke_bundle(snap, s2["id"])
+            self.assertEqual(
+                bundle["hub_endpoints"],
+                ["hub1.example.com:51820", "hub2.example.com:51820", "hub3.example.com:51820"],
+            )
+
+    def test_selective_routing_matrix(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            store = self._make_store(tmp)
+            s1 = store.create_spoke({"name": "s1", "lan_subnets": ["192.168.1.0/24", "fd00:1::/64"]})
+            store.create_spoke({"name": "s2", "lan_subnets": ["192.168.2.0/24", "fd00:2::/64"]})
+            s3 = store.create_spoke(
+                {
+                    "name": "s3",
+                    "lan_subnets": ["192.168.3.0/24", "fd00:3::/64"],
+                    "route_to_all": False,
+                    "allowed_spokes": [s1["id"]],
+                }
+            )
+            mgr = WireGuardManager(config_dir=tmp / "wg")
+            conf_s3 = mgr.render_spoke_config(store.snapshot(), s3["id"])
+            self.assertIn("192.168.1.0/24", conf_s3)
+            self.assertIn("fd00:1::/64", conf_s3)
+            self.assertNotIn("192.168.2.0/24", conf_s3)
+            self.assertNotIn("fd00:2::/64", conf_s3)
+
+    def test_ha_state_sync_replication(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            primary = StateStore(tmp / "primary.json", generate_keypair, generate_psk)
+            standby = StateStore(tmp / "standby.json", generate_keypair, generate_psk)
+            primary.create_spoke(
+                {"name": "berlin", "lan_subnets": ["172.30.10.0/24", "2001:db8:10::/64"]}
+            )
+            self.assertTrue(standby.replace_from_sync(primary.snapshot()))
+            self.assertEqual(standby.get_hub()["public_key"], primary.get_hub()["public_key"])
+            self.assertEqual(len(standby.list_spokes()), 1)
+            self.assertFalse(standby.replace_from_sync(primary.snapshot()))
+
+    def test_pqc_profiles_cover_required_algorithms(self) -> None:
+        self.assertIn("MLKEM1024", KEM_PROFILES["mlkem1024-strict"])
+        self.assertIn("SecP384r1MLKEM1024", KEM_PROFILES["mlkem1024-strict"])
+        self.assertIn("MLKEM1024", KEM_PROFILES["pqc-full"])
+        self.assertIn("MLKEM768", KEM_PROFILES["pqc-full"])
+        self.assertIn("X25519MLKEM768", KEM_PROFILES["pqc-full"])
+        self.assertIn("ecdsa-p384", CERT_ALGOS)
+        self.assertIn("ml-dsa-87", CERT_ALGOS)
+
+    def test_three_node_ha_full_mesh_and_cascading_election(self) -> None:
+        peers_for_hub2 = [
+            {"node_id": "hub-1", "priority": 100, "wg_ip_v4": "10.250.0.1", "wg_ip_v6": "fd10:250::1", "endpoint": "h1:51821", "public_key": "PUB1"},
+            {"node_id": "hub-3", "priority": 80, "wg_ip_v4": "10.250.0.3", "wg_ip_v6": "fd10:250::3", "endpoint": "h3:51821", "public_key": "PUB3"},
+        ]
+        peers_for_hub3 = [
+            {"node_id": "hub-1", "priority": 100, "wg_ip_v4": "10.250.0.1", "wg_ip_v6": "fd10:250::1", "endpoint": "h1:51821", "public_key": "PUB1"},
+            {"node_id": "hub-2", "priority": 90, "wg_ip_v4": "10.250.0.2", "wg_ip_v6": "fd10:250::2", "endpoint": "h2:51821", "public_key": "PUB2"},
+        ]
+
+        hub2 = HAManager(
+            get_state_fn=lambda: {},
+            apply_sync_fn=lambda _: None,
+            on_role_change_fn=lambda _: None,
+            peers_override=peers_for_hub2,
+            role_override="standby",
+            priority_override=90,
+            node_id_override="hub-2",
+        )
+        hub3 = HAManager(
+            get_state_fn=lambda: {},
+            apply_sync_fn=lambda _: None,
+            on_role_change_fn=lambda _: None,
+            peers_override=peers_for_hub3,
+            role_override="standby",
+            priority_override=80,
+            node_id_override="hub-3",
+        )
+
+        # Full-mesh wg-ha config includes both peers
+        cfg2 = hub2.render_wg_ha_config()
+        self.assertIn("PublicKey = PUB1", cfg2)
+        self.assertIn("PublicKey = PUB3", cfg2)
+        self.assertEqual(hub2.status()["cluster_size"], 3)
+
+        # Both receive heartbeat from Hub-1 at t=1000
+        hub2.receive_sync({"node_id": "hub-1", "priority": 100, "is_active": True})
+        hub3.receive_sync({"node_id": "hub-1", "priority": 100, "is_active": True})
+        t_now = hub2.last_leader_heartbeat or 1000.0
+
+        # After Hub-1 fails (t + 9s): Hub-2 (prio 90, timeout 8s) becomes leader; Hub-3 (prio 80) stays follower
+        self.assertTrue(hub2.evaluate_election(now=t_now + 9.0))
+        self.assertTrue(hub2.is_config_leader)
+        self.assertFalse(hub3.evaluate_election(now=t_now + 9.0))
+        self.assertFalse(hub3.is_config_leader)
+
+        # Hub-2 syncs to Hub-3 -> Hub-3 stays follower
+        hub3.receive_sync({"node_id": "hub-2", "priority": 90, "is_active": True, "is_config_leader": True})
+        t_h2 = hub3.last_leader_heartbeat or t_now
+        self.assertFalse(hub3.evaluate_election(now=t_h2 + 5.0))
+
+        # Now Hub-2 ALSO fails (t_h2 + 12s): Hub-3 promotes to leader!
+        self.assertTrue(hub3.evaluate_election(now=t_h2 + 12.0))
+        self.assertTrue(hub3.is_config_leader)
+
+        # Hub-1 recovers and syncs -> Hub-3 gracefully steps down config leadership (auto-failback)
+        hub3.receive_sync({"node_id": "hub-1", "priority": 100, "is_active": True, "is_config_leader": True})
+        self.assertFalse(hub3.is_config_leader)
+
+    def test_active_active_cross_hub_transit_map(self) -> None:
+        peers = [
+            {"node_id": "hub-2", "priority": 90, "wg_ip_v4": "10.250.0.2", "wg_ip_v6": "fd10:250::2", "endpoint": "h2:51821", "public_key": "PUB2"},
+            {"node_id": "hub-3", "priority": 80, "wg_ip_v4": "10.250.0.3", "wg_ip_v6": "fd10:250::3", "endpoint": "h3:51821", "public_key": "PUB3"},
+        ]
+        hub1 = HAManager(
+            get_state_fn=lambda: {},
+            apply_sync_fn=lambda _: None,
+            on_role_change_fn=lambda _: None,
+            peers_override=peers,
+            role_override="primary",
+            priority_override=100,
+            node_id_override="hub-1",
+        )
+        hub1.ha_mode = "active-active"
+        hub1.local_online_spokes = ["spoke-berlin"]
+        hub1.receive_sync(
+            {"node_id": "hub-2", "priority": 90, "is_active": True, "is_config_leader": False, "online_spokes": ["spoke-munich"]}
+        )
+        hub1.receive_sync(
+            {"node_id": "hub-3", "priority": 80, "is_active": True, "is_config_leader": False, "online_spokes": ["spoke-frankfurt"]}
+        )
+
+        transit = hub1.get_remote_spoke_transit_map()
+        self.assertNotIn("spoke-berlin", transit)
+        self.assertEqual(transit["spoke-munich"]["via_v4"], "10.250.0.2")
+        self.assertEqual(transit["spoke-munich"]["via_v6"], "fd10:250::2")
+        self.assertEqual(transit["spoke-frankfurt"]["via_v4"], "10.250.0.3")
+
+    def test_speed_and_rtt_link_metric_calculation(self) -> None:
+        fast = compute_link_metric("online", rx_mbps=150.0, tx_mbps=90.0, rtt_ms=4.0)
+        slow = compute_link_metric("online", rx_mbps=2.0, tx_mbps=1.0, rtt_ms=45.0)
+        stale = compute_link_metric("stale", rx_mbps=1.0, tx_mbps=1.0, rtt_ms=70.0)
+        down = compute_link_metric("offline", rx_mbps=0.0, tx_mbps=0.0)
+
+        self.assertLess(fast["metric"], slow["metric"])
+        self.assertLess(slow["metric"], stale["metric"])
+        self.assertEqual(down["metric"], 999)
+        self.assertEqual(fast["tier"], "OPTIMAL")
+        self.assertEqual(down["tier"], "DOWN")
+        self.assertEqual(
+            WireGuardManager.parse_ping_rtt_ms("64 bytes from 10.100.0.2: icmp_seq=1 ttl=64 time=3.47 ms"),
+            3.47,
+        )
+        self.assertIsNone(WireGuardManager.parse_ping_rtt_ms("100% packet loss"))
+
+    def test_openvpn_and_softether_cross_protocol_routing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            store = self._make_store(tmp)
+            s1 = store.create_spoke(
+                {
+                    "name": "berlin",
+                    "lan_subnets": ["172.30.10.0/24", "fd00:10::/64", "2001:db8:10::/64"],
+                }
+            )
+            store.update_openvpn({"enabled": True, "port": 1194})
+            store.update_softether({"enabled": True, "port": 5555, "virtual_hub": "CORP_HUB"})
+            store.add_openvpn_client("laptop-alice")
+            store.add_softether_user("bob", "StrongPass2026!")
+
+            snap = store.snapshot()
+            wg_mgr = WireGuardManager(config_dir=tmp / "wg")
+            gw_mgr = GatewayManager(base_dir=tmp / "gw")
+
+            # Spoke wg0.conf must automatically include OpenVPN + SoftEther IPv4 & IPv6 client pools
+            spoke_conf = wg_mgr.render_spoke_config(snap, s1["id"])
+            self.assertIn("10.110.0.0/24", spoke_conf)
+            self.assertIn("fd10:110::/64", spoke_conf)
+            self.assertIn("10.120.0.0/24", spoke_conf)
+            self.assertIn("fd10:120::/64", spoke_conf)
+
+            # OpenVPN server config must push Berlin IPv4, IPv6 ULA/GUA, and SoftEther subnets
+            ovpn_srv = gw_mgr.render_ovpn_server_config(snap)
+            self.assertIn('push "route 172.30.10.0 255.255.255.0"', ovpn_srv)
+            self.assertIn('push "route-ipv6 fd00:10::/64"', ovpn_srv)
+            self.assertIn('push "route-ipv6 2001:db8:10::/64"', ovpn_srv)
+            self.assertIn('push "route 10.120.0.0 255.255.255.0"', ovpn_srv)
+
+            # OpenVPN client .ovpn profile contains embedded certs & tls-crypt
+            ovpn_client = gw_mgr.render_ovpn_client_profile(snap, "laptop-alice")
+            self.assertIn("<ca>", ovpn_client)
+            self.assertIn("<tls-crypt>", ovpn_client)
+
+            # SoftEther profile guide contains Virtual Hub & user info
+            se_guide = gw_mgr.render_softether_client_guide(snap, "bob", "StrongPass2026!")
+            self.assertIn("CORP_HUB", se_guide)
+            self.assertIn("bob", se_guide)
+
+    def test_full_config_and_gateway_import_export(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            src_store = StateStore(tmp / "src.json", generate_keypair, generate_psk)
+            src_store.update_hub({"public_endpoint": "retkerno1.example.com", "failover_endpoints": ["retkerno2.example.com"]})
+            src_store.create_spoke({"name": "berlin", "lan_subnets": ["172.30.10.0/24", "fd00:10::/64"]})
+            src_store.update_openvpn({"enabled": True, "port": 1195, "subnet_v4": "10.111.0.0/24"})
+            src_store.add_openvpn_client("alice")
+            src_store.update_softether({"enabled": True, "port": 5556, "virtual_hub": "RET_HUB"})
+            src_store.add_softether_user("carol", "Secret2026!")
+
+            exported = src_store.snapshot()
+
+            # Import full bundle into a brand-new Hub store
+            dst_store = StateStore(tmp / "dst.json", generate_keypair, generate_psk)
+            res = dst_store.import_bundle(exported)
+            self.assertEqual(set(res["imported_sections"]), {"hub", "spokes", "direct_links", "openvpn", "softether", "sso"})
+            self.assertEqual(dst_store.get_hub()["public_endpoint"], "retkerno1.example.com")
+            self.assertEqual(len(dst_store.list_spokes()), 1)
+            self.assertEqual(dst_store.get_gateways()["openvpn"]["port"], 1195)
+            self.assertEqual(dst_store.get_gateways()["softether"]["virtual_hub"], "RET_HUB")
+
+            # Raw OpenVPN .conf parser & SoftEther text parser
+            gw_mgr = GatewayManager(base_dir=tmp / "gw")
+            ovpn_parsed = gw_mgr.parse_openvpn_import("port 1196\nproto tcp\nserver 10.115.0.0 255.255.255.0\nserver-ipv6 fd10:115::/64\n")
+            self.assertEqual(ovpn_parsed["port"], 1196)
+            self.assertEqual(ovpn_parsed["protocol"], "tcp")
+            self.assertEqual(ovpn_parsed["subnet_v4"], "10.115.0.0/24")
+            self.assertEqual(ovpn_parsed["subnet_v6"], "fd10:115::/64")
+
+            se_parsed = gw_mgr.parse_softether_import("Virtual Hub : IMPORTED_HUB\nPort : 5557\n")
+            self.assertEqual(se_parsed["virtual_hub"], "IMPORTED_HUB")
+            self.assertEqual(se_parsed["port"], 5557)
+
+    def test_hub_to_hub_sso_sync_and_spoke_sso_with_replay_protection(self) -> None:
+        import importlib.util
+
+        def _load_mod(name: str, path: Path):
+            spec = importlib.util.spec_from_file_location(name, str(path))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)  # type: ignore[union-attr]
+            return mod
+
+        spoke_sso_mod = _load_mod("spoke_sso_manager", ROOT / "spoke" / "app" / "sso_manager.py")
+        spoke_gw_mod = _load_mod("spoke_gateway_manager", ROOT / "spoke" / "app" / "gateway_manager.py")
+        SpokeSSOVerifier = spoke_sso_mod.SpokeSSOVerifier
+        SpokeGatewayManager = spoke_gw_mod.SpokeGatewayManager
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            hub1_store = StateStore(tmp / "h1.json", generate_keypair, generate_psk)
+            hub2_store = StateStore(tmp / "h2.json", generate_keypair, generate_psk)
+
+            # Add operator user on Hub-1 and create a Spoke
+            hub1_store.add_sso_user("ops-anna", "UltraSecret2026!", role="operator")
+            spoke = hub1_store.create_spoke({"name": "berlin", "lan_subnets": ["172.30.10.0/24", "fd00:10::/64"]})
+
+            # Sync Hub-1 -> Hub-2 (as wg-ha does)
+            self.assertTrue(hub2_store.replace_from_sync(hub1_store.snapshot()))
+            self.assertEqual(hub1_store.get_sso()["signing_key"], hub2_store.get_sso()["signing_key"])
+
+            # Verify synced PBKDF2 user login works on Hub-2
+            anna = next(u for u in hub2_store.get_sso()["users"] if u["username"] == "ops-anna")
+            self.assertTrue(verify_password("UltraSecret2026!", anna["password_hash"]))
+
+            # 1. Hub-1 issues one-time Hub-SSO ticket for Hub-2 -> Hub-2 verifies & blocks replay
+            hub1_sso = SSOTokenManager()
+            hub2_sso = SSOTokenManager()
+            hub_tok = hub1_sso.issue_token(
+                signing_key=hub1_store.get_sso()["signing_key"],
+                username="ops-anna",
+                role="operator",
+                issuer="hub-1",
+                audience="hub-2",
+                ttl_sec=60,
+            )
+            claims = hub2_sso.verify_token(hub_tok, hub2_store.get_sso()["signing_key"], expected_audience="hub-2")
+            self.assertEqual(claims["sub"], "ops-anna")
+            with self.assertRaises(ValueError):
+                hub2_sso.verify_token(hub_tok, hub2_store.get_sso()["signing_key"], expected_audience="hub-2")
+
+            # 2. Spoke SSO: Hub derives per-Spoke key in bundle -> Spoke verifies & blocks wrong audience / replay
+            wg_mgr = WireGuardManager(config_dir=tmp / "wg")
+            bundle = wg_mgr.render_spoke_bundle(hub1_store.snapshot(), spoke["id"])
+            spoke_key = bundle["sso"]["shared_key"]
+            self.assertEqual(spoke_key, derive_spoke_sso_key(hub1_store.get_sso()["signing_key"], spoke["id"]))
+
+            spoke_tok = hub1_sso.issue_token(
+                signing_key=spoke_key,
+                username="ops-anna",
+                role="operator",
+                issuer="hub-1",
+                audience=spoke["id"],
+            )
+            sp_verifier = SpokeSSOVerifier()
+            sp_claims = sp_verifier.verify_token(spoke_tok, spoke_key, expected_audiences=(spoke["id"], "berlin"))
+            self.assertEqual(sp_claims["sub"], "ops-anna")
+            with self.assertRaises(ValueError):
+                sp_verifier.verify_token(spoke_tok, spoke_key, expected_audiences=(spoke["id"], "berlin"))
+
+            # 3. Spoke OpenVPN & SoftEther gateways
+            sp_gw = SpokeGatewayManager(base_dir=tmp / "sp_gw")
+            gws = {
+                "openvpn": {"enabled": True, "port": 1194, "protocol": "udp", "subnet_v4": "10.200.0.0/24", "subnet_v6": "fd20:100::/64", "clients": []},
+                "softether": {"enabled": True, "port": 5555, "virtual_hub": "SPOKE_BERLIN", "subnet_v4": "10.210.0.0/24", "subnet_v6": "fd20:200::/64", "enable_openvpn_clone": True, "enable_sstp": True, "enable_l2tp": False, "users": []},
+            }
+            ovpn_srv = sp_gw.render_ovpn_server_config(gws, ["10.100.0.0/24", "fd00:20::/64"])
+            self.assertIn('push "route 10.100.0.0 255.255.255.0"', ovpn_srv)
+            self.assertIn('push "route-ipv6 fd00:20::/64"', ovpn_srv)
+            ovpn_cli = sp_gw.render_ovpn_client_profile(gws, "berlin.example.com", "field-tech")
+            self.assertIn("remote berlin.example.com 1194", ovpn_cli)
+            self.assertIn("<tls-crypt>", ovpn_cli)
+            se_txt = sp_gw.render_softether_guide(gws, "berlin.example.com", "tech1", "Pass2026!")
+            self.assertIn("SPOKE_BERLIN", se_txt)
+
+    def test_optional_direct_spoke_to_spoke_links_and_bundle_export(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            store = self._make_store(tmp)
+            s1 = store.create_spoke({"name": "dc-rack-a", "lan_subnets": ["172.30.10.0/24", "fd00:10::/64"]})
+            s2 = store.create_spoke({"name": "dc-rack-b", "lan_subnets": ["172.30.20.0/24", "fd00:20::/64"]})
+
+            # Optional by default: empty
+            self.assertEqual(store.list_direct_links(), [])
+
+            dl = store.create_direct_link(
+                {
+                    "spoke_a_id": s1["id"],
+                    "spoke_b_id": s2["id"],
+                    "endpoint_a": "192.168.10.11:51822",
+                    "endpoint_b": "192.168.10.12:51822",
+                    "site_label": "DC-Frankfurt-Rack4",
+                    "metric_direct": 50,
+                    "metric_hub_failover": 200,
+                    "failover_via_hub": True,
+                }
+            )
+            self.assertEqual(dl["direct_ip_a_v4"], "10.220.0.1")
+            self.assertEqual(dl["direct_ip_b_v4"], "10.220.0.2")
+            self.assertTrue(dl["failover_via_hub"])
+
+            # Duplicate pair must be rejected
+            with self.assertRaises(StateError):
+                store.create_direct_link(
+                    {
+                        "spoke_a_id": s2["id"],
+                        "spoke_b_id": s1["id"],
+                        "endpoint_a": "192.168.10.12:51822",
+                        "endpoint_b": "192.168.10.11:51822",
+                    }
+                )
+
+            # Spoke bundle for s1 includes partner s2 details & LAN subnets
+            wg_mgr = WireGuardManager(config_dir=tmp / "wg")
+            b1 = wg_mgr.render_spoke_bundle(store.snapshot(), s1["id"])
+            self.assertEqual(len(b1["direct_links"]), 1)
+            self.assertEqual(b1["direct_links"][0]["partner_spoke_id"], s2["id"])
+            self.assertEqual(b1["direct_links"][0]["partner_endpoint"], "192.168.10.12:51822")
+            self.assertIn("172.30.20.0/24", b1["direct_links"][0]["partner_lan_subnets"])
+
+            # Toggle off & delete
+            updated = store.update_direct_link(dl["id"], {"enabled": False})
+            self.assertFalse(updated["enabled"])
+            self.assertTrue(store.delete_direct_link(dl["id"]))
+            self.assertEqual(store.list_direct_links(), [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

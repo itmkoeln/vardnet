@@ -1,0 +1,276 @@
+services:
+  # ===========================================================================
+  # HA HUB #1 — PRIMARY (Priority 100 · Ubuntu 26.04 · Dual-Stack · PQC :8443)
+  # ===========================================================================
+  wg-hub:
+    build:
+      context: ./hub
+      dockerfile: Dockerfile
+    image: wg-hub-spoke-pqc-hub:latest
+    container_name: wg-hub
+    restart: unless-stopped
+    cap_add: [NET_ADMIN, SYS_MODULE]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    environment:
+      - ADMIN_USER=${ADMIN_USER:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-ChangeMePQC2026!}
+      - WG_HUB_ENDPOINT=${WG_HUB_ENDPOINT:-wg-hub}
+      - WG_HUB_FAILOVER_ENDPOINTS=${WG_HUB_FAILOVER_ENDPOINTS:-wg-hub-2,wg-hub-3}
+      - WG_LISTEN_PORT=${WG_LISTEN_PORT:-51820}
+      - WG_HUB_SUBNET_V4=${WG_HUB_SUBNET_V4:-10.100.0.0/24}
+      - WG_HUB_SUBNET_V6=${WG_HUB_SUBNET_V6:-fd10:100::/64}
+      - PQC_MODE=${PQC_MODE:-pqc-full}
+      - PQC_CERT_ALGO=${PQC_CERT_ALGO:-ecdsa-p384}
+      - SEED_DEMO_SPOKES=${SEED_DEMO_SPOKES:-true}
+      - EXPORT_SPOKE_CONFIGS=true
+      # N-Node HA Full-Mesh (`wg-ha`)
+      - HA_ROLE=primary
+      - HA_MODE=${HA_MODE:-active-active}
+      - HA_NODE_ID=hub-1
+      - HA_PRIORITY=100
+      - HA_WG_INTERFACE=wg-ha
+      - HA_WG_LISTEN_PORT=51821
+      - HA_WG_LOCAL_IP_V4=10.250.0.1/24
+      - HA_WG_LOCAL_IP_V6=fd10:250::1/64
+      - HA_WG_PRIVATE_KEY=${HA_HUB1_PRIV:-IXDN3lgMu9TegDj6TlBkY1eEXMddBCWEFf7ggJZI24g=}
+      - HA_WG_PSK=${HA_PSK:-hR6YiSFUdRI5pQMnv9zIAcptCDrnH+TvVAnOUvN2za8=}
+      - HA_SYNC_TOKEN=${HA_SYNC_TOKEN:-ReplaceWithStrongHASyncToken2026!}
+      - HA_HEARTBEAT_INTERVAL=2
+      - HA_FAILOVER_TIMEOUT=7
+      - 'HA_PEERS_JSON=[{"node_id":"hub-2","priority":90,"wg_ip_v4":"10.250.0.2","wg_ip_v6":"fd10:250::2","endpoint":"wg-hub-2:51821","public_key":"AX4luiBX9oL3WkXMuXMGxIGcTXhPz4kSFj2gWwx0nAc="},{"node_id":"hub-3","priority":80,"wg_ip_v4":"10.250.0.3","wg_ip_v6":"fd10:250::3","endpoint":"wg-hub-3:51821","public_key":"07zbkmEWdbnHJKRXqRL2sjPsURXcbto0u3Z9t/flvwo="}]'
+    ports:
+      - "51820:51820/udp"
+      - "51821:51821/udp"
+      - "8443:8443/tcp"
+      - "1194:1194/udp"
+      - "5555:5555/tcp"
+    volumes:
+      - hub-1-data:/data
+      - spoke-bootstrap:/data/spoke-configs
+    networks:
+      wan-net:
+        ipv4_address: 172.30.0.10
+        ipv6_address: fd00:ff::10
+
+  # ===========================================================================
+  # HA HUB #2 — STANDBY (Priority 90 · Deploy locally or on Host B · PQC :8445)
+  # ===========================================================================
+  wg-hub-2:
+    profiles: ["ha", "demo"]
+    build:
+      context: ./hub
+      dockerfile: Dockerfile
+    image: wg-hub-spoke-pqc-hub:latest
+    container_name: wg-hub-2
+    restart: unless-stopped
+    cap_add: [NET_ADMIN, SYS_MODULE]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    environment:
+      - ADMIN_USER=${ADMIN_USER:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-ChangeMePQC2026!}
+      - WG_HUB_ENDPOINT=${WG_HUB_ENDPOINT:-wg-hub}
+      - WG_HUB_FAILOVER_ENDPOINTS=${WG_HUB_FAILOVER_ENDPOINTS:-wg-hub-2,wg-hub-3}
+      - WG_LISTEN_PORT=${WG_LISTEN_PORT:-51820}
+      - PQC_MODE=${PQC_MODE:-pqc-full}
+      - PQC_CERT_ALGO=${PQC_CERT_ALGO:-ecdsa-p384}
+      - SEED_DEMO_SPOKES=false
+      - EXPORT_SPOKE_CONFIGS=false
+      - HA_ROLE=standby
+      - HA_MODE=${HA_MODE:-active-active}
+      - HA_NODE_ID=hub-2
+      - HA_PRIORITY=90
+      - HA_WG_INTERFACE=wg-ha
+      - HA_WG_LISTEN_PORT=51821
+      - HA_WG_LOCAL_IP_V4=10.250.0.2/24
+      - HA_WG_LOCAL_IP_V6=fd10:250::2/64
+      - HA_WG_PRIVATE_KEY=${HA_HUB2_PRIV:-qbgI0NDsx4893bAObgNt3I5LVMq0pXocZzXqDPb6dkk=}
+      - HA_WG_PSK=${HA_PSK:-hR6YiSFUdRI5pQMnv9zIAcptCDrnH+TvVAnOUvN2za8=}
+      - HA_SYNC_TOKEN=${HA_SYNC_TOKEN:-ReplaceWithStrongHASyncToken2026!}
+      - HA_HEARTBEAT_INTERVAL=2
+      - HA_FAILOVER_TIMEOUT=7
+      - HA_AUTO_FAILBACK=true
+      - 'HA_PEERS_JSON=[{"node_id":"hub-1","priority":100,"wg_ip_v4":"10.250.0.1","wg_ip_v6":"fd10:250::1","endpoint":"wg-hub:51821","public_key":"k5SEj2UPTL3PFfniC6GQ9hlVZEJPlkhwV0I7I8LpKG0="},{"node_id":"hub-3","priority":80,"wg_ip_v4":"10.250.0.3","wg_ip_v6":"fd10:250::3","endpoint":"wg-hub-3:51821","public_key":"07zbkmEWdbnHJKRXqRL2sjPsURXcbto0u3Z9t/flvwo="}]'
+    ports:
+      - "51822:51820/udp"
+      - "51823:51821/udp"
+      - "8445:8443/tcp"
+    volumes:
+      - hub-2-data:/data
+    networks:
+      wan-net:
+        ipv4_address: 172.30.0.11
+        ipv6_address: fd00:ff::11
+
+  # ===========================================================================
+  # HA HUB #3 — STANDBY (Priority 80 · Deploy locally or on Host C · PQC :8448)
+  # Add Hub #4, #5, ... identically with descending HA_PRIORITY & HA_PEERS_JSON
+  # ===========================================================================
+  wg-hub-3:
+    profiles: ["ha", "demo"]
+    build:
+      context: ./hub
+      dockerfile: Dockerfile
+    image: wg-hub-spoke-pqc-hub:latest
+    container_name: wg-hub-3
+    restart: unless-stopped
+    cap_add: [NET_ADMIN, SYS_MODULE]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    environment:
+      - ADMIN_USER=${ADMIN_USER:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-ChangeMePQC2026!}
+      - WG_HUB_ENDPOINT=${WG_HUB_ENDPOINT:-wg-hub}
+      - WG_HUB_FAILOVER_ENDPOINTS=${WG_HUB_FAILOVER_ENDPOINTS:-wg-hub-2,wg-hub-3}
+      - WG_LISTEN_PORT=${WG_LISTEN_PORT:-51820}
+      - PQC_MODE=${PQC_MODE:-pqc-full}
+      - PQC_CERT_ALGO=${PQC_CERT_ALGO:-ecdsa-p384}
+      - SEED_DEMO_SPOKES=false
+      - EXPORT_SPOKE_CONFIGS=false
+      - HA_ROLE=standby
+      - HA_MODE=${HA_MODE:-active-active}
+      - HA_NODE_ID=hub-3
+      - HA_PRIORITY=80
+      - HA_WG_INTERFACE=wg-ha
+      - HA_WG_LISTEN_PORT=51821
+      - HA_WG_LOCAL_IP_V4=10.250.0.3/24
+      - HA_WG_LOCAL_IP_V6=fd10:250::3/64
+      - HA_WG_PRIVATE_KEY=${HA_HUB3_PRIV:-GNYDW0Vw8Tghzfx0K9ZOdb9jwhida8wU8Bpx9KUbybY=}
+      - HA_WG_PSK=${HA_PSK:-hR6YiSFUdRI5pQMnv9zIAcptCDrnH+TvVAnOUvN2za8=}
+      - HA_SYNC_TOKEN=${HA_SYNC_TOKEN:-ReplaceWithStrongHASyncToken2026!}
+      - HA_HEARTBEAT_INTERVAL=2
+      - HA_FAILOVER_TIMEOUT=7
+      - HA_AUTO_FAILBACK=true
+      - 'HA_PEERS_JSON=[{"node_id":"hub-1","priority":100,"wg_ip_v4":"10.250.0.1","wg_ip_v6":"fd10:250::1","endpoint":"wg-hub:51821","public_key":"k5SEj2UPTL3PFfniC6GQ9hlVZEJPlkhwV0I7I8LpKG0="},{"node_id":"hub-2","priority":90,"wg_ip_v4":"10.250.0.2","wg_ip_v6":"fd10:250::2","endpoint":"wg-hub-2:51821","public_key":"AX4luiBX9oL3WkXMuXMGxIGcTXhPz4kSFj2gWwx0nAc="}]'
+    ports:
+      - "51824:51820/udp"
+      - "51825:51821/udp"
+      - "8448:8443/tcp"
+    volumes:
+      - hub-3-data:/data
+    networks:
+      wan-net:
+        ipv4_address: 172.30.0.12
+        ipv6_address: fd00:ff::12
+
+  # ===========================================================================
+  # DEMO SPOKE 1: BERLIN (Ubuntu 26.04 · Web UI :8446 · V4 + IPv6 ULA & GUA LAN)
+  # ===========================================================================
+  spoke-berlin:
+    profiles: ["demo"]
+    build:
+      context: ./spoke
+      dockerfile: Dockerfile
+    image: wg-hub-spoke-pqc-spoke:latest
+    container_name: spoke-berlin
+    depends_on: [wg-hub]
+    cap_add: [NET_ADMIN, SYS_MODULE]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    environment:
+      - SPOKE_NAME=spoke-berlin
+      - SPOKE_ADMIN_PASSWORD=${SPOKE_ADMIN_PASSWORD:-ChangeMeSpoke2026!}
+      - PQC_MODE=${PQC_MODE:-pqc-full}
+      - PQC_CERT_ALGO=${PQC_CERT_ALGO:-ecdsa-p384}
+      - LAN_INTERFACE=eth0
+      - ENABLE_NAT=false
+      - HUB_ENDPOINTS=wg-hub:51820,wg-hub-2:51820,wg-hub-3:51820
+      - HUB_PROBE_IP_V4=10.100.0.1
+      - HUB_PROBE_IP_V6=fd10:100::1
+      - AUTO_FAILOVER=true
+      - FAILOVER_THRESHOLD=2
+      - SPOKE_EXTRA_ADDRS=172.30.10.1/24,fd00:10::1/64,2001:db8:10::1/64
+    ports:
+      - "8446:8444/tcp"
+    volumes:
+      - spoke-berlin-data:/data
+      - spoke-bootstrap:/spoke-bootstrap:ro
+    networks:
+      wan-net:
+        ipv4_address: 172.30.0.21
+        ipv6_address: fd00:ff::21
+
+  # ===========================================================================
+  # DEMO SPOKE 2: MUNICH (Ubuntu 26.04 · Web UI :8447 · V4 + IPv6 ULA & GUA LAN)
+  # ===========================================================================
+  spoke-munich:
+    profiles: ["demo"]
+    build:
+      context: ./spoke
+      dockerfile: Dockerfile
+    image: wg-hub-spoke-pqc-spoke:latest
+    container_name: spoke-munich
+    depends_on: [wg-hub]
+    cap_add: [NET_ADMIN, SYS_MODULE]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    environment:
+      - SPOKE_NAME=spoke-munich
+      - SPOKE_ADMIN_PASSWORD=${SPOKE_ADMIN_PASSWORD:-ChangeMeSpoke2026!}
+      - PQC_MODE=${PQC_MODE:-pqc-full}
+      - PQC_CERT_ALGO=${PQC_CERT_ALGO:-ecdsa-p384}
+      - LAN_INTERFACE=eth0
+      - ENABLE_NAT=false
+      - HUB_ENDPOINTS=wg-hub:51820,wg-hub-2:51820,wg-hub-3:51820
+      - HUB_PROBE_IP_V4=10.100.0.1
+      - HUB_PROBE_IP_V6=fd10:100::1
+      - AUTO_FAILOVER=true
+      - FAILOVER_THRESHOLD=2
+      - SPOKE_EXTRA_ADDRS=172.30.20.1/24,fd00:20::1/64,2001:db8:20::1/64
+    ports:
+      - "8447:8444/tcp"
+    volumes:
+      - spoke-munich-data:/data
+      - spoke-bootstrap:/spoke-bootstrap:ro
+    networks:
+      wan-net:
+        ipv4_address: 172.30.0.22
+        ipv6_address: fd00:ff::22
+
+networks:
+  wan-net:
+    driver: bridge
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+        - subnet: fd00:ff::/64
+
+volumes:
+  hub-1-data:
+  hub-2-data:
+  hub-3-data:
+  spoke-berlin-data:
+  spoke-munich-data:
+  spoke-bootstrap:

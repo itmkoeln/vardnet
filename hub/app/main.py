@@ -1,0 +1,1128 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from pydantic import BaseModel, Field
+
+from gateway_manager import GatewayManager
+from ha_manager import HAManager
+from pqc_manager import apply_pqc_settings, get_current_pqc_config
+from sso_manager import SSOTokenManager, derive_spoke_sso_key, verify_password
+from storage import StateError, StateStore, classify_cidr
+from wg_manager import WireGuardManager, generate_keypair, generate_psk, spokes_can_communicate
+
+DATA_PATH = Path(os.getenv("STATE_FILE", "/data/state.json"))
+WG_CONFIG_DIR = Path(os.getenv("WG_CONFIG_DIR", "/etc/wireguard"))
+ADMIN_USER = os.getenv("ADMIN_USER", "admin")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "ChangeMePQC2026!")
+SESSION_SECRET = os.getenv("SESSION_SECRET") or hashlib.sha256(
+    (ADMIN_PASSWORD + ":wg-pqc-hub").encode("utf-8")
+).hexdigest()
+SESSION_COOKIE = "wg_pqc_session"
+SESSION_MAX_AGE = 60 * 60 * 12
+
+serializer = URLSafeTimedSerializer(SESSION_SECRET, salt="wg-hub-auth")
+store = StateStore(DATA_PATH, keypair_fn=generate_keypair, psk_fn=generate_psk)
+wg_mgr = WireGuardManager(config_dir=WG_CONFIG_DIR)
+gw_mgr = GatewayManager(base_dir=DATA_PATH.parent / "gateways")
+sso_mgr = SSOTokenManager()
+
+
+def _sync_wireguard(activate: bool | None = None) -> None:
+    snap = store.snapshot()
+    prev_v4, prev_v6 = store.get_managed_routes()
+    should_activate = ha_mgr.is_active if activate is None else activate
+    transit_map = ha_mgr.get_remote_spoke_transit_map()
+    act_v4, act_v6 = wg_mgr.apply_state(
+        snap,
+        prev_v4,
+        prev_v6,
+        activate_interface=should_activate,
+        remote_transit_map=transit_map,
+    )
+    store.set_managed_routes(act_v4, act_v6)
+    gw_mgr.apply_gateways(snap, is_hub_active=should_activate)
+
+
+def _apply_ha_sync(incoming_state: dict[str, Any]) -> None:
+    changed = store.replace_from_sync(incoming_state)
+    if changed:
+        _sync_wireguard()
+
+
+def _get_local_online_spokes() -> dict[str, int]:
+    hub = store.get_hub()
+    spokes = store.list_spokes()
+    tel = wg_mgr.get_peer_telemetry(hub["interface"])
+    return {
+        s["id"]: int(tel[s["public_key"]]["latest_handshake"])
+        for s in spokes
+        if tel.get(s["public_key"], {}).get("status") == "online"
+        and tel[s["public_key"]].get("latest_handshake", 0) > 0
+    }
+
+
+ha_mgr = HAManager(
+    get_state_fn=store.snapshot,
+    apply_sync_fn=_apply_ha_sync,
+    on_role_change_fn=lambda active: _sync_wireguard(activate=active),
+    get_online_spokes_fn=_get_local_online_spokes,
+    on_transit_change_fn=lambda: _sync_wireguard(),
+)
+
+
+def _seed_demo_spokes_if_requested() -> None:
+    if os.getenv("SEED_DEMO_SPOKES", "false").lower() != "true":
+        return
+    if store.list_spokes():
+        return
+    store.create_spoke(
+        {
+            "name": "spoke-berlin",
+            "description": "Standort Berlin — IPv4 + IPv6 ULA & GUA",
+            "tunnel_ip_v4": "10.100.0.2",
+            "tunnel_ip_v6": "fd10:100::2",
+            "lan_subnets": [
+                "172.30.10.0/24",
+                "fd00:10::/64",
+                "2001:db8:10::/64",
+            ],
+            "enabled": True,
+            "route_to_all": True,
+            "nat_masquerade": False,
+            "lan_interface": "eth0",
+            "persistent_keepalive": 5,
+            "webui_url": "https://localhost:8446",
+        }
+    )
+    store.create_spoke(
+        {
+            "name": "spoke-munich",
+            "description": "Standort München — IPv4 + IPv6 ULA & GUA",
+            "tunnel_ip_v4": "10.100.0.3",
+            "tunnel_ip_v6": "fd10:100::3",
+            "lan_subnets": [
+                "172.30.20.0/24",
+                "fd00:20::/64",
+                "2001:db8:20::/64",
+            ],
+            "enabled": True,
+            "route_to_all": True,
+            "nat_masquerade": False,
+            "lan_interface": "eth0",
+            "persistent_keepalive": 5,
+            "webui_url": "https://localhost:8447",
+        }
+    )
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if ha_mgr.configured_role != "standby":
+        _seed_demo_spokes_if_requested()
+    _sync_wireguard()
+    ha_mgr.start()
+    yield
+    await ha_mgr.stop()
+
+
+app = FastAPI(
+    title="Vard网 (VardNet) — Dual-Stack Hub-and-Spoke PQC Console",
+    version="2026.5.1.0",
+    lifespan=lifespan,
+)
+
+
+# ---------------------------------------------------------------------------
+# Auth helpers
+# ---------------------------------------------------------------------------
+def _verify_session(request: Request) -> dict[str, str]:
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Nicht angemeldet.")
+    try:
+        data = serializer.loads(token, max_age=SESSION_MAX_AGE)
+        return {"user": str(data.get("user", ADMIN_USER)), "role": str(data.get("role", "admin"))}
+    except (BadSignature, SignatureExpired) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Sitzung abgelaufen."
+        ) from exc
+
+
+def _require_operator(session: dict[str, str] = Depends(_verify_session)) -> dict[str, str]:
+    if session.get("role") not in ("admin", "operator"):
+        raise HTTPException(status_code=403, detail="Keine Schreibberechtigung (Viewer-Rolle).")
+    return session
+
+
+def _require_admin(session: dict[str, str] = Depends(_verify_session)) -> dict[str, str]:
+    if session.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin-Berechtigung erforderlich.")
+    return session
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class HubUpdateRequest(BaseModel):
+    public_endpoint: str | None = None
+    failover_endpoint: str | None = None
+    failover_endpoints: list[str] | None = None
+    listen_port: int | None = None
+    mtu: int | None = None
+    dns: str | None = None
+
+
+class PQCUpdateRequest(BaseModel):
+    mode: str | None = None
+    cert_algo: str | None = None
+
+
+class OpenVPNUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    port: int | None = None
+    protocol: str | None = None
+    subnet_v4: str | None = None
+    subnet_v6: str | None = None
+
+
+class OpenVPNClientCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+
+
+class SoftEtherUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    port: int | None = None
+    virtual_hub: str | None = None
+    subnet_v4: str | None = None
+    subnet_v6: str | None = None
+    enable_openvpn_clone: bool | None = None
+    enable_sstp: bool | None = None
+    enable_l2tp: bool | None = None
+
+
+class SoftEtherUserCreateRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=4, max_length=128)
+
+
+class HubConfigImportRequest(BaseModel):
+    bundle: dict[str, Any]
+    include_hub: bool = True
+    include_spokes: bool = True
+    include_openvpn: bool = True
+    include_softether: bool = True
+    include_sso: bool = True
+    include_pqc: bool = True
+
+
+class RawTextImportRequest(BaseModel):
+    content: str = Field(..., min_length=1)
+
+
+class SSOUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    allow_hub_sso: bool | None = None
+    allow_spoke_sso: bool | None = None
+    token_ttl_sec: int | None = None
+    hub_webui_urls: dict[str, str] | None = None
+
+
+class SSOUserCreateRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=4, max_length=128)
+    role: str = "operator"
+
+
+class SSOIssueRequest(BaseModel):
+    target_type: str = Field(..., pattern="^(hub|spoke)$")
+    target_id: str = Field(..., min_length=1, max_length=64)
+    target_url: str | None = None
+
+
+class DirectLinkCreateRequest(BaseModel):
+    name: str = ""
+    site_label: str = ""
+    spoke_a_id: str
+    spoke_b_id: str
+    endpoint_a: str
+    endpoint_b: str
+    listen_port: int = 51822
+    metric_direct: int = 50
+    metric_hub_failover: int = 200
+    failover_via_hub: bool = True
+    enabled: bool = True
+
+
+class DirectLinkUpdateRequest(BaseModel):
+    name: str | None = None
+    site_label: str | None = None
+    endpoint_a: str | None = None
+    endpoint_b: str | None = None
+    listen_port: int | None = None
+    metric_direct: int | None = None
+    metric_hub_failover: int | None = None
+    failover_via_hub: bool | None = None
+    enabled: bool | None = None
+
+
+class SpokeCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    description: str = ""
+    tunnel_ip_v4: str | None = None
+    tunnel_ip_v6: str | None = None
+    lan_subnets: list[str] = Field(default_factory=list)
+    enabled: bool = True
+    route_to_all: bool = True
+    allowed_spokes: list[str] = Field(default_factory=list)
+    nat_masquerade: bool = False
+    lan_interface: str = "eth0"
+    persistent_keepalive: int = 25
+    webui_url: str = ""
+
+
+class SpokeUpdateRequest(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    tunnel_ip_v4: str | None = None
+    tunnel_ip_v6: str | None = None
+    lan_subnets: list[str] | None = None
+    enabled: bool | None = None
+    route_to_all: bool | None = None
+    allowed_spokes: list[str] | None = None
+    nat_masquerade: bool | None = None
+    lan_interface: str | None = None
+    persistent_keepalive: int | None = None
+    webui_url: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Auth Endpoints
+# ---------------------------------------------------------------------------
+def _set_session_cookie(response: Response, username: str, role: str = "admin") -> None:
+    token = serializer.dumps({"user": username, "role": role, "nonce": secrets.token_hex(8)})
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=os.getenv("COOKIE_SECURE", "true").lower() == "true",
+        max_age=SESSION_MAX_AGE,
+    )
+
+
+def _sanitized_sso() -> dict[str, Any]:
+    sso = store.get_sso()
+    return {
+        "enabled": sso.get("enabled", True),
+        "allow_hub_sso": sso.get("allow_hub_sso", True),
+        "allow_spoke_sso": sso.get("allow_spoke_sso", True),
+        "token_ttl_sec": sso.get("token_ttl_sec", 60),
+        "key_fingerprint": hashlib.sha256((sso.get("signing_key") or "").encode("utf-8")).hexdigest()[:12],
+        "hub_webui_urls": sso.get("hub_webui_urls") or {},
+        "users": [
+            {k: v for k, v in u.items() if k != "password_hash"}
+            for u in sso.get("users", [])
+        ],
+    }
+
+
+@app.post("/api/auth/login")
+def login(body: LoginRequest, response: Response) -> dict[str, Any]:
+    sso = store.get_sso()
+    matched_user = None
+    for u in sso.get("users", []):
+        if u.get("enabled", True) and hmac.compare_digest(body.username, u["username"]):
+            if verify_password(body.password, u.get("password_hash", "")):
+                matched_user = u
+                break
+
+    if matched_user is None:
+        if hmac.compare_digest(body.username, ADMIN_USER) and hmac.compare_digest(
+            body.password, ADMIN_PASSWORD
+        ):
+            matched_user = {"username": ADMIN_USER, "role": "admin"}
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail="Ungültige Zugangsdaten."
+            )
+
+    _set_session_cookie(response, matched_user["username"], matched_user.get("role", "admin"))
+    return {"ok": True, "user": matched_user["username"], "role": matched_user.get("role", "admin")}
+
+
+@app.get("/api/auth/sso/callback")
+def hub_sso_callback(token: str = Query(...)) -> RedirectResponse:
+    """Accepts a short-lived SSO ticket minted by another HA Hub over synced cluster signing_key."""
+    sso = store.get_sso()
+    if not (sso.get("enabled", True) and sso.get("allow_hub_sso", True)):
+        raise HTTPException(status_code=403, detail="Hub-SSO ist deaktiviert.")
+    try:
+        payload = sso_mgr.verify_token(
+            token=token,
+            signing_key=sso["signing_key"],
+            expected_audience=ha_mgr.node_id,
+            consume=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    resp = RedirectResponse(url="/", status_code=302)
+    _set_session_cookie(resp, str(payload["sub"]), str(payload.get("role", "admin")))
+    return resp
+
+
+@app.get("/api/auth/sso/authorize")
+def hub_sso_authorize(
+    request: Request,
+    target_type: str = Query("spoke"),
+    target_id: str = Query(...),
+    redirect_uri: str = Query(...),
+) -> RedirectResponse:
+    """Spoke-initiated SSO broker: mints a one-time spoke token if user is already logged in."""
+    try:
+        session = _verify_session(request)
+    except HTTPException:
+        next_path = f"/api/auth/sso/authorize?target_type={quote(target_type)}&target_id={quote(target_id)}&redirect_uri={quote(redirect_uri, safe='')}"
+        return RedirectResponse(url=f"/?sso_next={quote(next_path, safe='')}", status_code=302)
+
+    sso = store.get_sso()
+    if not sso.get("enabled", True):
+        raise HTTPException(status_code=403, detail="SSO ist deaktiviert.")
+
+    signing_key = sso["signing_key"]
+    if target_type == "spoke":
+        if not sso.get("allow_spoke_sso", True):
+            raise HTTPException(status_code=403, detail="Spoke-SSO ist deaktiviert.")
+        spoke = store.get_spoke(target_id) or next(
+            (s for s in store.list_spokes() if s["name"] == target_id), None
+        )
+        if not spoke:
+            raise HTTPException(status_code=404, detail="Spoke nicht gefunden.")
+        key = derive_spoke_sso_key(signing_key, spoke["id"])
+        aud = spoke["id"]
+    else:
+        key = signing_key
+        aud = target_id
+
+    tok = sso_mgr.issue_token(
+        signing_key=key,
+        username=session["user"],
+        role=session["role"],
+        issuer=ha_mgr.node_id,
+        audience=aud,
+        ttl_sec=int(sso.get("token_ttl_sec", 60)),
+    )
+    sep = "&" if "?" in redirect_uri else "?"
+    return RedirectResponse(url=f"{redirect_uri}{sep}token={tok}", status_code=302)
+
+
+@app.post("/api/auth/logout")
+def logout(response: Response) -> dict[str, bool]:
+    response.delete_cookie(SESSION_COOKIE)
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+def me(request: Request) -> dict[str, Any]:
+    pqc_cfg = get_current_pqc_config()
+    tls_info = {
+        "protocol": request.headers.get("X-TLS-Protocol", "direct"),
+        "cipher": request.headers.get("X-TLS-Cipher", ""),
+        "kem_group": request.headers.get("X-TLS-Curve", ""),
+        "pqc_mode": pqc_cfg["mode"],
+        "cert_algo": pqc_cfg["cert_algo"],
+        "configured_groups": pqc_cfg["configured_groups"],
+    }
+    try:
+        session = _verify_session(request)
+        return {"authenticated": True, "user": session["user"], "role": session["role"], "tls": tls_info}
+    except HTTPException:
+        return {"authenticated": False, "user": None, "role": None, "tls": tls_info}
+
+
+# ---------------------------------------------------------------------------
+# Status, Hub & PQC Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/status")
+def get_status(request: Request, _user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    hub = store.get_hub()
+    spokes = store.list_spokes()
+    ip_map = {s["public_key"]: s["tunnel_ip_v4"] for s in spokes}
+    telemetry = wg_mgr.get_peer_telemetry(hub["interface"], spoke_ip_by_pubkey=ip_map)
+
+    online_count = sum(
+        1 for s in spokes if telemetry.get(s["public_key"], {}).get("status") == "online"
+    )
+    all_cidrs = [c for s in spokes if s.get("enabled", True) for c in s.get("lan_subnets", [])]
+    v4_count = sum(1 for c in all_cidrs if classify_cidr(c) == "ipv4")
+    ula_count = sum(1 for c in all_cidrs if classify_cidr(c) == "ipv6-ula")
+    gua_count = sum(1 for c in all_cidrs if classify_cidr(c) == "ipv6-gua")
+
+    pqc_cfg = get_current_pqc_config()
+
+    return {
+        "hub": {
+            "interface": hub["interface"],
+            "public_endpoint": hub["public_endpoint"],
+            "failover_endpoint": hub.get("failover_endpoint", ""),
+            "failover_endpoints": hub.get("failover_endpoints", []),
+            "listen_port": hub["listen_port"],
+            "tunnel_cidr_v4": hub["tunnel_cidr_v4"],
+            "tunnel_ip_v4": hub["tunnel_ip_v4"],
+            "tunnel_cidr_v6": hub["tunnel_cidr_v6"],
+            "tunnel_ip_v6": hub["tunnel_ip_v6"],
+            "public_key": hub["public_key"],
+            "mtu": hub["mtu"],
+            "dns": hub["dns"],
+        },
+        "wireguard": {
+            "live_mode": wg_mgr.live_mode,
+            "interface_active": wg_mgr.interface_active,
+            "last_error": wg_mgr.last_error,
+            "spokes_total": len(spokes),
+            "spokes_enabled": sum(1 for s in spokes if s.get("enabled", True)),
+            "spokes_online": online_count,
+            "routed_lan_subnets": len(all_cidrs),
+            "routed_v4": v4_count,
+            "routed_v6_ula": ula_count,
+            "routed_v6_gua": gua_count,
+        },
+        "ha": ha_mgr.status(),
+        "direct_links": store.list_direct_links(),
+        "gateways": gw_mgr.status(store.snapshot()),
+        "sso": _sanitized_sso(),
+        "pqc": {
+            **pqc_cfg,
+            "negotiated_protocol": request.headers.get("X-TLS-Protocol", "direct"),
+            "negotiated_cipher": request.headers.get("X-TLS-Cipher", ""),
+            "negotiated_kem": request.headers.get("X-TLS-Curve", ""),
+        },
+    }
+
+
+@app.put("/api/hub")
+def update_hub(body: HubUpdateRequest, _user: dict[str, str] = Depends(_require_operator)) -> dict[str, Any]:
+    try:
+        hub = store.update_hub(body.model_dump(exclude_none=True))
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    hub.pop("private_key", None)
+    return hub
+
+
+@app.put("/api/pqc")
+def update_pqc(body: PQCUpdateRequest, _user: dict[str, str] = Depends(_require_admin)) -> dict[str, Any]:
+    try:
+        return apply_pqc_settings(mode=body.mode, cert_algo=body.cert_algo)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# HA Failover Endpoints (Internal WireGuard `wg-ha` Sync + UI Controls)
+# ---------------------------------------------------------------------------
+@app.get("/api/ha/status")
+def get_ha_status(_user: str = Depends(_verify_session)) -> dict[str, Any]:
+    return ha_mgr.status()
+
+
+@app.post("/api/ha/sync")
+def ha_receive_sync(
+    payload: dict[str, Any],
+    x_ha_token: str = Header(default=""),
+) -> dict[str, Any]:
+    if not hmac.compare_digest(x_ha_token, ha_mgr.sync_token):
+        raise HTTPException(status_code=403, detail="Ungültiges HA Sync Token.")
+    ha_mgr.receive_sync(payload)
+    return {"ok": True, "node_id": ha_mgr.node_id, "effective_state": ha_mgr.status()["effective_state"]}
+
+
+@app.post("/api/ha/promote")
+def ha_promote(_user: dict[str, str] = Depends(_require_operator)) -> dict[str, Any]:
+    ha_mgr.promote("Manuelle Promotion über Web-UI")
+    return ha_mgr.status()
+
+
+@app.post("/api/ha/demote")
+def ha_demote(_user: dict[str, str] = Depends(_require_operator)) -> dict[str, Any]:
+    ha_mgr.demote("Manuelles Step-Down über Web-UI")
+    return ha_mgr.status()
+
+
+@app.post("/api/ha/push")
+async def ha_push(_user: dict[str, str] = Depends(_require_operator)) -> dict[str, Any]:
+    return await ha_mgr.force_sync_now()
+
+
+# ---------------------------------------------------------------------------
+# Spoke CRUD & Config Export Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/spokes")
+def list_spokes(_user: dict[str, str] = Depends(_verify_session)) -> list[dict[str, Any]]:
+    hub = store.get_hub()
+    spokes = store.list_spokes()
+    ip_map = {s["public_key"]: s["tunnel_ip_v4"] for s in spokes}
+    telemetry = wg_mgr.get_peer_telemetry(hub["interface"], spoke_ip_by_pubkey=ip_map)
+    ha_mgr.local_online_spokes = [
+        s["id"] for s in spokes if telemetry.get(s["public_key"], {}).get("status") == "online"
+    ]
+    transit_map = ha_mgr.get_remote_spoke_transit_map()
+
+    result = []
+    for s in spokes:
+        item = {k: v for k, v in s.items() if k != "private_key"}
+        item["subnet_tags"] = [
+            {"cidr": c, "kind": classify_cidr(c)} for c in s.get("lan_subnets", [])
+        ]
+        tel = telemetry.get(
+            s["public_key"],
+            {
+                "endpoint": None,
+                "latest_handshake": 0,
+                "handshake_age_sec": None,
+                "rx_bytes": 0,
+                "tx_bytes": 0,
+                "rx_mbps": 0.0,
+                "tx_mbps": 0.0,
+                "rtt_ms": None,
+                "metric": 999,
+                "quality": 0,
+                "tier": "DOWN",
+                "status": "offline",
+            },
+        )
+        if s["id"] in transit_map:
+            item["connected_hub"] = transit_map[s["id"]]["peer_hub"]
+        else:
+            item["connected_hub"] = ha_mgr.node_id
+        item["telemetry"] = tel
+        item["reachable_spokes"] = [
+            peer["id"] for peer in spokes if spokes_can_communicate(s, peer)
+        ]
+        result.append(item)
+    return result
+
+
+@app.post("/api/spokes", status_code=201)
+def create_spoke(body: SpokeCreateRequest, _user: dict[str, str] = Depends(_require_operator)) -> dict[str, Any]:
+    try:
+        spoke = store.create_spoke(body.model_dump())
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    spoke.pop("private_key", None)
+    return spoke
+
+
+@app.put("/api/spokes/{spoke_id}")
+def update_spoke(
+    spoke_id: str, body: SpokeUpdateRequest, _user: dict[str, str] = Depends(_require_operator)
+) -> dict[str, Any]:
+    try:
+        spoke = store.update_spoke(spoke_id, body.model_dump(exclude_unset=True))
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    spoke.pop("private_key", None)
+    return spoke
+
+
+@app.delete("/api/spokes/{spoke_id}")
+def delete_spoke(spoke_id: str, _user: dict[str, str] = Depends(_require_operator)) -> dict[str, bool]:
+    if not store.delete_spoke(spoke_id):
+        raise HTTPException(status_code=404, detail="Spoke nicht gefunden.")
+    _sync_wireguard()
+    return {"ok": True}
+
+
+@app.get("/api/spokes/{spoke_id}/config")
+def get_spoke_config(spoke_id: str, _user: str = Depends(_verify_session)) -> dict[str, Any]:
+    snap = store.snapshot()
+    spoke = store.get_spoke(spoke_id)
+    if spoke is None:
+        raise HTTPException(status_code=404, detail="Spoke nicht gefunden.")
+
+    wg_conf = wg_mgr.render_spoke_config(snap, spoke_id)
+    compose_yml = wg_mgr.render_spoke_compose(snap, spoke_id)
+    bundle = wg_mgr.render_spoke_bundle(snap, spoke_id)
+
+    remote_lans: list[dict[str, str]] = []
+    for peer in snap["spokes"]:
+        if spokes_can_communicate(spoke, peer):
+            for cidr in peer.get("lan_subnets", []):
+                remote_lans.append(
+                    {"spoke": peer["name"], "cidr": cidr, "kind": classify_cidr(cidr)}
+                )
+
+    return {
+        "spoke_id": spoke_id,
+        "spoke_name": spoke["name"],
+        "wg_conf": wg_conf,
+        "docker_compose": compose_yml,
+        "bundle": bundle,
+        "remote_lans": remote_lans,
+    }
+
+
+@app.get("/api/spokes/{spoke_id}/download")
+def download_spoke_config(spoke_id: str, _user: str = Depends(_verify_session)) -> PlainTextResponse:
+    snap = store.snapshot()
+    spoke = store.get_spoke(spoke_id)
+    if spoke is None:
+        raise HTTPException(status_code=404, detail="Spoke nicht gefunden.")
+    wg_conf = wg_mgr.render_spoke_config(snap, spoke_id)
+    safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in spoke["name"].lower())
+    return PlainTextResponse(
+        content=wg_conf,
+        headers={"Content-Disposition": f'attachment; filename="wg0-{safe}.conf"'},
+    )
+
+
+@app.get("/api/diagnostics")
+def get_diagnostics(_user: str = Depends(_verify_session)) -> dict[str, str]:
+    hub = store.get_hub()
+    return wg_mgr.get_diagnostics(hub["interface"])
+
+
+@app.get("/api/routing-overview")
+def get_routing_overview(_user: str = Depends(_verify_session)) -> dict[str, Any]:
+    """
+    Live 'What -> Where -> Via' routing overview across all Spokes, HA Hubs (wg-ha transit),
+    and cross-protocol gateways (OpenVPN tun0 & SoftEther tap_se).
+    """
+    snap = store.snapshot()
+    hub = snap["hub"]
+    spokes = [s for s in snap["spokes"] if s.get("enabled", True)]
+    telemetry = wg_mgr.get_peer_telemetry(hub["interface"])
+    transit_map = ha_mgr.get_remote_spoke_transit_map()
+    gws = snap.get("gateways") or {}
+
+    def spoke_hub(s: dict[str, Any]) -> str:
+        return transit_map[s["id"]]["peer_hub"] if s["id"] in transit_map else ha_mgr.node_id
+
+    routes: list[dict[str, Any]] = []
+    direct_by_pair: dict[frozenset[str], dict[str, Any]] = {
+        frozenset((dl["spoke_a_id"], dl["spoke_b_id"])): dl
+        for dl in snap.get("direct_links", [])
+        if dl.get("enabled", True)
+    }
+
+    # 1. Inter-Spoke LAN-to-LAN routes (IPv4, IPv6 ULA & IPv6 GUA)
+    for src in spokes:
+        src_hub = spoke_hub(src)
+        src_tel = telemetry.get(src["public_key"], {})
+        for dst in spokes:
+            if not spokes_can_communicate(src, dst):
+                continue
+            dst_hub = spoke_hub(dst)
+            dst_tel = telemetry.get(dst["public_key"], {})
+            same_hub = src_hub == dst_hub
+            if same_hub:
+                via_path = f"wg0 ({src_hub}) -> wg0"
+                hop_type = "LOCAL-HUB"
+                transit_cost = 0
+            else:
+                hop = transit_map.get(dst["id"])
+                via_ip = hop["via_v4"] if hop else "wg-ha"
+                via_path = f"wg0 ({src_hub}) -> wg-ha ({via_ip}) -> {dst_hub} -> wg0"
+                hop_type = "CROSS-HUB"
+                transit_cost = 5
+
+            m_src = src_tel.get("metric", 25) if src_tel.get("status") == "online" else 999
+            m_dst = dst_tel.get("metric", 25) if dst_tel.get("status") == "online" else 999
+            path_metric = 999 if (m_src >= 999 or m_dst >= 999) else (m_src + m_dst + transit_cost)
+            live_state = "LIVE" if path_metric < 999 else "STANDBY"
+
+            dl = direct_by_pair.get(frozenset((src["id"], dst["id"])))
+            if dl:
+                site_tag = f" [{dl['site_label']}]" if dl.get("site_label") else ""
+                fb_note = f" | Failover: {via_path}" if dl.get("failover_via_hub", True) else " | No Hub Failover"
+                via_path = f"wg-direct{site_tag} (M:{dl.get('metric_direct', 50)}){fb_note}"
+                hop_type = "DIRECT+FAILOVER" if dl.get("failover_via_hub", True) else "DIRECT-ONLY"
+                path_metric = int(dl.get("metric_direct", 50))
+                live_state = "DIRECT"
+
+            for cidr in dst.get("lan_subnets", []):
+                routes.append(
+                    {
+                        "source": src["name"],
+                        "source_nets": ", ".join(src.get("lan_subnets", [])) or src["tunnel_ip_v4"],
+                        "destination": dst["name"],
+                        "target_cidr": cidr,
+                        "cidr_kind": classify_cidr(cidr),
+                        "via": via_path,
+                        "hop_type": hop_type,
+                        "protocol": "WG-DIRECT <-> HUB-FAILOVER" if dl else "WIREGUARD <-> WIREGUARD",
+                        "metric": path_metric,
+                        "status": live_state,
+                    }
+                )
+
+    # 2. Cross-Protocol Gateway Routes (OpenVPN tun0 & SoftEther tap_se -> Spokes)
+    for gw_key, iface, proto_label in (
+        ("openvpn", "tun0", "OPENVPN <-> WIREGUARD"),
+        ("softether", "tap_se", "SOFTETHER <-> WIREGUARD"),
+    ):
+        gw = gws.get(gw_key) or {}
+        if not gw.get("enabled"):
+            continue
+        gw_src_nets = f"{gw.get('subnet_v4', '')}, {gw.get('subnet_v6', '')}"
+        for dst in spokes:
+            dst_hub = spoke_hub(dst)
+            same_hub = dst_hub == ha_mgr.node_id
+            via_path = (
+                f"{iface} ({ha_mgr.node_id}) -> wg0"
+                if same_hub
+                else f"{iface} ({ha_mgr.node_id}) -> wg-ha -> {dst_hub} -> wg0"
+            )
+            for cidr in dst.get("lan_subnets", []):
+                routes.append(
+                    {
+                        "source": f"{gw_key.upper()} Clients",
+                        "source_nets": gw_src_nets,
+                        "destination": dst["name"],
+                        "target_cidr": cidr,
+                        "cidr_kind": classify_cidr(cidr),
+                        "via": via_path,
+                        "hop_type": "X-PROTO" if same_hub else "X-PROTO+HA",
+                        "protocol": proto_label,
+                        "metric": 22 if same_hub else 28,
+                        "status": "LIVE",
+                    }
+                )
+
+    return {
+        "updated_at": snap.get("updated_at"),
+        "ha_mode": ha_mgr.ha_mode,
+        "total_routes": len(routes),
+        "routes": routes,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Optional Direct Spoke-to-Spoke Links (Same-Site Mesh + Hub Failover)
+# ---------------------------------------------------------------------------
+@app.get("/api/direct-links")
+def list_direct_links(_user: dict[str, str] = Depends(_verify_session)) -> list[dict[str, Any]]:
+    spokes_by_id = {s["id"]: s for s in store.list_spokes()}
+    out = []
+    for dl in store.list_direct_links():
+        sa = spokes_by_id.get(dl["spoke_a_id"], {})
+        sb = spokes_by_id.get(dl["spoke_b_id"], {})
+        out.append(
+            {
+                **dl,
+                "spoke_a_name": sa.get("name", dl["spoke_a_id"]),
+                "spoke_b_name": sb.get("name", dl["spoke_b_id"]),
+            }
+        )
+    return out
+
+
+@app.post("/api/direct-links", status_code=201)
+def create_direct_link(
+    body: DirectLinkCreateRequest,
+    _user: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    try:
+        entry = store.create_direct_link(body.model_dump())
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    return entry
+
+
+@app.put("/api/direct-links/{link_id}")
+def update_direct_link(
+    link_id: str,
+    body: DirectLinkUpdateRequest,
+    _user: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    try:
+        entry = store.update_direct_link(link_id, body.model_dump(exclude_none=True))
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    return entry
+
+
+@app.delete("/api/direct-links/{link_id}")
+def delete_direct_link(
+    link_id: str,
+    _user: dict[str, str] = Depends(_require_operator),
+) -> dict[str, bool]:
+    if not store.delete_direct_link(link_id):
+        raise HTTPException(status_code=404, detail="Direct-Link nicht gefunden.")
+    _sync_wireguard()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Cross-Protocol Gateways (OpenVPN & SoftEther) Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/gateways")
+def get_gateways(_user: str = Depends(_verify_session)) -> dict[str, Any]:
+    return gw_mgr.status(store.snapshot())
+
+
+@app.put("/api/gateways/openvpn")
+def update_openvpn(body: OpenVPNUpdateRequest, _user: str = Depends(_verify_session)) -> dict[str, Any]:
+    try:
+        store.update_openvpn(body.model_dump(exclude_none=True))
+    except (StateError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    return gw_mgr.status(store.snapshot())["openvpn"]
+
+
+@app.post("/api/gateways/openvpn/clients", status_code=201)
+def create_openvpn_client(body: OpenVPNClientCreateRequest, _user: str = Depends(_verify_session)) -> dict[str, Any]:
+    try:
+        entry = store.add_openvpn_client(body.name)
+        gw_mgr.generate_ovpn_client_certs(entry["name"])
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return entry
+
+
+@app.delete("/api/gateways/openvpn/clients/{client_id}")
+def delete_openvpn_client(client_id: str, _user: str = Depends(_verify_session)) -> dict[str, bool]:
+    if not store.delete_openvpn_client(client_id):
+        raise HTTPException(status_code=404, detail="OpenVPN-Client nicht gefunden.")
+    return {"ok": True}
+
+
+@app.get("/api/gateways/openvpn/clients/{client_id}/ovpn")
+def download_ovpn_profile(client_id: str, _user: str = Depends(_verify_session)) -> PlainTextResponse:
+    snap = store.snapshot()
+    client = next((c for c in snap["gateways"]["openvpn"]["clients"] if c["id"] == client_id), None)
+    if client is None:
+        raise HTTPException(status_code=404, detail="OpenVPN-Client nicht gefunden.")
+    content = gw_mgr.render_ovpn_client_profile(snap, client["name"])
+    safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in client["name"].lower())
+    return PlainTextResponse(
+        content=content,
+        headers={"Content-Disposition": f'attachment; filename="{safe}.ovpn"'},
+    )
+
+
+@app.put("/api/gateways/softether")
+def update_softether(body: SoftEtherUpdateRequest, _user: str = Depends(_verify_session)) -> dict[str, Any]:
+    try:
+        store.update_softether(body.model_dump(exclude_none=True))
+    except (StateError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    return gw_mgr.status(store.snapshot())["softether"]
+
+
+@app.post("/api/gateways/softether/users", status_code=201)
+def create_softether_user(body: SoftEtherUserCreateRequest, _user: str = Depends(_verify_session)) -> dict[str, Any]:
+    try:
+        entry = store.add_softether_user(body.username, body.password)
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    return entry
+
+
+@app.delete("/api/gateways/softether/users/{user_id}")
+def delete_softether_user(user_id: str, _user: str = Depends(_verify_session)) -> dict[str, bool]:
+    if not store.delete_softether_user(user_id):
+        raise HTTPException(status_code=404, detail="SoftEther-Benutzer nicht gefunden.")
+    _sync_wireguard()
+    return {"ok": True}
+
+
+@app.get("/api/gateways/softether/users/{user_id}/profile")
+def download_softether_profile(user_id: str, _user: str = Depends(_verify_session)) -> PlainTextResponse:
+    snap = store.snapshot()
+    user = next((u for u in snap["gateways"]["softether"]["users"] if u["id"] == user_id), None)
+    if user is None:
+        raise HTTPException(status_code=404, detail="SoftEther-Benutzer nicht gefunden.")
+    content = gw_mgr.render_softether_client_guide(snap, user["username"], user["password"])
+    return PlainTextResponse(
+        content=content,
+        headers={"Content-Disposition": f'attachment; filename="softether-{user["username"]}.txt"'},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Full & Partial Config Export / Import (Hub, Spokes, OpenVPN, SoftEther, PQC)
+# ---------------------------------------------------------------------------
+@app.get("/api/config/export")
+def export_full_config(_user: str = Depends(_verify_session)) -> dict[str, Any]:
+    snap = store.snapshot()
+    snap["pqc"] = {
+        "mode": get_current_pqc_config()["mode"],
+        "cert_algo": get_current_pqc_config()["cert_algo"],
+    }
+    snap["app"] = "retkerno-hub"
+    return snap
+
+
+@app.post("/api/config/import")
+def import_full_config(body: HubConfigImportRequest, _user: dict[str, str] = Depends(_require_admin)) -> dict[str, Any]:
+    try:
+        res = store.import_bundle(
+            body.bundle,
+            include_hub=body.include_hub,
+            include_spokes=body.include_spokes,
+            include_openvpn=body.include_openvpn,
+            include_softether=body.include_softether,
+            include_sso=body.include_sso,
+        )
+        if body.include_pqc and isinstance(body.bundle.get("pqc"), dict):
+            pqc_data = body.bundle["pqc"]
+            apply_pqc_settings(mode=pqc_data.get("mode"), cert_algo=pqc_data.get("cert_algo"))
+            res["imported_sections"].append("pqc")
+    except (StateError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    return res
+
+
+@app.post("/api/gateways/openvpn/import")
+def import_openvpn_raw(body: RawTextImportRequest, _user: str = Depends(_verify_session)) -> dict[str, Any]:
+    try:
+        parsed = gw_mgr.parse_openvpn_import(body.content)
+        store.update_openvpn(parsed)
+    except (StateError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    return gw_mgr.status(store.snapshot())["openvpn"]
+
+
+@app.post("/api/gateways/softether/import")
+def import_softether_raw(body: RawTextImportRequest, _user: str = Depends(_verify_session)) -> dict[str, Any]:
+    try:
+        parsed = gw_mgr.parse_softether_import(body.content)
+        store.import_bundle({"softether": parsed}, include_hub=False, include_spokes=False, include_openvpn=False, include_softether=True)
+    except (StateError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    return gw_mgr.status(store.snapshot())["softether"]
+
+
+# ---------------------------------------------------------------------------
+# SSO Management, Cluster User Sync & One-Time Ticket Issuance (Hub & Spoke)
+# ---------------------------------------------------------------------------
+@app.get("/api/sso/config")
+def get_sso_config(_user: str = Depends(_verify_session)) -> dict[str, Any]:
+    return _sanitized_sso()
+
+
+@app.put("/api/sso/config")
+def update_sso_config(body: SSOUpdateRequest, _user: dict[str, str] = Depends(_require_admin)) -> dict[str, Any]:
+    try:
+        store.update_sso(body.model_dump(exclude_none=True))
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    return _sanitized_sso()
+
+
+@app.post("/api/sso/rotate-key")
+def rotate_sso_key(_user: dict[str, str] = Depends(_require_admin)) -> dict[str, Any]:
+    store.rotate_sso_key()
+    _sync_wireguard()
+    return _sanitized_sso()
+
+
+@app.post("/api/sso/users", status_code=201)
+def create_sso_user(body: SSOUserCreateRequest, _user: dict[str, str] = Depends(_require_admin)) -> dict[str, Any]:
+    try:
+        return store.add_sso_user(body.username, body.password, body.role)
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/sso/users/{user_id}")
+def delete_sso_user(user_id: str, _user: dict[str, str] = Depends(_require_admin)) -> dict[str, bool]:
+    try:
+        if not store.delete_sso_user(user_id):
+            raise HTTPException(status_code=404, detail="Benutzer nicht gefunden.")
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@app.post("/api/sso/issue")
+def issue_sso_ticket(body: SSOIssueRequest, session: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    sso = store.get_sso()
+    if not sso.get("enabled", True):
+        raise HTTPException(status_code=403, detail="SSO ist deaktiviert.")
+
+    ttl = int(sso.get("token_ttl_sec", 60))
+    if body.target_type == "hub":
+        if not sso.get("allow_hub_sso", True):
+            raise HTTPException(status_code=403, detail="Hub-zu-Hub SSO ist deaktiviert.")
+        base_url = (body.target_url or (sso.get("hub_webui_urls") or {}).get(body.target_id) or "").rstrip("/")
+        tok = sso_mgr.issue_token(
+            signing_key=sso["signing_key"],
+            username=session["user"],
+            role=session["role"],
+            issuer=ha_mgr.node_id,
+            audience=body.target_id,
+            ttl_sec=ttl,
+        )
+        redirect_url = f"{base_url}/api/auth/sso/callback?token={tok}" if base_url else ""
+        return {"token": tok, "target_type": "hub", "target_id": body.target_id, "redirect_url": redirect_url, "ttl_sec": ttl}
+
+    if not sso.get("allow_spoke_sso", True):
+        raise HTTPException(status_code=403, detail="Spoke-SSO ist deaktiviert.")
+    spoke = store.get_spoke(body.target_id) or next(
+        (s for s in store.list_spokes() if s["name"] == body.target_id), None
+    )
+    if spoke is None:
+        raise HTTPException(status_code=404, detail="Spoke nicht gefunden.")
+    spoke_key = derive_spoke_sso_key(sso["signing_key"], spoke["id"])
+    base_url = (body.target_url or spoke.get("webui_url") or f"https://{spoke['tunnel_ip_v4']}:8444").rstrip("/")
+    tok = sso_mgr.issue_token(
+        signing_key=spoke_key,
+        username=session["user"],
+        role=session["role"],
+        issuer=ha_mgr.node_id,
+        audience=spoke["id"],
+        ttl_sec=ttl,
+    )
+    return {
+        "token": tok,
+        "target_type": "spoke",
+        "target_id": spoke["id"],
+        "spoke_name": spoke["name"],
+        "redirect_url": f"{base_url}/api/auth/sso/callback?token={tok}",
+        "ttl_sec": ttl,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Static Frontend
+# ---------------------------------------------------------------------------
+STATIC_DIR = Path(__file__).parent / "static"
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/healthz")
+def healthz() -> dict[str, Any]:
+    return {"ok": True, "app": "vardnet-hub", "version": "2026.5.1.0", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active}
+
+
+@app.get("/")
+def serve_index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")

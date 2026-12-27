@@ -1,0 +1,370 @@
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  if (res.status === 401) {
+    document.getElementById("app-view").classList.add("hidden");
+    document.getElementById("login-view").classList.remove("hidden");
+    throw new Error("AUTH REQUIRED");
+  }
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+async function refresh() {
+  const st = await api("/api/status");
+  document.getElementById("spoke-title").textContent = `SPOKE GATEWAY // ${st.spoke_name.toUpperCase()}`;
+  const eps = st.settings.hub_endpoints || [];
+  const hb = document.getElementById("hub-active-badge");
+  hb.textContent = `HUB #${(st.active_hub_index ?? 0) + 1}: ${st.active_endpoint || "NONE"}`;
+  hb.className = `hud-tag ${(st.active_hub_index ?? 0) === 0 ? "cyan" : "amber"}`;
+  document.getElementById("pqc-badge").textContent =
+    `KEM: ${st.pqc.negotiated_kem || st.pqc.configured_groups.split(":")[0]}`;
+
+  document.getElementById("hub-switch-buttons").innerHTML = eps
+    .map(
+      (ep, i) =>
+        `<button type="button" class="hud-btn ${i === st.active_hub_index ? "primary" : "ghost"} sm" onclick="switchHub(${i})" title="${ep}">HUB #${i + 1}</button>`
+    )
+    .join("");
+
+  if (document.activeElement?.closest("#settings-form") === null) {
+    document.getElementById("set-endpoints").value = eps.join(", ");
+    document.getElementById("set-iface").value = st.settings.lan_interface || "eth0";
+    document.getElementById("set-probe").value = st.settings.probe_ip_v4 || "10.100.0.1";
+    document.getElementById("set-autofailover").checked = Boolean(st.settings.auto_failover);
+    document.getElementById("set-nat").checked = Boolean(st.settings.nat_masquerade);
+  }
+  if (document.activeElement?.id !== "wg-conf-editor") {
+    document.getElementById("wg-conf-editor").value = st.wg_conf || "";
+  }
+  document.getElementById("diag-wg").textContent =
+    `=== WG SHOW ===\n${st.wg_show || "(inactive)"}\n\n=== IPV4 ROUTES ===\n${st.routes_v4 || "(none)"}\n\n=== IPV6 ROUTES (ULA/GUA) ===\n${st.routes_v6 || "(none)"}`;
+  document.getElementById("diag-events").textContent = (st.events || [])
+    .map((e) => `[${new Date(e.ts * 1000).toISOString()}] ${e.event} — ${e.detail}`)
+    .join("\n") || "NO EVENTS.";
+
+  // Render Spoke SSO & Gateways
+  if (st.sso) {
+    document.getElementById("sp-sso-fp").textContent = st.sso.key_fingerprint ? `KEY: ${st.sso.key_fingerprint}` : "KEY: NOT SET";
+    if (document.activeElement?.closest("#sp-sso-form") === null) {
+      document.getElementById("sp-sso-en").checked = Boolean(st.sso.enabled);
+      document.getElementById("sp-sso-url").value = st.sso.hub_url || "";
+    }
+  }
+  if (st.gateways) {
+    const ov = st.gateways.openvpn;
+    const se = st.gateways.softether;
+    const ovTag = document.getElementById("sp-ovpn-tag");
+    ovTag.textContent = !ov.enabled ? "DISABLED" : ov.running ? "LIVE" : "ENABLED (SIM)";
+    ovTag.className = `hud-tag ${ov.running ? "cyan" : ov.enabled ? "amber" : ""}`;
+    if (document.activeElement?.closest("#sp-ovpn-form") === null) {
+      document.getElementById("sp-ovpn-en").checked = Boolean(ov.enabled);
+      document.getElementById("sp-ovpn-port").value = ov.port;
+      document.getElementById("sp-ovpn-proto").value = ov.protocol || "udp";
+      document.getElementById("sp-ovpn-v4").value = ov.subnet_v4;
+      document.getElementById("sp-ovpn-v6").value = ov.subnet_v6;
+    }
+    document.getElementById("sp-ovpn-list").innerHTML = (ov.clients || [])
+      .map((c) => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--line)"><span>${c.name}</span><span><a class="hud-btn primary sm" href="/api/gateways/openvpn/clients/${c.id}/ovpn" download>.OVPN</a> <button class="hud-btn danger sm" onclick="delSpOvpn('${c.id}')">DEL</button></span></div>`)
+      .join("");
+
+    const seTag = document.getElementById("sp-se-tag");
+    seTag.textContent = !se.enabled ? "DISABLED" : se.running ? "LIVE" : "ENABLED (SIM)";
+    seTag.className = `hud-tag ${se.running ? "cyan" : se.enabled ? "amber" : ""}`;
+    if (document.activeElement?.closest("#sp-se-form") === null) {
+      document.getElementById("sp-se-en").checked = Boolean(se.enabled);
+      document.getElementById("sp-se-vhub").value = se.virtual_hub;
+      document.getElementById("sp-se-port").value = se.port;
+      document.getElementById("sp-se-v4").value = se.subnet_v4;
+      document.getElementById("sp-se-v6").value = se.subnet_v6;
+    }
+    document.getElementById("sp-se-list").innerHTML = (se.users || [])
+      .map((u) => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--line)"><span>${u.username}</span><span><a class="hud-btn primary sm" href="/api/gateways/softether/users/${u.id}/profile" download>PROFILE</a> <button class="hud-btn danger sm" onclick="delSpSe('${u.id}')">DEL</button></span></div>`)
+      .join("");
+  }
+
+  // Render Optional Direct Spoke-to-Spoke Links
+  const dls = st.direct_links || [];
+  const dlBadge = document.getElementById("sp-dl-badge");
+  if (dlBadge) {
+    const activeCnt = dls.filter((d) => d.runtime?.state === "DIRECT_ACTIVE").length;
+    dlBadge.textContent = dls.length ? `${activeCnt}/${dls.length} DIRECT ACTIVE` : "0 DIRECT LINKS";
+    dlBadge.className = `hud-tag ${activeCnt > 0 ? "cyan" : dls.length ? "amber" : "muted"}`;
+  }
+  const dlList = document.getElementById("sp-dl-list");
+  if (dlList) {
+    dlList.innerHTML = dls.length
+      ? dls
+          .map((dl) => {
+            const rt = dl.runtime || {};
+            const col = rt.state === "DIRECT_ACTIVE" ? "cyan" : rt.state === "FAILOVER_HUB" ? "amber" : "muted";
+            const rtt = rt.rtt_ms != null ? ` · ${rt.rtt_ms}ms` : "";
+            return `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);gap:8px;flex-wrap:wrap">
+              <div><strong>${dl.name || dl.partner_spoke_name}</strong> <span class="hud-tag ${col}">${rt.state || "PENDING"}${rtt}</span><div class="panel-note">${dl.partner_endpoint} · Pfad: ${rt.active_path || "HUB (wg0)"}</div></div>
+              <div style="display:flex;gap:6px">
+                <button class="hud-btn ghost sm" onclick="toggleSpDl('${dl.id}', ${!dl.enabled})">${dl.enabled ? "DISABLE" : "ENABLE"}</button>
+                <button class="hud-btn danger sm" onclick="delSpDl('${dl.id}')">DEL</button>
+              </div>
+            </div>`;
+          })
+          .join("")
+      : `<div class="panel-note">Keine optionalen Direct-Links aktiv (Standard: Routing über HA-Hubs).</div>`;
+  }
+}
+
+window.toggleSpDl = async (id, enabled) => { await api(`/api/direct-links/${id}`, { method: "PUT", body: JSON.stringify({ enabled }) }); refresh(); };
+window.delSpDl = async (id) => { await api(`/api/direct-links/${id}`, { method: "DELETE" }); refresh(); };
+window.delSpOvpn = async (id) => { await api(`/api/gateways/openvpn/clients/${id}`, { method: "DELETE" }); refresh(); };
+window.delSpSe = async (id) => { await api(`/api/gateways/softether/users/${id}`, { method: "DELETE" }); refresh(); };
+
+let spokeSsoMeta = null;
+async function init() {
+  const me = await fetch("/api/auth/me", { credentials: "same-origin" }).then((r) => r.json());
+  spokeSsoMeta = me.sso || null;
+  if (me.authenticated) {
+    document.getElementById("login-view").classList.add("hidden");
+    document.getElementById("app-view").classList.remove("hidden");
+    refresh();
+    setInterval(refresh, 8000);
+  } else {
+    document.getElementById("login-view").classList.remove("hidden");
+    const ssoBtn = document.getElementById("btn-spoke-sso-login");
+    if (spokeSsoMeta?.enabled && spokeSsoMeta?.hub_url) {
+      ssoBtn.classList.remove("hidden");
+    }
+  }
+}
+
+document.getElementById("btn-spoke-sso-login").addEventListener("click", () => {
+  if (!spokeSsoMeta?.hub_url) return;
+  const cb = `${window.location.origin}/api/auth/sso/callback`;
+  const url = `${spokeSsoMeta.hub_url.replace(/\/$/, "")}/api/auth/sso/authorize?target_type=spoke&target_id=${encodeURIComponent(spokeSsoMeta.spoke_id)}&redirect_uri=${encodeURIComponent(cb)}`;
+  window.location.href = url;
+});
+
+document.getElementById("login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({
+        username: document.getElementById("login-user").value,
+        password: document.getElementById("login-pass").value,
+      }),
+    });
+    init();
+  } catch (err) {
+    const el = document.getElementById("login-error");
+    el.textContent = err.message;
+    el.classList.remove("hidden");
+  }
+});
+
+document.getElementById("btn-logout").addEventListener("click", async () => {
+  await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+  location.reload();
+});
+document.getElementById("btn-refresh").addEventListener("click", refresh);
+
+window.switchHub = async function (idx) {
+  await api(`/api/failover/${idx}`, { method: "POST" });
+  refresh();
+};
+
+document.getElementById("settings-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("set-msg");
+  msg.textContent = "SAVING...";
+  const eps = document
+    .getElementById("set-endpoints")
+    .value.split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+  await api("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify({
+      hub_endpoints: eps,
+      lan_interface: document.getElementById("set-iface").value.trim() || "eth0",
+      probe_ip_v4: document.getElementById("set-probe").value.trim(),
+      auto_failover: document.getElementById("set-autofailover").checked,
+      nat_masquerade: document.getElementById("set-nat").checked,
+    }),
+  });
+  msg.textContent = "APPLIED LIVE.";
+  refresh();
+});
+
+document.getElementById("btn-apply-conf").addEventListener("click", async () => {
+  const msg = document.getElementById("conf-msg");
+  msg.textContent = "APPLYING...";
+  const res = await api("/api/config", {
+    method: "PUT",
+    body: JSON.stringify({ wg_conf: document.getElementById("wg-conf-editor").value }),
+  });
+  msg.textContent = res.ok ? "WG0 SYNCHRONIZED LIVE." : `WARN: ${res.error}`;
+  refresh();
+});
+
+document.getElementById("ping-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const out = document.getElementById("ping-out");
+  out.textContent = "PROBING...";
+  const res = await api("/api/ping", {
+    method: "POST",
+    body: JSON.stringify({ target: document.getElementById("ping-target").value.trim(), count: 3 }),
+  });
+  out.textContent = res.output;
+});
+
+document.getElementById("sp-ovpn-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await api("/api/gateways/openvpn", {
+    method: "PUT",
+    body: JSON.stringify({
+      enabled: document.getElementById("sp-ovpn-en").checked,
+      port: parseInt(document.getElementById("sp-ovpn-port").value, 10),
+      protocol: document.getElementById("sp-ovpn-proto").value.trim(),
+      subnet_v4: document.getElementById("sp-ovpn-v4").value.trim(),
+      subnet_v6: document.getElementById("sp-ovpn-v6").value.trim(),
+    }),
+  });
+  document.getElementById("sp-ovpn-msg").textContent = "APPLIED.";
+  refresh();
+});
+document.getElementById("sp-ovpn-cli-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const inp = document.getElementById("sp-ovpn-cli-name");
+  await api("/api/gateways/openvpn/clients", { method: "POST", body: JSON.stringify({ name: inp.value.trim() }) });
+  inp.value = "";
+  refresh();
+});
+document.getElementById("sp-ovpn-imp").addEventListener("change", async (e) => {
+  const f = e.target.files?.[0];
+  if (!f) return;
+  await api("/api/gateways/openvpn/import", { method: "POST", body: JSON.stringify({ content: await f.text() }) });
+  document.getElementById("sp-ovpn-msg").textContent = "IMPORTED.";
+  e.target.value = "";
+  refresh();
+});
+document.getElementById("sp-se-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await api("/api/gateways/softether", {
+    method: "PUT",
+    body: JSON.stringify({
+      enabled: document.getElementById("sp-se-en").checked,
+      virtual_hub: document.getElementById("sp-se-vhub").value.trim(),
+      port: parseInt(document.getElementById("sp-se-port").value, 10),
+      subnet_v4: document.getElementById("sp-se-v4").value.trim(),
+      subnet_v6: document.getElementById("sp-se-v6").value.trim(),
+    }),
+  });
+  document.getElementById("sp-se-msg").textContent = "APPLIED.";
+  refresh();
+});
+document.getElementById("sp-se-usr-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const u = document.getElementById("sp-se-u");
+  const p = document.getElementById("sp-se-p");
+  await api("/api/gateways/softether/users", { method: "POST", body: JSON.stringify({ username: u.value.trim(), password: p.value }) });
+  u.value = ""; p.value = "";
+  refresh();
+});
+document.getElementById("sp-se-imp").addEventListener("change", async (e) => {
+  const f = e.target.files?.[0];
+  if (!f) return;
+  await api("/api/gateways/softether/import", { method: "POST", body: JSON.stringify({ content: await f.text() }) });
+  document.getElementById("sp-se-msg").textContent = "IMPORTED.";
+  e.target.value = "";
+  refresh();
+});
+document.getElementById("sp-sso-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await api("/api/sso", {
+    method: "PUT",
+    body: JSON.stringify({
+      enabled: document.getElementById("sp-sso-en").checked,
+      hub_url: document.getElementById("sp-sso-url").value.trim(),
+      shared_key: document.getElementById("sp-sso-key").value.trim() || undefined,
+    }),
+  });
+  document.getElementById("sp-sso-key").value = "";
+  document.getElementById("sp-sso-msg").textContent = "SSO SAVED.";
+  refresh();
+});
+
+document.getElementById("btn-export-spoke").addEventListener("click", async () => {
+  const data = await api("/api/config/export");
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `retkerno-spoke-${data.spoke_name || "backup"}.json`;
+  a.click();
+});
+
+document.getElementById("spoke-import-file").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const text = await file.text();
+  const msg = document.getElementById("conf-msg");
+  msg.textContent = "IMPORTING...";
+  try {
+    if (text.trim().startsWith("{")) {
+      await api("/api/config/import", { method: "POST", body: JSON.stringify({ bundle: JSON.parse(text) }) });
+    } else {
+      await api("/api/config/import", { method: "POST", body: JSON.stringify({ wg_conf: text }) });
+    }
+    msg.textContent = `IMPORTED ${file.name} LIVE.`;
+    refresh();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+  e.target.value = "";
+});
+
+const spDlForm = document.getElementById("sp-dl-form");
+if (spDlForm) {
+  spDlForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("sp-dl-msg");
+    msg.textContent = "APPLYING...";
+    try {
+      const ips = document.getElementById("sp-dl-ips").value.split(",").map((x) => x.trim()).filter(Boolean);
+      const subnets = document.getElementById("sp-dl-subnets").value.split(",").map((x) => x.trim()).filter(Boolean);
+      await api("/api/direct-links", {
+        method: "POST",
+        body: JSON.stringify({
+          partner_spoke_name: document.getElementById("sp-dl-name").value.trim(),
+          partner_endpoint: document.getElementById("sp-dl-ep").value.trim(),
+          partner_public_key: document.getElementById("sp-dl-pub").value.trim(),
+          partner_lan_subnets: subnets,
+          local_direct_ip_v4: ips[0] || "10.220.0.1",
+          partner_direct_ip_v4: ips[1] || "10.220.0.2",
+          psk: document.getElementById("sp-dl-psk").value.trim(),
+          failover_via_hub: document.getElementById("sp-dl-fb").checked,
+          enabled: true,
+        }),
+      });
+      msg.textContent = "DIRECT-LINK AKTIVIERT (WG-DIRECT + HUB FAILOVER).";
+      spDlForm.reset();
+      document.getElementById("sp-dl-ips").value = "10.220.0.1, 10.220.0.2";
+      document.getElementById("sp-dl-fb").checked = true;
+      refresh();
+    } catch (err) {
+      msg.textContent = `ERR: ${err.message}`;
+    }
+  });
+}
+
+(function setDynamicCopyright() {
+  const el = document.getElementById("vardnet-copyright");
+  if (!el) return;
+  const yr = new Date().getFullYear();
+  const range = yr > 2026 ? `2026\u2013${yr}` : "2026";
+  el.textContent = `\u00A9 ${range} Thomas M\u00FCller (itm)`;
+})();
+
+init();
