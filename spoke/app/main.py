@@ -131,6 +131,7 @@ def _load_settings() -> dict[str, Any]:
         "probe_ip_v6": os.getenv("HUB_PROBE_IP_V6", "fd10:100::1"),
         "auto_failover": os.getenv("AUTO_FAILOVER", "true").lower() == "true",
         "failover_threshold": int(os.getenv("FAILOVER_THRESHOLD", "3")),
+        "auto_gua_sync": os.getenv("AUTO_GUA_SYNC", "false").lower() == "true",
         "gateways": _default_gateways(),
         "sso": _default_sso(),
         "direct_links": [],
@@ -157,6 +158,7 @@ class SpokeController:
         self.direct_link_state: dict[str, dict[str, Any]] = {}
         self.last_error: str | None = None
         self.consecutive_failures: int = 0
+        self.last_reported_gua: str = ""
         self.events: list[dict[str, Any]] = []
         self._task: asyncio.Task[None] | None = None
 
@@ -532,6 +534,8 @@ class SpokeController:
             await asyncio.sleep(3.0)
             if self.settings.get("direct_links"):
                 await self._probe_direct_links()
+            if self.settings.get("auto_gua_sync") and self.live_mode:
+                await self._check_and_push_gua_prefix()
             eps = self.settings.get("hub_endpoints") or []
             if not self.live_mode or not self.settings.get("auto_failover", True) or len(eps) < 2:
                 continue
@@ -547,6 +551,58 @@ class SpokeController:
                         self.switch_hub_index(next_idx, f"Probe {probe_ip} fehlgeschlagen")
                     except ValueError:
                         pass
+
+    async def _check_and_push_gua_prefix(self) -> None:
+        """Detect dynamic ISP/FRITZ!Box IPv6 GUA /64 prefix changes on LAN and push signed update to Hub."""
+        if not shutil.which("ip"):
+            return
+        lan_if = self.settings.get("lan_interface") or "eth0"
+        res = await asyncio.to_thread(_run, ["ip", "-6", "-o", "addr", "show", "dev", lan_if, "scope", "global"])
+        if res.returncode != 0:
+            return
+        gua_net_range = ipaddress.IPv6Network("2000::/3")
+        detected = ""
+        for line in res.stdout.splitlines():
+            m = re.search(r"inet6\s+([0-9a-fA-F:]+/\d+)", line)
+            if not m:
+                continue
+            try:
+                iface_ip = ipaddress.IPv6Interface(m.group(1))
+                if iface_ip.ip in gua_net_range:
+                    detected = str(ipaddress.IPv6Network(f"{iface_ip.ip}/64", strict=False))
+                    break
+            except ValueError:
+                continue
+        if not detected or detected == self.last_reported_gua:
+            return
+        sso = self.settings.get("sso") or {}
+        shared_key = sso.get("shared_key") or ""
+        spoke_id = sso.get("spoke_id") or SPOKE_NAME
+        hub_ip = self.settings.get("probe_ip_v4", "10.100.0.1")
+        if not shared_key:
+            return
+        body = json.dumps({"gua_prefix": detected}, separators=(",", ":")).encode("utf-8")
+        ts = str(int(time.time()))
+        sig = hmac.new(shared_key.encode("utf-8"), ts.encode("utf-8") + b"." + body, hashlib.sha256).hexdigest()
+        try:
+            import ssl, urllib.request
+            ctx = ssl._create_unverified_context()
+            req = urllib.request.Request(
+                f"https://{hub_ip}:8443/api/internal/spoke-gua-update",
+                data=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-VardNet-Spoke-Id": spoke_id,
+                    "X-VardNet-Timestamp": ts,
+                    "X-VardNet-Signature": sig,
+                },
+                method="POST",
+            )
+            await asyncio.to_thread(urllib.request.urlopen, req, timeout=4, context=ctx)
+            self.last_reported_gua = detected
+            self._log("GUA_PREFIX_SYNC", f"Dynamic IPv6 GUA prefix updated at Hub -> {detected}")
+        except Exception:
+            pass
 
     def sanitized_sso(self) -> dict[str, Any]:
         sso = self.settings.get("sso") or {}
@@ -613,7 +669,7 @@ async def lifespan(_app: FastAPI):
     await controller.stop()
 
 
-app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.7.0.3", lifespan=lifespan)
+app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.8.0.0", lifespan=lifespan)
 
 
 def _set_cookie(response: Response, username: str, role: str = "admin") -> None:
@@ -1219,9 +1275,28 @@ STATIC_DIR = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
+@app.get("/api/update-check")
+async def spoke_update_check(_u: str = Depends(_verify_session)) -> dict[str, Any]:
+    import urllib.request
+    cur = "2026.8.0.0"
+    out = {"current_version": cur, "latest_version": cur, "update_available": False, "release_url": "https://github.com/itmkoeln/vardnet/releases"}
+    try:
+        req = urllib.request.Request("https://api.github.com/repos/itmkoeln/vardnet/releases/latest", headers={"Accept": "application/vnd.github+json", "User-Agent": "VardNet"})
+        raw = await asyncio.to_thread(lambda: urllib.request.urlopen(req, timeout=3).read().decode())
+        rel = json.loads(raw)
+        tag = str(rel.get("tag_name") or "").lstrip("v")
+        if tag:
+            out["latest_version"] = tag
+            out["release_url"] = rel.get("html_url") or out["release_url"]
+            out["update_available"] = tag > cur
+    except Exception:
+        pass
+    return out
+
+
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-spoke", "version": "2026.7.0.3", "spoke_name": SPOKE_NAME, "live": controller.live_mode, "setup_required": env_mgr.is_setup_required()}
+    return {"ok": True, "app": "vardnet-spoke", "version": "2026.8.0.0", "spoke_name": SPOKE_NAME, "live": controller.live_mode, "setup_required": env_mgr.is_setup_required()}
 
 
 @app.get("/")

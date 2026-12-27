@@ -125,6 +125,10 @@ async function refresh() {
     }
   }
   renderSpokeEnv();
+  api("/api/update-check").then((u) => {
+    const b = document.getElementById("sp-update-badge");
+    if (b && u.update_available) { b.textContent = `UPDATE v${u.latest_version}`; b.href = u.release_url; b.classList.remove("hidden"); }
+  }).catch(() => {});
 }
 
 window.toggleSpDl = async (id, enabled) => { await api(`/api/direct-links/${id}`, { method: "PUT", body: JSON.stringify({ enabled }) }); refresh(); };

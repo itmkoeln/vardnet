@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -187,22 +188,49 @@ def _seed_demo_spokes_if_requested() -> None:
     )
 
 
+_update_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+CURRENT_VERSION = "2026.8.0.0"
+
+
+async def _expiry_reaper_loop() -> None:
+    last_expired_ids: set[str] = set()
+    while True:
+        await asyncio.sleep(30.0)
+        try:
+            now_expired = {
+                c["id"]
+                for c in store.list_roaming_clients()
+                if c.get("enabled", True) and StateStore.is_client_expired(c)
+            }
+            if now_expired != last_expired_ids:
+                last_expired_ids = now_expired
+                _sync_wireguard()
+        except Exception:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     if ha_mgr.configured_role != "standby":
         _seed_demo_spokes_if_requested()
     _sync_wireguard()
     ha_mgr.start()
+    reaper_task = asyncio.create_task(_expiry_reaper_loop())
     if tcp_relay.enabled:
         await tcp_relay.apply(enabled=True, wg_port=store.get_hub()["listen_port"])
     yield
+    reaper_task.cancel()
+    try:
+        await reaper_task
+    except asyncio.CancelledError:
+        pass
     await tcp_relay.stop()
     await ha_mgr.stop()
 
 
 app = FastAPI(
     title="Vard网 (VardNet) — Dual-Stack Hub-and-Spoke PQC Console",
-    version="2026.7.0.3",
+    version=CURRENT_VERSION,
     lifespan=lifespan,
 )
 
@@ -258,6 +286,45 @@ class SetupCompleteRequest(BaseModel):
     password: str = Field(..., min_length=8, max_length=128)
     public_endpoint: str = ""
     base_domain: str = ""
+    client_isolation: bool = True
+
+
+class RoamingDefaultsRequest(BaseModel):
+    client_isolation: bool | None = None
+    default_dns: str | None = None
+    default_search_domains: str | None = None
+
+
+class RoamingClientCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    description: str = ""
+    tunnel_ip_v4: str | None = None
+    tunnel_ip_v6: str | None = None
+    enabled: bool = True
+    tunnel_mode: str = "split"
+    exit_mode: str = "hub-wan"
+    exit_spoke_id: str = ""
+    endpoint_override: str = ""
+    dns: str = ""
+    search_domains: str = ""
+    allow_client_to_client: bool | None = None
+    resource_rules: list[dict[str, Any]] = Field(default_factory=list)
+    expires_at: str = ""
+
+
+class RoamingClientUpdateRequest(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    enabled: bool | None = None
+    tunnel_mode: str | None = None
+    exit_mode: str | None = None
+    exit_spoke_id: str | None = None
+    endpoint_override: str | None = None
+    dns: str | None = None
+    search_domains: str | None = None
+    allow_client_to_client: bool | None = None
+    resource_rules: list[dict[str, Any]] | None = None
+    expires_at: str | None = None
 
 
 class EnvUpdateRequest(BaseModel):
@@ -488,7 +555,8 @@ def complete_first_boot_setup(body: SetupCompleteRequest, response: Response) ->
         store.update_sso({"users": users})
     if hub_updates:
         store.update_hub(hub_updates)
-        _sync_wireguard()
+    store.update_roaming_defaults({"client_isolation": body.client_isolation})
+    _sync_wireguard()
     _set_session_cookie(response, uname, "admin")
     return {"ok": True, "user": uname, "setup_completed": True}
 
@@ -1219,6 +1287,215 @@ def get_routing_overview(_user: str = Depends(_verify_session)) -> dict[str, Any
     }
 
 
+# ---------------------------------------------------------------------------
+# Roaming Clients (Mobile / Desktop QR, Key-Burn, One-Time Share, L3/L4, Expiry)
+# ---------------------------------------------------------------------------
+@app.get("/api/roaming/defaults")
+def get_roaming_defaults(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    return store.get_roaming_defaults()
+
+
+@app.put("/api/roaming/defaults")
+def update_roaming_defaults(
+    body: RoamingDefaultsRequest,
+    _user: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    _require_quorum_write()
+    res = store.update_roaming_defaults(body.model_dump(exclude_none=True))
+    _sync_wireguard()
+    return res
+
+
+@app.get("/api/clients")
+def list_roaming_clients(_user: dict[str, str] = Depends(_verify_session)) -> list[dict[str, Any]]:
+    hub = store.get_hub()
+    tel = wg_mgr.get_peer_telemetry(hub["interface"])
+    out = []
+    for c in store.list_roaming_clients():
+        item = {k: v for k, v in c.items() if k != "private_key"}
+        item["expired"] = StateStore.is_client_expired(c)
+        item["has_private_key"] = bool(c.get("private_key"))
+        item["telemetry"] = tel.get(c["public_key"], {"status": "offline", "rx_bytes": 0, "tx_bytes": 0})
+        out.append(item)
+    return out
+
+
+@app.post("/api/clients", status_code=201)
+def create_roaming_client(
+    body: RoamingClientCreateRequest,
+    _user: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    _require_quorum_write()
+    try:
+        cli = store.create_roaming_client(body.model_dump(exclude_none=True))
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    configs = wg_mgr.render_roaming_client_configs(store.snapshot(), cli)
+    safe = {k: v for k, v in cli.items() if k != "private_key"}
+    return {"client": safe, **configs}
+
+
+@app.put("/api/clients/{client_id}")
+def update_roaming_client(
+    client_id: str,
+    body: RoamingClientUpdateRequest,
+    _user: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    _require_quorum_write()
+    try:
+        cli = store.update_roaming_client(client_id, body.model_dump(exclude_none=True))
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    cli.pop("private_key", None)
+    return cli
+
+
+@app.delete("/api/clients/{client_id}")
+def delete_roaming_client(
+    client_id: str,
+    _user: dict[str, str] = Depends(_require_operator),
+) -> dict[str, bool]:
+    _require_quorum_write()
+    if not store.delete_roaming_client(client_id):
+        raise HTTPException(status_code=404, detail="Roaming client not found.")
+    _sync_wireguard()
+    return {"ok": True}
+
+
+@app.get("/api/clients/{client_id}/configs")
+def get_roaming_client_configs(
+    client_id: str,
+    _user: dict[str, str] = Depends(_verify_session),
+) -> dict[str, Any]:
+    cli = store.get_roaming_client(client_id)
+    if not cli:
+        raise HTTPException(status_code=404, detail="Roaming client not found.")
+    return wg_mgr.render_roaming_client_configs(store.snapshot(), cli)
+
+
+@app.post("/api/clients/{client_id}/confirm-reset")
+def confirm_reset_client_key(
+    client_id: str,
+    _user: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    """Reset after Save/Confirm: permanently burn the client's private key from Hub storage."""
+    _require_quorum_write()
+    try:
+        cli = store.burn_roaming_client_private_key(client_id)
+    except StateError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "client_id": cli["id"], "key_reset_done": True}
+
+
+@app.post("/api/clients/{client_id}/reissue-key")
+def reissue_client_key(
+    client_id: str,
+    _user: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    """Generate a new keypair + PSK for a lost device and sync wg0."""
+    _require_quorum_write()
+    try:
+        cli = store.reissue_roaming_client_key(client_id)
+    except StateError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    _sync_wireguard()
+    return wg_mgr.render_roaming_client_configs(store.snapshot(), cli)
+
+
+@app.post("/api/clients/{client_id}/share")
+def create_one_time_client_share(
+    client_id: str,
+    _user: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    _require_quorum_write()
+    try:
+        tok_info = store.create_client_share_token(client_id)
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**tok_info, "share_path": f"/api/share/client/{tok_info['token']}"}
+
+
+@app.get("/api/share/client/{token}")
+def consume_one_time_client_share(token: str) -> dict[str, Any]:
+    """One-time unauthenticated retrieval of Roaming Client configs; burns token & private key immediately."""
+    snap_before = store.snapshot()
+    cli = store.consume_client_share_token(token)
+    if not cli:
+        raise HTTPException(status_code=404, detail="Share link invalid, expired, or already used.")
+    configs = wg_mgr.render_roaming_client_configs(snap_before, cli)
+    return {"client_name": cli["name"], "burned": True, **configs}
+
+
+@app.post("/api/internal/spoke-gua-update")
+async def receive_spoke_gua_update(
+    request: Request,
+    x_vardnet_spoke_id: str = Header(default=""),
+    x_vardnet_timestamp: str = Header(default=""),
+    x_vardnet_signature: str = Header(default=""),
+) -> dict[str, Any]:
+    """Receive an HMAC-SHA256 signed dynamic IPv6 GUA prefix update from a Spoke over wg0."""
+    _require_quorum_write()
+    spoke = store.get_spoke(x_vardnet_spoke_id) or next(
+        (s for s in store.list_spokes() if s["name"] == x_vardnet_spoke_id), None
+    )
+    if not spoke:
+        raise HTTPException(status_code=404, detail="Spoke not found.")
+    signing_key = (store.get_sso() or {}).get("signing_key") or ""
+    spoke_key = derive_spoke_sso_key(signing_key, spoke["id"])
+    try:
+        ts_int = int(x_vardnet_timestamp)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid timestamp.") from exc
+    if abs(int(time.time()) - ts_int) > 90:
+        raise HTTPException(status_code=401, detail="Timestamp expired.")
+    raw = await request.body()
+    expected = sign_spoke_push_payload(spoke_key, x_vardnet_timestamp, raw)
+    if not hmac.compare_digest(expected, x_vardnet_signature):
+        raise HTTPException(status_code=403, detail="Invalid HMAC-SHA256 signature.")
+    payload = json.loads(raw.decode("utf-8"))
+    new_gua = str(payload.get("gua_prefix") or "").strip()
+    try:
+        updated = store.update_spoke_gua_prefix(spoke["id"], new_gua)
+    except (StateError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    return {"ok": True, "spoke_id": updated["id"], "lan_subnets": updated["lan_subnets"]}
+
+
+@app.get("/api/update-check")
+async def check_github_updates(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    """Check GitHub Releases (itmkoeln/vardnet) for a newer VardNet version (cached 1h)."""
+    now = time.time()
+    if _update_cache["data"] and (now - _update_cache["ts"]) < 3600:
+        return _update_cache["data"]
+    result = {
+        "current_version": CURRENT_VERSION,
+        "latest_version": CURRENT_VERSION,
+        "update_available": False,
+        "release_url": "https://github.com/itmkoeln/vardnet/releases",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=3.5) as client:
+            r = await client.get(
+                "https://api.github.com/repos/itmkoeln/vardnet/releases/latest",
+                headers={"Accept": "application/vnd.github+json"},
+            )
+            if r.status_code == 200:
+                rel = r.json()
+                tag = str(rel.get("tag_name") or "").lstrip("v")
+                if tag:
+                    result["latest_version"] = tag
+                    result["release_url"] = rel.get("html_url") or result["release_url"]
+                    result["update_available"] = tag != CURRENT_VERSION and tag > CURRENT_VERSION
+    except Exception:
+        pass
+    _update_cache["ts"] = now
+    _update_cache["data"] = result
+    return result
+
+
 @app.get("/api/spoke-failover")
 def get_spoke_failover_groups(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
     """List all Spoke A/B Failover Groups, active winner, standby members, and shared LAN subnets."""
@@ -1603,7 +1880,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-hub", "version": "2026.7.0.3", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active, "has_quorum": ha_mgr.can_write(), "setup_required": env_mgr.is_setup_required()}
+    return {"ok": True, "app": "vardnet-hub", "version": CURRENT_VERSION, "node_id": ha_mgr.node_id, "active": ha_mgr.is_active, "has_quorum": ha_mgr.can_write(), "setup_required": env_mgr.is_setup_required()}
 
 
 @app.get("/")

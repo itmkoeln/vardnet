@@ -26,6 +26,7 @@
         <label class="hud-field"><span>NEW ADMIN PASSWORD (MIN 8 CHARS)</span><input type="password" id="setup-pass" minlength="8" required /></label>
         <label class="hud-field"><span>PUBLIC ENDPOINT (OPTIONAL)</span><input type="text" id="setup-endpoint" placeholder="e.g. hub-1.vpn.meinedomain.hamburg" /></label>
         <label class="hud-field"><span>BASE DOMAIN (OPTIONAL)</span><input type="text" id="setup-domain" placeholder="e.g. vpn.meinedomain.hamburg" /></label>
+        <label class="checkbox-row full-width"><input type="checkbox" id="setup-client-iso" checked /><span>ZERO-TRUST ROAMING CLIENT ISOLATION (BLOCK CLIENT-TO-CLIENT BY DEFAULT)</span></label>
         <div id="setup-error" class="hud-alert alarm hidden"></div>
         <button type="submit" class="hud-btn primary full">COMPLETE INITIAL INSTALL &gt;</button>
       </form>
@@ -49,6 +50,7 @@
         </div>
       </div>
       <div class="topbar-right">
+        <a id="update-badge" class="hud-tag amber hidden" href="https://github.com/itmkoeln/vardnet/releases" target="_blank" rel="noopener" style="text-decoration:none">UPDATE AVAILABLE</a>
         <span id="ha-badge" class="hud-tag cyan">HA: ACTIVE/ACTIVE</span>
         <span id="pqc-badge" class="hud-tag cyan">KEM: MLKEM1024</span>
         <span id="cert-badge" class="hud-tag muted">CERT: ML-DSA-87</span>
@@ -100,6 +102,7 @@
         <button class="hud-tab" data-tab="diagnostics">05 // KERNEL DIAGNOSTICS</button>
         <button class="hud-tab" data-tab="runbook">06 // ROUTER RUNBOOK</button>
         <button class="hud-tab" data-tab="sso">07 // SSO &amp; ACCESS</button>
+        <button class="hud-tab" data-tab="clients">08 // ROAMING CLIENTS</button>
       </nav>
 
       <!-- TAB 01: TOPOLOGY, 3D RACK, SPOKES & LIVE ROUTING MATRIX -->
@@ -726,10 +729,114 @@
           </div>
         </div>
       </section>
+      <!-- TAB 08: ROAMING CLIENTS (MOBILE / DESKTOP QR, L3/L4 POLICIES, EXPIRY) -->
+      <section id="tab-clients" class="tab-panel hidden">
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">MOBILE &amp; DESKTOP CLIENTS // IOS · ANDROID · WINDOWS · MACOS · LINUX</div>
+              <h2>ROAMING CLIENTS DEFAULTS &amp; ZERO-TRUST ISOLATION</h2>
+            </div>
+          </div>
+          <form id="roaming-defaults-form" class="form-grid">
+            <label class="checkbox-row full-width"><input type="checkbox" id="rd-isolation" checked /><span>ZERO-TRUST CLIENT ISOLATION (BLOCK CLIENT-TO-CLIENT TRAFFIC BY DEFAULT)</span></label>
+            <label class="hud-field"><span>DEFAULT CLIENT DNS (IPV4 / IPV6)</span><input type="text" id="rd-dns" placeholder="10.100.0.1, fd10:100::1" /></label>
+            <label class="hud-field"><span>DEFAULT SEARCH DOMAINS</span><input type="text" id="rd-search" placeholder="e.g. lan.internal, home.arpa" /></label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary sm">SAVE ROAMING DEFAULTS</button>
+              <span id="rd-msg" class="panel-note"></span>
+            </div>
+          </form>
+        </div>
+
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">PROVISION ROAMING DEVICE // MULTI-HUB BACKUP QR · KEY RESET AFTER SAVE</div>
+              <h2>NEW ROAMING CLIENT</h2>
+            </div>
+          </div>
+          <form id="client-create-form" class="form-grid">
+            <label class="hud-field"><span>CLIENT NAME *</span><input type="text" id="rc-name" placeholder="e.g. iphone-thomas" required /></label>
+            <label class="hud-field"><span>DESCRIPTION</span><input type="text" id="rc-desc" placeholder="iOS / Laptop / Field" /></label>
+            <label class="hud-field">
+              <span>TUNNEL MODE</span>
+              <select id="rc-mode"><option value="split">SPLIT TUNNEL (LANS ONLY)</option><option value="full">FULL TUNNEL (0.0.0.0/0, ::/0)</option></select>
+            </label>
+            <label class="hud-field">
+              <span>FULL-TUNNEL EXIT</span>
+              <select id="rc-exit"><option value="hub-wan">HUB WAN (INTERNET EXIT)</option><option value="spoke">EXIT VIA SPECIFIC SPOKE</option></select>
+            </label>
+            <label class="hud-field"><span>CUSTOM DNS (OPTIONAL)</span><input type="text" id="rc-dns" placeholder="inherits Hub default if empty" /></label>
+            <label class="hud-field"><span>ENDPOINT OVERRIDE (OPTIONAL)</span><input type="text" id="rc-ep" placeholder="e.g. vpn.meinedomain.hamburg:51820" /></label>
+            <label class="hud-field"><span>EXPIRY DATE (OPTIONAL, UTC)</span><input type="datetime-local" id="rc-expires" /></label>
+            <label class="hud-field"><span>L3/L4 RESOURCE RULES (CIDR|PROTO|PORTS, ONE PER LINE)</span><textarea id="rc-rules" class="code-box" style="min-height:56px" placeholder="172.30.10.5/32|tcp|443,8080&#10;fd00:10::/64|any|"></textarea></label>
+            <label class="checkbox-row full-width"><input type="checkbox" id="rc-c2c" /><span>ALLOW CLIENT-TO-CLIENT COMMUNICATION FOR THIS DEVICE</span></label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary sm">+ CREATE CLIENT &amp; SHOW MULTI-HUB QR</button>
+              <span id="rc-msg" class="panel-note"></span>
+            </div>
+          </form>
+        </div>
+
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">ACTIVE ROAMING PEERS // AUTO-EXPIRY REAPER</div>
+              <h2>ROAMING CLIENTS REGISTRY</h2>
+            </div>
+            <span id="rc-count-tag" class="hud-tag cyan">0 CLIENTS</span>
+          </div>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead>
+                <tr>
+                  <th>STATE</th>
+                  <th>CLIENT</th>
+                  <th>TUNNEL V4 / V6</th>
+                  <th>MODE / POLICY</th>
+                  <th>EXPIRY / KEY HYGIENE</th>
+                  <th>CONTROLS</th>
+                </tr>
+              </thead>
+              <tbody id="clients-tbody">
+                <tr><td colspan="6" class="empty-cell">NO ROAMING CLIENTS PROVISIONED YET.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.7.0.3 "GRACIA GRUO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.8.0.0 "HELA HIRUNDO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
+  </div>
+
+  <!-- Modal: Roaming Client Multi-Hub QR Codes + Key Reset -->
+  <div id="client-qr-modal" class="modal hidden">
+    <div class="hud-panel modal-card" style="max-width:860px">
+      <span class="corner tl"></span><span class="corner tr"></span>
+      <span class="corner bl"></span><span class="corner br"></span>
+      <div class="modal-header">
+        <h3 id="client-qr-title">ROAMING CLIENT QR &amp; BACKUP HUB PROFILES</h3>
+        <button class="btn-icon" data-close-modal="client-qr-modal">&times;</button>
+      </div>
+      <div id="client-qr-body"></div>
+      <div class="modal-footer" style="margin-top:12px;justify-content:space-between;flex-wrap:wrap;gap:8px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="btn-client-share" class="hud-btn ghost sm" type="button">CREATE ONE-TIME SHARE LINK</button>
+          <button id="btn-client-confirm-reset" class="hud-btn warn sm" type="button">CONFIRM SAVED &amp; RESET PRIVATE KEY</button>
+        </div>
+        <button class="hud-btn ghost sm" data-close-modal="client-qr-modal" type="button">CLOSE</button>
+      </div>
+      <div id="client-share-out" class="panel-note" style="margin-top:8px"></div>
+    </div>
   </div>
 
   <!-- Modal: Add / Edit Spoke -->

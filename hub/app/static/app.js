@@ -118,6 +118,8 @@ async function refreshAll() {
     renderNpmPanel();
     renderRuntimeEnv();
     renderSpokeFailoverAB();
+    renderRoamingClients();
+    checkHubUpdates();
   } catch (err) {
     console.error("Telemetry sync error:", err);
   }
@@ -2014,6 +2016,7 @@ document.getElementById("setup-form")?.addEventListener("submit", async (e) => {
         password: document.getElementById("setup-pass").value,
         public_endpoint: document.getElementById("setup-endpoint").value.trim(),
         base_domain: document.getElementById("setup-domain").value.trim(),
+        client_isolation: Boolean(document.getElementById("setup-client-iso")?.checked ?? true),
       }),
     });
     initAuth();
@@ -2112,6 +2115,189 @@ window.switchSpokeAB = async (group, targetId = null) => {
     alert(err.message);
   }
 };
+
+let _activeQrClientId = null;
+
+async function checkHubUpdates() {
+  const badge = document.getElementById("update-badge");
+  if (!badge) return;
+  try {
+    const u = await api("/api/update-check");
+    if (u.update_available) {
+      badge.textContent = `UPDATE v${u.latest_version}`;
+      badge.href = u.release_url;
+      badge.classList.remove("hidden");
+    }
+  } catch {}
+}
+
+async function renderRoamingClients() {
+  const tbody = document.getElementById("clients-tbody");
+  if (!tbody) return;
+  try {
+    const [clients, defaults] = await Promise.all([
+      api("/api/clients"),
+      api("/api/roaming/defaults"),
+    ]);
+    if (document.activeElement?.closest("#roaming-defaults-form") === null) {
+      document.getElementById("rd-isolation").checked = Boolean(defaults.client_isolation);
+      document.getElementById("rd-dns").value = defaults.default_dns || "";
+      document.getElementById("rd-search").value = defaults.default_search_domains || "";
+    }
+    const badge = document.getElementById("rc-count-tag");
+    if (badge) badge.textContent = `${clients.length} CLIENT${clients.length === 1 ? "" : "S"}`;
+    if (!clients.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">NO ROAMING CLIENTS PROVISIONED YET.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = clients
+      .map((c) => {
+        const stTag = c.expired
+          ? `<span class="hud-tag red">EXPIRED</span>`
+          : !c.enabled
+          ? `<span class="hud-tag muted">DISABLED</span>`
+          : c.telemetry?.status === "online"
+          ? `<span class="hud-tag cyan">ONLINE</span>`
+          : `<span class="hud-tag amber">READY</span>`;
+        const rulesTxt = (c.resource_rules || []).length
+          ? `${c.resource_rules.length} L3/L4 RULE(S)`
+          : "ALL SPOKE LANS";
+        const keyTxt = c.key_reset_done
+          ? `<span class="hud-tag cyan">KEY RESET (ZERO-KNOWLEDGE)</span>`
+          : `<span class="hud-tag amber">QR READY (UNCONFIRMED)</span>`;
+        return `
+          <tr>
+            <td>${stTag}</td>
+            <td class="mono"><strong>${escapeHtml(c.name)}</strong>${c.description ? `<div class="panel-note">${escapeHtml(c.description)}</div>` : ""}</td>
+            <td class="mono">${escapeHtml(c.tunnel_ip_v4)}<div class="panel-note">${escapeHtml(c.tunnel_ip_v6)}</div></td>
+            <td class="mono">${escapeHtml(c.tunnel_mode.toUpperCase())} (${escapeHtml(c.exit_mode)})<div class="panel-note">${rulesTxt}</div></td>
+            <td class="mono">${c.expires_at ? escapeHtml(c.expires_at.slice(0, 16)) : "NEVER"}<div>${keyTxt}</div></td>
+            <td>
+              <div class="action-group">
+                ${c.has_private_key ? `<button class="hud-btn primary sm" onclick="openClientQrModal('${c.id}', '${escapeHtml(c.name)}')">QR / CONF</button>` : `<button class="hud-btn ghost sm" onclick="reissueClientKey('${c.id}', '${escapeHtml(c.name)}')">RE-ISSUE KEY</button>`}
+                ${c.expired ? `<button class="hud-btn primary sm" onclick="extendClientExpiry('${c.id}')">+30D</button>` : ""}
+                <button class="hud-btn danger sm" onclick="deleteRoamingClient('${c.id}')">DEL</button>
+              </div>
+            </td>
+          </tr>`;
+      })
+      .join("");
+  } catch {}
+}
+
+window.openClientQrModal = async (clientId, name, preloaded = null) => {
+  _activeQrClientId = clientId;
+  document.getElementById("client-qr-title").textContent = `ROAMING CLIENT // ${name.toUpperCase()} — PRIMARY & BACKUP HUB QR`;
+  document.getElementById("client-share-out").textContent = "";
+  const data = preloaded || (await api(`/api/clients/${clientId}/configs`));
+  const body = document.getElementById("client-qr-body");
+  if (data.key_reset_done || !(data.profiles || []).length) {
+    body.innerHTML = `<div class="info-box">Private key was already reset for Zero-Knowledge hygiene. Use <strong>RE-ISSUE KEY</strong> to generate a new keypair.</div>`;
+  } else {
+    body.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px">
+      ${data.profiles
+        .map(
+          (p) => `
+        <div class="info-box" style="text-align:center">
+          <div class="panel-eyebrow" style="margin-bottom:6px">${escapeHtml(p.label)} (${escapeHtml(p.endpoint)})</div>
+          <div style="background:#fff;padding:8px;display:inline-block;margin-bottom:8px">${p.qr_svg || "<code>QR SVG unavailable</code>"}</div>
+          <details style="text-align:left"><summary style="cursor:pointer;font-size:11px;color:#3BE8FF">SHOW .CONF</summary><pre class="code-box" style="font-size:10px;margin-top:6px">${escapeHtml(p.wg_conf)}</pre></details>
+        </div>`
+        )
+        .join("")}
+    </div>`;
+  }
+  document.getElementById("client-qr-modal").classList.remove("hidden");
+};
+
+window.reissueClientKey = async (id, name) => {
+  if (!confirm("Generate a new WireGuard keypair & PSK for this client? The old device config will stop working.")) return;
+  const data = await api(`/api/clients/${id}/reissue-key`, { method: "POST" });
+  await refreshAll();
+  openClientQrModal(id, name, data);
+};
+
+window.extendClientExpiry = async (id) => {
+  const next = new Date(Date.now() + 30 * 86400 * 1000).toISOString();
+  await api(`/api/clients/${id}`, { method: "PUT", body: JSON.stringify({ expires_at: next }) });
+  refreshAll();
+};
+
+window.deleteRoamingClient = async (id) => {
+  if (!confirm("Delete this Roaming Client?")) return;
+  await api(`/api/clients/${id}`, { method: "DELETE" });
+  refreshAll();
+};
+
+document.getElementById("btn-client-confirm-reset")?.addEventListener("click", async () => {
+  if (!_activeQrClientId) return;
+  if (!confirm("Confirm you saved the QR/.conf? The private key will be permanently deleted from the Hub.")) return;
+  await api(`/api/clients/${_activeQrClientId}/confirm-reset`, { method: "POST" });
+  closeModal("client-qr-modal");
+  refreshAll();
+});
+
+document.getElementById("btn-client-share")?.addEventListener("click", async () => {
+  if (!_activeQrClientId) return;
+  try {
+    const res = await api(`/api/clients/${_activeQrClientId}/share`, { method: "POST" });
+    const fullUrl = `${window.location.origin}${res.share_path}`;
+    document.getElementById("client-share-out").innerHTML = `ONE-TIME SHARE LINK (burns private key on first open): <code>${escapeHtml(fullUrl)}</code>`;
+  } catch (err) {
+    document.getElementById("client-share-out").textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("roaming-defaults-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("rd-msg");
+  await api("/api/roaming/defaults", {
+    method: "PUT",
+    body: JSON.stringify({
+      client_isolation: document.getElementById("rd-isolation").checked,
+      default_dns: document.getElementById("rd-dns").value.trim(),
+      default_search_domains: document.getElementById("rd-search").value.trim(),
+    }),
+  });
+  msg.textContent = "ROAMING DEFAULTS SAVED.";
+  refreshAll();
+});
+
+document.getElementById("client-create-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("rc-msg");
+  msg.textContent = "PROVISIONING...";
+  try {
+    const rawRules = document.getElementById("rc-rules").value.trim();
+    const rules = rawRules
+      ? rawRules.split("\n").map((line) => {
+          const [cidr, proto, ports] = line.split("|").map((x) => (x || "").trim());
+          return { cidr, proto: proto || "any", ports: ports || "" };
+        }).filter((r) => r.cidr)
+      : [];
+    const expVal = document.getElementById("rc-expires").value;
+    const res = await api("/api/clients", {
+      method: "POST",
+      body: JSON.stringify({
+        name: document.getElementById("rc-name").value.trim(),
+        description: document.getElementById("rc-desc").value.trim(),
+        tunnel_mode: document.getElementById("rc-mode").value,
+        exit_mode: document.getElementById("rc-exit").value,
+        dns: document.getElementById("rc-dns").value.trim(),
+        endpoint_override: document.getElementById("rc-ep").value.trim(),
+        expires_at: expVal ? new Date(expVal).toISOString() : "",
+        allow_client_to_client: document.getElementById("rc-c2c").checked,
+        resource_rules: rules,
+      }),
+    });
+    msg.textContent = "CLIENT CREATED — SCAN QR & CLICK CONFIRM RESET!";
+    e.target.reset();
+    await refreshAll();
+    openClientQrModal(res.client.id, res.client.name, res);
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
 
 (function setDynamicCopyright() {
   const el = document.getElementById("vardnet-copyright");

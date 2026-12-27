@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from sso_manager import derive_spoke_sso_key
+from storage import StateStore
 
 
 def _run(
@@ -213,7 +214,106 @@ class WireGuardManager:
             lines.append(f"AllowedIPs = {', '.join(allowed)}")
             lines.append("")
 
+        for cli in state.get("roaming_clients", []):
+            if not cli.get("enabled", True) or StateStore.is_client_expired(cli):
+                continue
+            if not stripped:
+                lines.append(f"# Roaming Client: {cli['name']} ({cli['id']})")
+            lines.append("[Peer]")
+            lines.append(f"PublicKey = {cli['public_key']}")
+            if cli.get("preshared_key"):
+                lines.append(f"PresharedKey = {cli['preshared_key']}")
+            lines.append(f"AllowedIPs = {cli['tunnel_ip_v4']}/32, {cli['tunnel_ip_v6']}/128")
+            lines.append("")
+
         return "\n".join(lines)
+
+    def render_roaming_client_configs(
+        self, state: dict[str, Any], client: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Render Primary + Backup Hub WireGuard configs for a Roaming Client (for QR codes & .conf)."""
+        hub = state["hub"]
+        rd = state.get("roaming_defaults") or {}
+        priv = client.get("private_key")
+        if not priv:
+            return {"key_reset_done": True, "profiles": []}
+
+        # AllowedIPs: full tunnel (0.0.0.0/0, ::/0) or split tunnel (Hub + resource_rules / Spoke LANs)
+        if client.get("tunnel_mode") == "full":
+            allowed_ips = ["0.0.0.0/0", "::/0"]
+        else:
+            allowed_ips = [hub["tunnel_cidr_v4"], hub["tunnel_cidr_v6"]]
+            rules = client.get("resource_rules") or []
+            if rules:
+                for r in rules:
+                    if r.get("cidr") and r["cidr"] not in allowed_ips:
+                        allowed_ips.append(r["cidr"])
+            else:
+                for sp in state.get("spokes", []):
+                    if not sp.get("enabled", True):
+                        continue
+                    for c in sp.get("lan_subnets", []):
+                        if c not in allowed_ips:
+                            allowed_ips.append(c)
+
+        dns_raw = (client.get("dns") or rd.get("default_dns") or hub.get("dns") or "").strip()
+        search_raw = (client.get("search_domains") or rd.get("default_search_domains") or "").strip()
+        dns_parts = [x.strip() for x in dns_raw.split(",") if x.strip()]
+        if search_raw:
+            dns_parts.extend([x.strip() for x in search_raw.split(",") if x.strip()])
+
+        port = hub["listen_port"]
+        primary_ep = (client.get("endpoint_override") or "").strip() or f"{hub['public_endpoint']}:{port}"
+        if ":" not in primary_ep:
+            primary_ep = f"{primary_ep}:{port}"
+
+        failover_eps = hub.get("failover_endpoints") or (
+            [hub["failover_endpoint"]] if hub.get("failover_endpoint") else []
+        )
+        endpoints: list[tuple[str, str]] = [("Primary Hub", primary_ep)]
+        for idx, fep in enumerate(failover_eps, start=1):
+            ep_fmt = fep if ":" in fep else f"{fep}:{port}"
+            if ep_fmt != primary_ep:
+                endpoints.append((f"Backup Hub #{idx}", ep_fmt))
+
+        profiles = []
+        for label, ep in endpoints:
+            lines = [
+                f"# VardNet Roaming Client: {client['name']} ({label})",
+                "[Interface]",
+                f"PrivateKey = {priv}",
+                f"Address = {client['tunnel_ip_v4']}/32, {client['tunnel_ip_v6']}/128",
+                f"MTU = {hub.get('mtu', 1420)}",
+            ]
+            if dns_parts:
+                lines.append(f"DNS = {', '.join(dns_parts)}")
+            lines.extend(
+                [
+                    "",
+                    "[Peer]",
+                    f"PublicKey = {hub['public_key']}",
+                ]
+            )
+            if client.get("preshared_key"):
+                lines.append(f"PresharedKey = {client['preshared_key']}")
+            lines.extend(
+                [
+                    f"Endpoint = {ep}",
+                    f"AllowedIPs = {', '.join(allowed_ips)}",
+                    "PersistentKeepalive = 25",
+                    "",
+                ]
+            )
+            wg_conf_txt = "\n".join(lines)
+            qr_svg = ""
+            try:
+                import segno
+                qr_svg = segno.make(wg_conf_txt).svg_inline(scale=4, border=2, dark="#05080F", light="#FFFFFF")
+            except Exception:
+                qr_svg = ""
+            profiles.append({"label": label, "endpoint": ep, "wg_conf": wg_conf_txt, "qr_svg": qr_svg})
+
+        return {"key_reset_done": False, "profiles": profiles}
 
     def render_spoke_config(self, state: dict[str, Any], spoke_id: str) -> str:
         hub = state["hub"]
@@ -675,6 +775,61 @@ class WireGuardManager:
                     for net_b in srcs_b:
                         _run([tool, "-A", chain, "-s", net_a, "-d", net_b, "-j", "ACCEPT"])
                         _run([tool, "-A", chain, "-s", net_b, "-d", net_a, "-j", "ACCEPT"])
+
+        # Roaming Clients: Zero-Trust L3/L4 resource policies, client isolation & full-tunnel Hub WAN exit
+        rd = state.get("roaming_defaults") or {}
+        global_iso = bool(rd.get("client_isolation", True))
+        active_clients = [
+            c for c in state.get("roaming_clients", [])
+            if c.get("enabled", True) and not StateStore.is_client_expired(c)
+        ]
+        all_spoke_nets = []
+        for sp in spokes:
+            v4s, v6s = split_subnets_by_family(sp.get("lan_subnets", []))
+            all_spoke_nets.extend(v4s if family == 4 else v6s)
+
+        for cli in active_clients:
+            src_ip = f"{cli['tunnel_ip_v4']}/32" if family == 4 else f"{cli['tunnel_ip_v6']}/128"
+            rules = cli.get("resource_rules") or []
+            if rules:
+                for r in rules:
+                    try:
+                        net = ipaddress.ip_network(r["cidr"], strict=False)
+                    except ValueError:
+                        continue
+                    if (family == 4 and net.version != 4) or (family == 6 and net.version != 6):
+                        continue
+                    proto = r.get("proto", "any")
+                    ports = (r.get("ports") or "").strip()
+                    cmd = [tool, "-A", chain, "-s", src_ip, "-d", str(net)]
+                    if proto in ("tcp", "udp"):
+                        cmd.extend(["-p", proto])
+                        if ports:
+                            cmd.extend(["-m", "multiport", "--dports", ports])
+                    elif proto == "icmp":
+                        cmd.extend(["-p", "icmp" if family == 4 else "icmpv6"])
+                    cmd.extend(["-j", "ACCEPT"])
+                    _run(cmd, check=False)
+            else:
+                for dnet in all_spoke_nets:
+                    _run([tool, "-A", chain, "-s", src_ip, "-d", dnet, "-j", "ACCEPT"], check=False)
+
+            # Client-to-client isolation (allow only if explicitly permitted for both clients)
+            if not global_iso or cli.get("allow_client_to_client"):
+                for other in active_clients:
+                    if other["id"] == cli["id"]:
+                        continue
+                    if not global_iso or (cli.get("allow_client_to_client") and other.get("allow_client_to_client")):
+                        dst_ip = f"{other['tunnel_ip_v4']}/32" if family == 4 else f"{other['tunnel_ip_v6']}/128"
+                        _run([tool, "-A", chain, "-s", src_ip, "-d", dst_ip, "-j", "ACCEPT"], check=False)
+
+            # Full-tunnel Hub WAN exit NAT (IPv4) + forwarding
+            if cli.get("tunnel_mode") == "full" and cli.get("exit_mode", "hub-wan") == "hub-wan":
+                if _run([tool, "-C", "FORWARD", "-i", iface, "-o", "eth0", "-s", src_ip, "-j", "ACCEPT"], check=False).returncode != 0:
+                    _run([tool, "-A", "FORWARD", "-i", iface, "-o", "eth0", "-s", src_ip, "-j", "ACCEPT"], check=False)
+                if family == 4:
+                    if _run(["iptables", "-t", "nat", "-C", "POSTROUTING", "-s", src_ip, "-o", "eth0", "-j", "MASQUERADE"], check=False).returncode != 0:
+                        _run(["iptables", "-t", "nat", "-A", "POSTROUTING", "-s", src_ip, "-o", "eth0", "-j", "MASQUERADE"], check=False)
 
         _run([tool, "-A", chain, "-j", "DROP"])
 

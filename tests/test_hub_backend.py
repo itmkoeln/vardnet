@@ -638,6 +638,61 @@ class TestWireGuardPQCHub(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_softether_cipher(weak)
 
+    def test_roaming_clients_multi_hub_qr_key_burn_expiry_and_gua_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            store = self._make_store(tmp)
+            store.update_hub(
+                {
+                    "public_endpoint": "hub-1.vpn.meinedomain.hamburg",
+                    "failover_endpoints": ["hub-2.vpn.meinedomain.hamburg", "hub-3.vpn.meinedomain.hamburg"],
+                }
+            )
+            sp = store.create_spoke(
+                {"name": "berlin", "lan_subnets": ["172.30.10.0/24", "fd00:10::/64", "2001:db8:10::/64"]}
+            )
+
+            # 1. Create Roaming Client with L3/L4 rules, Split Tunnel, custom DNS & future expiry
+            cli = store.create_roaming_client(
+                {
+                    "name": "iphone-thomas",
+                    "tunnel_mode": "split",
+                    "dns": "172.30.10.53",
+                    "search_domains": "berlin.internal",
+                    "resource_rules": [{"cidr": "172.30.10.5/32", "proto": "tcp", "ports": "443,8080"}],
+                    "expires_at": "2099-01-01T00:00:00+00:00",
+                }
+            )
+            self.assertFalse(StateStore.is_client_expired(cli))
+            wg_mgr = WireGuardManager(config_dir=tmp / "wg")
+            cfgs = wg_mgr.render_roaming_client_configs(store.snapshot(), cli)
+            # Primary + 2 Backup Hub configs (3 total)
+            self.assertEqual(len(cfgs["profiles"]), 3)
+            self.assertIn("DNS = 172.30.10.53, berlin.internal", cfgs["profiles"][0]["wg_conf"])
+            self.assertIn("172.30.10.5/32", cfgs["profiles"][0]["wg_conf"])
+
+            # 2. One-Time Share Link consumes & permanently burns private key
+            tok = store.create_client_share_token(cli["id"])
+            consumed = store.consume_client_share_token(tok["token"])
+            self.assertIsNotNone(consumed)
+            self.assertIsNone(store.consume_client_share_token(tok["token"]))  # cannot reuse
+            after = store.get_roaming_client(cli["id"])
+            self.assertIsNone(after["private_key"])
+            self.assertTrue(after["key_reset_done"])
+
+            # 3. Expired client is excluded from Hub wg0.conf
+            store.update_roaming_client(cli["id"], {"expires_at": "2020-01-01T00:00:00+00:00"})
+            self.assertTrue(StateStore.is_client_expired(store.get_roaming_client(cli["id"])))
+            hub_cfg = wg_mgr.render_hub_config(store.snapshot())
+            self.assertNotIn(cli["public_key"], hub_cfg)
+
+            # 4. Dynamic IPv6 GUA prefix auto-sync replaces old GUA while preserving IPv4 + ULA
+            updated_sp = store.update_spoke_gua_prefix(sp["id"], "2003:e5:9a44:200::/64")
+            self.assertIn("172.30.10.0/24", updated_sp["lan_subnets"])
+            self.assertIn("fd00:10::/64", updated_sp["lan_subnets"])
+            self.assertIn("2003:e5:9a44:200::/64", updated_sp["lan_subnets"])
+            self.assertNotIn("2001:db8:10::/64", updated_sp["lan_subnets"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

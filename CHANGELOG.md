@@ -7,6 +7,18 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.8.0.0] — *"Hela Hirundo"* (2026-12-27)
+*Bright Swallow — Roaming Clients (iOS/Android/Desktop), Multi-Hub Backup QR Codes, Zero-Knowledge Key Burn, L3/L4 Policies, Dynamic IPv6 GUA Auto-Sync & Update Checks*
+
+### Added
+- **Dedicated Roaming Clients (`08 // ROAMING CLIENTS`):** Provision `/32` + `/128` mobile/desktop WireGuard devices with Split-Tunnel or Full-Tunnel (configurable **Hub-WAN** or **Exit-Spoke**), per-client DNS & Search Domains (with Hub defaults), and Zero-Trust Client-to-Client isolation (configurable in First-Boot Setup Wizard & Web UI).
+- **L3/L4 Resource Policies & Auto-Expiry Reaper:** Granular per-client CIDR + protocol (`tcp`/`udp`/`icmp`/`any`) + port firewall rules enforced in kernel `iptables`/`ip6tables`, plus optional expiry dates with a 30s background reaper (`EXPIRED` state + 1-click `+30D` renewal).
+- **Offline Multi-Hub SVG QR Codes, One-Time Share Links & Reset-After-Save Key Hygiene:** Powered by pure-Python `segno`, every client renders Primary + Backup Hub QR codes; clicking **Confirm Saved & Reset Private Key** (or opening a One-Time Share Link `/api/share/client/{token}`) permanently burns the private key from Hub storage (`Re-Issue Key` available for lost devices).
+- **Optional Dynamic IPv6 GUA Prefix Auto-Sync (`AUTO_GUA_SYNC`):** Spokes on dynamic ISP/FRITZ!Box lines detect `/64` GUA prefix changes on `eth0` and push HMAC-SHA256 signed updates over `wg0` to `POST /api/internal/spoke-gua-update`.
+- **GitHub Release Update-Check & Opt-In Watchtower Labels:** Built-in `/api/update-check` release banner in Hub & Spoke UIs + opt-in `com.centurylinklabs.watchtower.enable=false` labels in all `portainer/*.yml` stacks.
+
+---
+
 ## [2026.7.0.3] — *"Gracia Gruo"* (2026-12-27)
 ### Security
 - **SoftEther Secure Ciphers Only (Hub & Spoke):** Enforced strict AEAD/PFS cipher whitelist (`TLS_AES_256_GCM_SHA384`, `TLS_CHACHA20_POLY1305_SHA256`, `ECDHE-ECDSA/RSA-AES256-GCM-SHA384`, `ECDHE-ECDSA/RSA-CHACHA20-POLY1305`) via `ServerCipherSet` + disabled TLS 1.0/1.1 (`ProtoOptionsSet`) in `hub/app/gateway_manager.py` and `spoke/app/gateway_manager.py`, rejecting all legacy/weak ciphers (RC4, 3DES, CBC, MD5, SHA1, NULL) with HTTP 400 and exposing the hardened cipher selector in both Web UIs.

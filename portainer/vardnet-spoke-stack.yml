@@ -19,6 +19,9 @@ services:
     image: ghcr.io/itmkoeln/vardnet-spoke:latest
     container_name: vardnet-spoke
     restart: unless-stopped
+    # Opt-in Watchtower auto-updates (flip to "true" if using Watchtower):
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
     cap_add:
       - NET_ADMIN
       - SYS_MODULE

@@ -29,6 +29,8 @@ services:
     image: ghcr.io/itmkoeln/vardnet-hub:latest
     container_name: vardnet-hub
     restart: unless-stopped
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
     cap_add: [NET_ADMIN, SYS_MODULE]
     devices: [/dev/net/tun:/dev/net/tun]
     sysctls:
@@ -62,6 +64,8 @@ services:
     image: ghcr.io/itmkoeln/vardnet-spoke:latest
     container_name: vardnet-spoke
     restart: unless-stopped
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
     cap_add: [NET_ADMIN, SYS_MODULE]
     devices: [/dev/net/tun:/dev/net/tun]
     sysctls:

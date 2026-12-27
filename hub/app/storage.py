@@ -106,6 +106,12 @@ class StateStore:
                 },
                 "spokes": [],
                 "spoke_failover_pins": {},
+                "roaming_clients": [],
+                "roaming_defaults": {
+                    "client_isolation": True,
+                    "default_dns": os.getenv("WG_DEFAULT_DNS", "10.100.0.1, fd10:100::1"),
+                    "default_search_domains": "",
+                },
                 "direct_links": [],
                 "gateways": self._default_gateways(),
                 "sso": self._default_sso(),
@@ -210,6 +216,16 @@ class StateStore:
         if "spoke_failover_pins" not in self._state:
             self._state["spoke_failover_pins"] = {}
             changed = True
+        if "roaming_clients" not in self._state:
+            self._state["roaming_clients"] = []
+            changed = True
+        if "roaming_defaults" not in self._state:
+            self._state["roaming_defaults"] = {
+                "client_isolation": True,
+                "default_dns": self._state["hub"].get("dns") or "10.100.0.1, fd10:100::1",
+                "default_search_domains": "",
+            }
+            changed = True
         if "base_domain" not in hub:
             hub["base_domain"] = os.getenv("VARDNET_BASE_DOMAIN", "")
             hub["acme_email"] = os.getenv("VARDNET_ACME_EMAIL", "")
@@ -310,6 +326,9 @@ class StateStore:
         for spoke in self._state["spokes"]:
             if spoke["id"] != exclude_id and spoke.get("tunnel_ip_v4"):
                 used.add(spoke["tunnel_ip_v4"])
+        for cli in self._state.get("roaming_clients", []):
+            if cli["id"] != exclude_id and cli.get("tunnel_ip_v4"):
+                used.add(cli["tunnel_ip_v4"])
 
         if requested_ip:
             ip_str = requested_ip.strip().split("/")[0]
@@ -338,6 +357,9 @@ class StateStore:
         for spoke in self._state["spokes"]:
             if spoke["id"] != exclude_id and spoke.get("tunnel_ip_v6"):
                 used.add(str(ipaddress.IPv6Address(spoke["tunnel_ip_v6"])))
+        for cli in self._state.get("roaming_clients", []):
+            if cli["id"] != exclude_id and cli.get("tunnel_ip_v6"):
+                used.add(str(ipaddress.IPv6Address(cli["tunnel_ip_v6"])))
 
         if requested_ip:
             ip_str = requested_ip.strip().split("/")[0]
@@ -693,6 +715,263 @@ class StateStore:
             self._bump_revision()
             self._save()
             return True
+
+    # ------------------------------------------------------------------
+    # Roaming Clients (Mobile / Desktop, L3/L4 Policies, Expiry, Key Burn)
+    # ------------------------------------------------------------------
+    def get_roaming_defaults(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._state.get("roaming_defaults") or {})
+
+    def update_roaming_defaults(self, updates: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            rd = self._state.setdefault(
+                "roaming_defaults",
+                {"client_isolation": True, "default_dns": "", "default_search_domains": ""},
+            )
+            if "client_isolation" in updates and updates["client_isolation"] is not None:
+                rd["client_isolation"] = bool(updates["client_isolation"])
+            if "default_dns" in updates and updates["default_dns"] is not None:
+                rd["default_dns"] = str(updates["default_dns"]).strip()
+            if "default_search_domains" in updates and updates["default_search_domains"] is not None:
+                rd["default_search_domains"] = str(updates["default_search_domains"]).strip()
+            self._bump_revision()
+            self._save()
+            return dict(rd)
+
+    def list_roaming_clients(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return json.loads(json.dumps(self._state.get("roaming_clients", [])))
+
+    def get_roaming_client(self, client_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            for c in self._state.get("roaming_clients", []):
+                if c["id"] == client_id:
+                    return json.loads(json.dumps(c))
+            return None
+
+    @staticmethod
+    def _validate_resource_rules(rules: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+        clean: list[dict[str, Any]] = []
+        for r in rules or []:
+            if not isinstance(r, dict):
+                continue
+            cidr_raw = str(r.get("cidr") or "").strip()
+            if not cidr_raw:
+                continue
+            try:
+                net = ipaddress.ip_network(cidr_raw, strict=False)
+            except ValueError as exc:
+                raise StateError(f"Invalid resource CIDR: '{cidr_raw}'") from exc
+            proto = str(r.get("proto") or "any").strip().lower()
+            if proto not in ("any", "tcp", "udp", "icmp"):
+                raise StateError("Resource rule proto must be any, tcp, udp, or icmp.")
+            ports = str(r.get("ports") or "").strip()
+            clean.append({"cidr": str(net), "proto": proto, "ports": ports})
+        return clean
+
+    @staticmethod
+    def is_client_expired(client: dict[str, Any], now: float | None = None) -> bool:
+        exp = (client.get("expires_at") or "").strip()
+        if not exp:
+            return False
+        try:
+            dt = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            now_ts = now if now is not None else datetime.now(timezone.utc).timestamp()
+            return dt.timestamp() <= now_ts
+        except ValueError:
+            return False
+
+    def create_roaming_client(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            name = str(payload.get("name") or "").strip()
+            if not name:
+                raise StateError("Client name cannot be empty.")
+            clients = self._state.setdefault("roaming_clients", [])
+            if any(c["name"].lower() == name.lower() for c in clients):
+                raise StateError(f"Roaming client '{name}' already exists.")
+            tunnel_mode = str(payload.get("tunnel_mode") or "split").strip().lower()
+            if tunnel_mode not in ("split", "full"):
+                raise StateError("tunnel_mode must be 'split' or 'full'.")
+            exit_mode = str(payload.get("exit_mode") or "hub-wan").strip().lower()
+            if exit_mode not in ("hub-wan", "spoke"):
+                raise StateError("exit_mode must be 'hub-wan' or 'spoke'.")
+
+            ip_v4 = self._allocate_tunnel_ip_v4(payload.get("tunnel_ip_v4"))
+            ip_v6 = self._allocate_tunnel_ip_v6(payload.get("tunnel_ip_v6"))
+            priv, pub = self.keypair_fn()
+            psk = self.psk_fn()
+            rd = self._state.get("roaming_defaults") or {}
+            rules = self._validate_resource_rules(payload.get("resource_rules"))
+
+            entry = {
+                "id": f"rc-{uuid.uuid4().hex[:8]}",
+                "name": name,
+                "description": str(payload.get("description") or "").strip(),
+                "tunnel_ip_v4": ip_v4,
+                "tunnel_ip_v6": ip_v6,
+                "private_key": priv,
+                "public_key": pub,
+                "preshared_key": psk,
+                "key_reset_done": False,
+                "enabled": bool(payload.get("enabled", True)),
+                "tunnel_mode": tunnel_mode,
+                "exit_mode": exit_mode,
+                "exit_spoke_id": str(payload.get("exit_spoke_id") or "").strip(),
+                "endpoint_override": str(payload.get("endpoint_override") or "").strip(),
+                "dns": str(payload.get("dns") or "").strip(),
+                "search_domains": str(payload.get("search_domains") or "").strip(),
+                "allow_client_to_client": bool(
+                    payload.get("allow_client_to_client", not bool(rd.get("client_isolation", True)))
+                ),
+                "resource_rules": rules,
+                "expires_at": str(payload.get("expires_at") or "").strip(),
+                "share_token": None,
+                "share_expires_at": None,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            clients.append(entry)
+            self._bump_revision()
+            self._save()
+            return json.loads(json.dumps(entry))
+
+    def update_roaming_client(self, client_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            target = next(
+                (c for c in self._state.get("roaming_clients", []) if c["id"] == client_id),
+                None,
+            )
+            if not target:
+                raise StateError(f"Roaming client '{client_id}' not found.")
+            if "name" in payload and payload["name"] is not None:
+                nm = str(payload["name"]).strip()
+                if nm:
+                    target["name"] = nm
+            for field in ("description", "exit_spoke_id", "endpoint_override", "dns", "search_domains", "expires_at"):
+                if field in payload and payload[field] is not None:
+                    target[field] = str(payload[field]).strip()
+            for bfield in ("enabled", "allow_client_to_client"):
+                if bfield in payload and payload[bfield] is not None:
+                    target[bfield] = bool(payload[bfield])
+            if "tunnel_mode" in payload and payload["tunnel_mode"] in ("split", "full"):
+                target["tunnel_mode"] = payload["tunnel_mode"]
+            if "exit_mode" in payload and payload["exit_mode"] in ("hub-wan", "spoke"):
+                target["exit_mode"] = payload["exit_mode"]
+            if "resource_rules" in payload and payload["resource_rules"] is not None:
+                target["resource_rules"] = self._validate_resource_rules(payload["resource_rules"])
+            self._bump_revision()
+            self._save()
+            return json.loads(json.dumps(target))
+
+    def burn_roaming_client_private_key(self, client_id: str) -> dict[str, Any]:
+        """Reset/delete the client's private key from Hub storage after QR/config save (Zero-Knowledge hygiene)."""
+        with self._lock:
+            target = next(
+                (c for c in self._state.get("roaming_clients", []) if c["id"] == client_id),
+                None,
+            )
+            if not target:
+                raise StateError(f"Roaming client '{client_id}' not found.")
+            target["private_key"] = None
+            target["key_reset_done"] = True
+            target["share_token"] = None
+            target["share_expires_at"] = None
+            self._bump_revision()
+            self._save()
+            return json.loads(json.dumps(target))
+
+    def reissue_roaming_client_key(self, client_id: str) -> dict[str, Any]:
+        """Generate a fresh keypair + PSK for a lost device (re-enables QR/config retrieval once)."""
+        with self._lock:
+            target = next(
+                (c for c in self._state.get("roaming_clients", []) if c["id"] == client_id),
+                None,
+            )
+            if not target:
+                raise StateError(f"Roaming client '{client_id}' not found.")
+            priv, pub = self.keypair_fn()
+            target["private_key"] = priv
+            target["public_key"] = pub
+            target["preshared_key"] = self.psk_fn()
+            target["key_reset_done"] = False
+            self._bump_revision()
+            self._save()
+            return json.loads(json.dumps(target))
+
+    def create_client_share_token(self, client_id: str, ttl_sec: int = 900) -> dict[str, Any]:
+        with self._lock:
+            target = next(
+                (c for c in self._state.get("roaming_clients", []) if c["id"] == client_id),
+                None,
+            )
+            if not target:
+                raise StateError(f"Roaming client '{client_id}' not found.")
+            if not target.get("private_key"):
+                raise StateError("Private key already reset. Click 'Re-Issue Key' first.")
+            tok = secrets.token_urlsafe(24)
+            exp = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() + max(60, min(ttl_sec, 86400)), tz=timezone.utc).isoformat()
+            target["share_token"] = tok
+            target["share_expires_at"] = exp
+            self._bump_revision()
+            self._save()
+            return {"token": tok, "expires_at": exp}
+
+    def consume_client_share_token(self, token: str) -> dict[str, Any] | None:
+        with self._lock:
+            now_ts = datetime.now(timezone.utc).timestamp()
+            for c in self._state.get("roaming_clients", []):
+                st = c.get("share_token")
+                if st and secrets.compare_digest(st, token):
+                    exp_s = c.get("share_expires_at") or ""
+                    try:
+                        exp_ts = datetime.fromisoformat(exp_s.replace("Z", "+00:00")).timestamp()
+                    except ValueError:
+                        exp_ts = 0
+                    if exp_ts < now_ts:
+                        c["share_token"] = None
+                        self._save()
+                        return None
+                    snap_client = json.loads(json.dumps(c))
+                    # Burn share token + private key immediately after one-time retrieval
+                    c["private_key"] = None
+                    c["key_reset_done"] = True
+                    c["share_token"] = None
+                    c["share_expires_at"] = None
+                    self._bump_revision()
+                    self._save()
+                    return snap_client
+            return None
+
+    def delete_roaming_client(self, client_id: str) -> bool:
+        with self._lock:
+            clients = self._state.get("roaming_clients", [])
+            before = len(clients)
+            self._state["roaming_clients"] = [c for c in clients if c["id"] != client_id]
+            if len(self._state["roaming_clients"]) == before:
+                return False
+            self._bump_revision()
+            self._save()
+            return True
+
+    def update_spoke_gua_prefix(self, spoke_id: str, new_gua_cidr: str) -> dict[str, Any]:
+        """Replace dynamic IPv6 GUA prefix on a Spoke while preserving IPv4 and IPv6 ULA subnets."""
+        with self._lock:
+            target = next((s for s in self._state["spokes"] if s["id"] == spoke_id), None)
+            if not target:
+                raise StateError(f"Spoke '{spoke_id}' not found.")
+            net = ipaddress.IPv6Network(new_gua_cidr.strip(), strict=False)
+            if classify_cidr(str(net)) != "ipv6-gua":
+                raise StateError(f"Prefix '{new_gua_cidr}' is not an IPv6 GUA (2000::/3).")
+            kept = [c for c in target.get("lan_subnets", []) if classify_cidr(c) != "ipv6-gua"]
+            updated = kept + [str(net)]
+            target["lan_subnets"] = self._validate_subnets(
+                updated, exclude_id=spoke_id, failover_group=target.get("failover_group") or ""
+            )
+            self._bump_revision()
+            self._save()
+            return json.loads(json.dumps(target))
 
     def set_spoke_failover_pin(self, group: str, spoke_id: str | None) -> dict[str, str]:
         with self._lock:
