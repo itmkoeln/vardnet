@@ -105,6 +105,7 @@ class StateStore:
                     "npm_enabled": os.getenv("VARDNET_NPM_ENABLED", "false").lower() == "true",
                 },
                 "spokes": [],
+                "spoke_failover_pins": {},
                 "direct_links": [],
                 "gateways": self._default_gateways(),
                 "sso": self._default_sso(),
@@ -204,6 +205,9 @@ class StateStore:
             changed = True
         if "direct_links" not in self._state:
             self._state["direct_links"] = []
+            changed = True
+        if "spoke_failover_pins" not in self._state:
+            self._state["spoke_failover_pins"] = {}
             changed = True
         if "base_domain" not in hub:
             hub["base_domain"] = os.getenv("VARDNET_BASE_DOMAIN", "")
@@ -354,7 +358,9 @@ class StateStore:
             offset += 1
         raise StateError(f"Keine freien IPv6-Tunnel-IPs im Hub-Subnetz {net} verfügbar.")
 
-    def _validate_subnets(self, lan_subnets: list[str], exclude_id: str | None = None) -> list[str]:
+    def _validate_subnets(
+        self, lan_subnets: list[str], exclude_id: str | None = None, failover_group: str = ""
+    ) -> list[str]:
         normalized = normalize_cidrs(lan_subnets)
         hub_v4 = ipaddress.IPv4Network(self._state["hub"]["tunnel_cidr_v4"], strict=False)
         hub_v6 = ipaddress.IPv6Network(self._state["hub"]["tunnel_cidr_v6"], strict=False)
@@ -364,29 +370,33 @@ class StateStore:
         for net in parsed:
             if net.version == 4 and net.overlaps(hub_v4):
                 raise StateError(
-                    f"LAN-Subnetz {net} überschneidet sich mit dem IPv4-Tunnelnetz {hub_v4}."
+                    f"LAN subnet {net} overlaps with IPv4 tunnel network {hub_v4}."
                 )
             if net.version == 6 and net.overlaps(hub_v6):
                 raise StateError(
-                    f"LAN-Subnetz {net} überschneidet sich mit dem IPv6-Tunnelnetz {hub_v6}."
+                    f"LAN subnet {net} overlaps with IPv6 tunnel network {hub_v6}."
                 )
 
         # Overlap within same spoke
         for i, net_a in enumerate(parsed):
             for net_b in parsed[i + 1 :]:
                 if net_a.version == net_b.version and net_a.overlaps(net_b):
-                    raise StateError(f"LAN-Subnetze {net_a} und {net_b} überschneiden sich.")
+                    raise StateError(f"LAN subnets {net_a} and {net_b} overlap.")
 
-        # Overlap against other spokes
+        # Overlap against other spokes (permitted ONLY within the same Spoke A/B Failover Group!)
+        fg = failover_group.strip().lower()
         for spoke in self._state["spokes"]:
             if spoke["id"] == exclude_id:
+                continue
+            other_fg = (spoke.get("failover_group") or "").strip().lower()
+            if fg and other_fg == fg:
                 continue
             other_nets = [ipaddress.ip_network(c, strict=False) for c in spoke.get("lan_subnets", [])]
             for net in parsed:
                 for other_net in other_nets:
                     if net.version == other_net.version and net.overlaps(other_net):
                         raise StateError(
-                            f"LAN-Subnetz {net} überschneidet sich mit Spoke '{spoke['name']}' ({other_net})."
+                            f"LAN subnet {net} overlaps with Spoke '{spoke['name']}' ({other_net}). Set identical failover_group for A/B Spoke HA."
                         )
         return normalized
 
@@ -411,9 +421,17 @@ class StateStore:
 
             req_v4 = payload.get("tunnel_ip_v4") or payload.get("tunnel_ip")
             req_v6 = payload.get("tunnel_ip_v6")
+            failover_group = str(payload.get("failover_group") or "").strip().lower()
+            failover_role = str(payload.get("failover_role") or "").strip().upper()
+            if failover_role not in ("", "A", "B"):
+                raise StateError("failover_role must be '', 'A', or 'B'.")
+            default_prio = 100 if failover_role == "A" else (90 if failover_role == "B" else 100)
+            failover_priority = int(payload.get("failover_priority") or default_prio)
             tunnel_ip_v4 = self._allocate_tunnel_ip_v4(req_v4)
             tunnel_ip_v6 = self._allocate_tunnel_ip_v6(req_v6)
-            lan_subnets = self._validate_subnets(payload.get("lan_subnets") or [])
+            lan_subnets = self._validate_subnets(
+                payload.get("lan_subnets") or [], failover_group=failover_group
+            )
 
             priv, pub = self.keypair_fn()
             psk = self.psk_fn()
@@ -435,6 +453,9 @@ class StateStore:
                 "lan_interface": (payload.get("lan_interface") or "eth0").strip() or "eth0",
                 "persistent_keepalive": int(payload.get("persistent_keepalive", 25)),
                 "webui_url": (payload.get("webui_url") or "").strip(),
+                "failover_group": failover_group,
+                "failover_role": failover_role,
+                "failover_priority": failover_priority,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
             self._state["spokes"].append(spoke)
@@ -471,9 +492,21 @@ class StateStore:
                     payload["tunnel_ip_v6"], exclude_id=spoke_id
                 )
 
+            if "failover_group" in payload and payload["failover_group"] is not None:
+                target["failover_group"] = str(payload["failover_group"]).strip().lower()
+            if "failover_role" in payload and payload["failover_role"] is not None:
+                role = str(payload["failover_role"]).strip().upper()
+                if role not in ("", "A", "B"):
+                    raise StateError("failover_role must be '', 'A', or 'B'.")
+                target["failover_role"] = role
+            if "failover_priority" in payload and payload["failover_priority"] is not None:
+                target["failover_priority"] = int(payload["failover_priority"])
+
             if "lan_subnets" in payload and payload["lan_subnets"] is not None:
                 target["lan_subnets"] = self._validate_subnets(
-                    payload["lan_subnets"], exclude_id=spoke_id
+                    payload["lan_subnets"],
+                    exclude_id=spoke_id,
+                    failover_group=target.get("failover_group") or "",
                 )
 
             if "enabled" in payload and payload["enabled"] is not None:
@@ -659,6 +692,27 @@ class StateStore:
             self._bump_revision()
             self._save()
             return True
+
+    def set_spoke_failover_pin(self, group: str, spoke_id: str | None) -> dict[str, str]:
+        with self._lock:
+            grp = group.strip().lower()
+            pins = self._state.setdefault("spoke_failover_pins", {})
+            if not spoke_id:
+                pins.pop(grp, None)
+            else:
+                member = next(
+                    (
+                        s for s in self._state["spokes"]
+                        if s["id"] == spoke_id and (s.get("failover_group") or "").strip().lower() == grp
+                    ),
+                    None,
+                )
+                if not member:
+                    raise StateError(f"Spoke '{spoke_id}' is not a member of failover group '{grp}'.")
+                pins[grp] = spoke_id
+            self._bump_revision()
+            self._save()
+            return dict(pins)
 
     def get_managed_routes(self) -> tuple[list[str], list[str]]:
         with self._lock:

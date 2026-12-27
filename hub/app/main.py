@@ -25,7 +25,7 @@ from pqc_manager import apply_pqc_settings, get_current_pqc_config, install_cust
 from sso_manager import SSOTokenManager, derive_spoke_sso_key, hash_password, verify_password
 from storage import StateError, StateStore, classify_cidr
 from tcp_relay import HubTCPObfuscationServer
-from wg_manager import WireGuardManager, generate_keypair, generate_psk, spokes_can_communicate
+from wg_manager import WireGuardManager, elect_spoke_failover_winners, generate_keypair, generate_psk, spokes_can_communicate
 
 DATA_PATH = Path(os.getenv("STATE_FILE", "/data/state.json"))
 WG_CONFIG_DIR = Path(os.getenv("WG_CONFIG_DIR", "/etc/wireguard"))
@@ -83,17 +83,33 @@ async def push_config_to_spoke(spoke_id: str) -> dict[str, Any]:
         return {"spoke_id": spoke_id, "spoke_name": spoke["name"], "ok": False, "error": str(exc)}
 
 
+def _online_spoke_ids_clusterwide() -> set[str]:
+    hub = store.get_hub()
+    spokes = store.list_spokes()
+    tel = wg_mgr.get_peer_telemetry(hub["interface"])
+    online = {
+        s["id"]
+        for s in spokes
+        if tel.get(s["public_key"], {}).get("status") == "online"
+    }
+    for sid in ha_mgr.get_remote_spoke_transit_map().keys():
+        online.add(sid)
+    return online
+
+
 def _sync_wireguard(activate: bool | None = None) -> None:
     snap = store.snapshot()
     prev_v4, prev_v6 = store.get_managed_routes()
     should_activate = ha_mgr.is_active if activate is None else activate
     transit_map = ha_mgr.get_remote_spoke_transit_map()
+    winners = elect_spoke_failover_winners(snap, _online_spoke_ids_clusterwide())
     act_v4, act_v6 = wg_mgr.apply_state(
         snap,
         prev_v4,
         prev_v6,
         activate_interface=should_activate,
         remote_transit_map=transit_map,
+        active_failover_winners=winners,
     )
     store.set_managed_routes(act_v4, act_v6)
     gw_mgr.apply_gateways(snap, is_hub_active=should_activate)
@@ -186,7 +202,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Vard网 (VardNet) — Dual-Stack Hub-and-Spoke PQC Console",
-    version="2026.6.2.0",
+    version="2026.7.0.0",
     lifespan=lifespan,
 )
 
@@ -384,6 +400,9 @@ class SpokeCreateRequest(BaseModel):
     lan_interface: str = "eth0"
     persistent_keepalive: int = 25
     webui_url: str = ""
+    failover_group: str = ""
+    failover_role: str = ""
+    failover_priority: int = 100
 
 
 class SpokeUpdateRequest(BaseModel):
@@ -399,6 +418,13 @@ class SpokeUpdateRequest(BaseModel):
     lan_interface: str | None = None
     persistent_keepalive: int | None = None
     webui_url: str | None = None
+    failover_group: str | None = None
+    failover_role: str | None = None
+    failover_priority: int | None = None
+
+
+class SpokeFailoverSwitchRequest(BaseModel):
+    target_spoke_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -1192,6 +1218,81 @@ def get_routing_overview(_user: str = Depends(_verify_session)) -> dict[str, Any
     }
 
 
+@app.get("/api/spoke-failover")
+def get_spoke_failover_groups(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    """List all Spoke A/B Failover Groups, active winner, standby members, and shared LAN subnets."""
+    snap = store.snapshot()
+    online = _online_spoke_ids_clusterwide()
+    winners = elect_spoke_failover_winners(snap, online)
+    pins = snap.get("spoke_failover_pins") or {}
+    groups_map: dict[str, list[dict[str, Any]]] = {}
+    for s in snap.get("spokes", []):
+        grp = (s.get("failover_group") or "").strip().lower()
+        if grp:
+            groups_map.setdefault(grp, []).append(s)
+
+    groups_out = []
+    for grp, members in sorted(groups_map.items()):
+        winner_id = winners.get(grp)
+        shared_nets = sorted({c for m in members for c in m.get("lan_subnets", [])})
+        groups_out.append(
+            {
+                "group": grp,
+                "active_spoke_id": winner_id,
+                "pinned_spoke_id": pins.get(grp),
+                "shared_lan_subnets": shared_nets,
+                "members": [
+                    {
+                        "id": m["id"],
+                        "name": m["name"],
+                        "role": m.get("failover_role") or "A",
+                        "priority": int(m.get("failover_priority", 100)),
+                        "tunnel_ip_v4": m["tunnel_ip_v4"],
+                        "online": m["id"] in online,
+                        "enabled": bool(m.get("enabled", True)),
+                        "is_active": m["id"] == winner_id,
+                    }
+                    for m in sorted(members, key=lambda x: -int(x.get("failover_priority", 100)))
+                ],
+            }
+        )
+    return {"groups": groups_out}
+
+
+@app.post("/api/spoke-failover/{group}/switch")
+def switch_spoke_failover_group(
+    group: str,
+    body: SpokeFailoverSwitchRequest,
+    _user: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    """Manually switch active Spoke A <-> B in a failover group (or clear pin for automatic election)."""
+    _require_quorum_write()
+    grp = group.strip().lower()
+    snap = store.snapshot()
+    members = [
+        s for s in snap.get("spokes", [])
+        if (s.get("failover_group") or "").strip().lower() == grp and s.get("enabled", True)
+    ]
+    if not members:
+        raise HTTPException(status_code=404, detail=f"Spoke failover group '{grp}' not found.")
+
+    target_id = body.target_spoke_id
+    if target_id == "auto":
+        store.set_spoke_failover_pin(grp, None)
+    else:
+        if not target_id:
+            # Toggle to the other member
+            cur_winner = elect_spoke_failover_winners(snap, _online_spoke_ids_clusterwide()).get(grp)
+            other = next((m for m in members if m["id"] != cur_winner), members[0])
+            target_id = other["id"]
+        try:
+            store.set_spoke_failover_pin(grp, target_id)
+        except StateError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    return get_spoke_failover_groups(_user)
+
+
 # ---------------------------------------------------------------------------
 # Optional Direct Spoke-to-Spoke Links (Same-Site Mesh + Hub Failover)
 # ---------------------------------------------------------------------------
@@ -1501,7 +1602,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-hub", "version": "2026.6.2.0", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active, "has_quorum": ha_mgr.can_write(), "setup_required": env_mgr.is_setup_required()}
+    return {"ok": True, "app": "vardnet-hub", "version": "2026.7.0.0", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active, "has_quorum": ha_mgr.can_write(), "setup_required": env_mgr.is_setup_required()}
 
 
 @app.get("/")

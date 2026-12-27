@@ -1,6 +1,6 @@
 # Vard网 (VardNet) — Post-Quantum WireGuard Dual-Stack Hub & Spoke Mesh
 
-> **Vard网 (VardNet)** *(Norwegian `varde` = beacon/cairn + `网` = network)* — Release **2026.6.2.0 *"Forta Falko"***
+> **Vard网 (VardNet)** *(Norwegian `varde` = beacon/cairn + `网` = network)* — Release **2026.7.0.0 *"Gracia Gruo"***
 >
 > Docker-based **WireGuard Dual-Stack Hub-and-Spoke** VPN platform for **IPv4 + IPv6 (ULA & GUA) LAN-to-LAN routing** on **Ubuntu 26.04 LTS**, featuring **Active/Active N-Node Hub HA (`wg-ha`)**, **Optional Direct Spoke-to-Spoke Links (`wg-direct`) with automatic Hub Failover**, **OpenVPN & SoftEther Cross-Protocol Gateways (Hub & Spokes)**, **Hub-to-Hub & Spoke SSO with RBAC**, **3D Rack & 2D Radar Telemetry Console**, **In-App Router Runbook** (Ubiquiti UDM Pro, OPNsense, FRITZ!Box, pfSense), and **Post-Quantum TLS 1.3** powered by Ubuntu 26.04's native OpenSSL 3.5.5 (**ML-KEM-1024**, **ML-KEM-768**, **ECDSA P-384**, and **ML-DSA-87**).
 
@@ -31,6 +31,8 @@
   - **Signed Live Config Push over `wg0`:** Push updated Spoke configs, Direct Links, and SSO keys directly to running Spokes with HMAC-SHA256 authentication.
 - **WireGuard UDP-over-TCP Obfuscation Relay (`:8449`):**
   - Optional SHA-256 keystream-masked WireGuard-over-TCP transport on Hub & Spokes to bypass UDP-blocking firewalls and DPI.
+- **Spoke Failover A/B (Active/Standby Spoke Pairs per Site):**
+  - Deploy redundant Spoke A + Spoke B containers at the same site protecting identical IPv4 + IPv6 (ULA & GUA) LAN subnets (`failover_group`). Both stay warm-connected; the Hub automatically hands off Site LAN `AllowedIPs` & routes on failure or via 1-click **`SWITCH A ↔ B`** in the Web UI.
 - **Optional Direct Spoke-to-Spoke Links (`wg-direct`, UDP `:51822`):**
   - For co-located Spokes at the same physical site, optionally configure a direct WireGuard tunnel (`wg-direct`, metric `50`) between two Spoke containers via the Hub or Spoke Web UI.
   - If the direct link goes down, the Spoke watchdog immediately withdraws the `wg-direct` routes so traffic fails over seamlessly through the HA Hubs (`wg0`, metric `200`) and fails back automatically upon recovery.
@@ -113,7 +115,8 @@ VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.5.2.0`). E
 - `2026.3.0.0` — ***Certa Cervo*** (Steadfast Deer): Active/Active 3+ Node HA Mesh, 3D Rack View & Live Routing Matrix
 - `2026.4.0.0` — ***Densa Delfeno*** (Swift Dolphin): OpenVPN/SoftEther Gateways, Router Runbook & Full Config Import/Export
 - `2026.5.x.x` — ***Elektra Elefanto*** (Electric Elephant): Cluster/Spoke SSO, RBAC, Live RTT, Optional Direct Spoke Mesh & English UI
-- `2026.6.0.0` — ***Forta Falko*** (Strong Falcon): HA Majority Quorum Fencing, Custom PEM/CA Upload, Signed Live Config Push over `wg0`, UDP-over-TCP Obfuscation & Multi-Arch (`amd64` + `arm64`)
+- `2026.6.x.x` — ***Forta Falko*** (Strong Falcon): HA Majority Quorum Fencing, Custom PEM/CA Upload, Subdomains/NPM/Certbot, Signed Live Config Push, UDP-over-TCP Obfuscation, One-Time Install Key, Live Env Editor & Portainer Stacks
+- `2026.7.0.0` — ***Gracia Gruo*** (Graceful Crane): Spoke Failover A/B (Active/Standby Spoke Pairs per Site with automatic `wg0` handoff & 1-click A ↔ B switch)
 
 ---
 

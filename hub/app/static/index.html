@@ -194,6 +194,35 @@
           </div>
         </div>
 
+        <!-- SPOKE FAILOVER A/B GROUPS (ACTIVE / STANDBY PAIR PER SITE) -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">SITE HIGH-AVAILABILITY // ACTIVE-STANDBY SPOKE A/B PAIR</div>
+              <h2>SPOKE FAILOVER A/B GROUPS</h2>
+            </div>
+            <span id="spoke-ab-count" class="hud-tag muted">0 A/B GROUPS</span>
+          </div>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead>
+                <tr>
+                  <th>FAILOVER GROUP</th>
+                  <th>ACTIVE WINNER</th>
+                  <th>MEMBERS (A / B)</th>
+                  <th>SHARED SITE LANS</th>
+                  <th>CONTROLS</th>
+                </tr>
+              </thead>
+              <tbody id="spoke-ab-tbody">
+                <tr><td colspan="5" class="empty-cell">NO SPOKE A/B FAILOVER GROUPS CONFIGURED. ASSIGN THE SAME FAILOVER GROUP TO SPOKE A &amp; B IN "+ ADD SPOKE".</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <!-- OPTIONAL DIRECT SPOKE-TO-SPOKE LINKS (SAME-SITE MESH + HUB FAILOVER) -->
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
@@ -688,7 +717,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.6.2.0 "FORTA FALKO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.7.0.0 "GRACIA GRUO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 
@@ -711,6 +740,18 @@
         <label class="hud-field"><span>DESCRIPTION</span><input type="text" id="spoke-desc" placeholder="Site / DC / Router" /></label>
         <label class="hud-field"><span>PERSISTENT KEEPALIVE (SEC)</span><input type="number" id="spoke-keepalive" value="15" min="0" max="65535" /></label>
         <label class="hud-field full-width"><span>SPOKE WEB-UI URL (OPTIONAL, FOR 1-CLICK SPOKE SSO)</span><input type="text" id="spoke-webui-url" placeholder="https://localhost:8446" /></label>
+        <label class="hud-field"><span>SPOKE FAILOVER A/B GROUP (OPTIONAL)</span><input type="text" id="spoke-fg" placeholder="e.g. berlin-hq" /></label>
+        <label class="hud-field">
+          <span>FAILOVER ROLE (A / B) &amp; PRIORITY</span>
+          <div style="display:flex;gap:6px">
+            <select id="spoke-frole" style="flex:1">
+              <option value="">NONE (STANDALONE)</option>
+              <option value="A">ROLE A (PRIMARY)</option>
+              <option value="B">ROLE B (STANDBY)</option>
+            </select>
+            <input type="number" id="spoke-fprio" value="100" min="1" max="200" style="width:76px" />
+          </div>
+        </label>
         <label class="checkbox-row full-width"><input type="checkbox" id="spoke-enabled" checked /><span>NODE ENABLED</span></label>
         <label class="checkbox-row full-width"><input type="checkbox" id="spoke-route-all" checked /><span>ALLOW INTER-SPOKE ROUTING TO ALL NODES (DUAL-STACK)</span></label>
         <div id="allowed-spokes-wrap" class="full-width hidden">

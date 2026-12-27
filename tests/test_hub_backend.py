@@ -574,6 +574,61 @@ class TestWireGuardPQCHub(unittest.TestCase):
                 if old_skip is not None:
                     os.environ["SKIP_INSTALL_WIZARD"] = old_skip
 
+    def test_spoke_failover_ab_shared_lan_election_and_switch(self) -> None:
+        from wg_manager import elect_spoke_failover_winners
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            store = self._make_store(tmp)
+            shared_lans = ["172.30.10.0/24", "fd00:10::/64", "2001:db8:10::/64"]
+
+            sp_a = store.create_spoke(
+                {
+                    "name": "berlin-a",
+                    "lan_subnets": shared_lans,
+                    "failover_group": "berlin-hq",
+                    "failover_role": "A",
+                    "failover_priority": 100,
+                }
+            )
+            # Identical LAN subnets MUST be allowed for Spoke B in the SAME failover_group
+            sp_b = store.create_spoke(
+                {
+                    "name": "berlin-b",
+                    "lan_subnets": shared_lans,
+                    "failover_group": "berlin-hq",
+                    "failover_role": "B",
+                    "failover_priority": 90,
+                }
+            )
+            # Overlapping LAN subnets in a DIFFERENT group MUST still be rejected
+            with self.assertRaises(StateError):
+                store.create_spoke({"name": "rogue-site", "lan_subnets": ["172.30.10.0/24"]})
+
+            snap = store.snapshot()
+            wg_mgr = WireGuardManager(config_dir=tmp / "wg")
+
+            # Both online -> Spoke A wins (prio 100 > 90) and owns LAN AllowedIPs
+            w_both = elect_spoke_failover_winners(snap, {sp_a["id"], sp_b["id"]})
+            self.assertEqual(w_both["berlin-hq"], sp_a["id"])
+            hub_cfg_a = wg_mgr.render_hub_config(snap, active_failover_winners=w_both)
+            self.assertIn("[berlin-hq:A ACTIVE]", hub_cfg_a)
+            self.assertIn("[berlin-hq:B STANDBY]", hub_cfg_a)
+
+            # Spoke A goes offline -> Spoke B automatically takes over!
+            w_fail = elect_spoke_failover_winners(snap, {sp_b["id"]})
+            self.assertEqual(w_fail["berlin-hq"], sp_b["id"])
+            hub_cfg_b = wg_mgr.render_hub_config(snap, active_failover_winners=w_fail)
+            self.assertIn("[berlin-hq:B ACTIVE]", hub_cfg_b)
+
+            # Manual A <-> B pin overrides priority while B is online
+            store.set_spoke_failover_pin("berlin-hq", sp_b["id"])
+            w_pin = elect_spoke_failover_winners(store.snapshot(), {sp_a["id"], sp_b["id"]})
+            self.assertEqual(w_pin["berlin-hq"], sp_b["id"])
+            store.set_spoke_failover_pin("berlin-hq", None)
+            w_auto = elect_spoke_failover_winners(store.snapshot(), {sp_a["id"], sp_b["id"]})
+            self.assertEqual(w_auto["berlin-hq"], sp_a["id"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

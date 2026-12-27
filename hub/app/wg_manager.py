@@ -50,6 +50,10 @@ def spokes_can_communicate(spoke_a: dict[str, Any], spoke_b: dict[str, Any]) -> 
         return False
     if spoke_a["id"] == spoke_b["id"]:
         return False
+    fg_a = (spoke_a.get("failover_group") or "").strip().lower()
+    fg_b = (spoke_b.get("failover_group") or "").strip().lower()
+    if fg_a and fg_a == fg_b:
+        return False
     a_allows_b = spoke_a.get("route_to_all", True) or spoke_b["id"] in spoke_a.get(
         "allowed_spokes", []
     )
@@ -57,6 +61,51 @@ def spokes_can_communicate(spoke_a: dict[str, Any], spoke_b: dict[str, Any]) -> 
         "allowed_spokes", []
     )
     return a_allows_b and b_allows_a
+
+
+def elect_spoke_failover_winners(
+    state: dict[str, Any], online_spoke_ids: set[str] | None = None
+) -> dict[str, str]:
+    """
+    For each Spoke A/B Failover Group, elect the single ACTIVE Spoke that owns the shared Site LAN subnets.
+    - Respects manual pin (`spoke_failover_pins`) if the pinned member is enabled & online (or no member is online).
+    - Otherwise picks highest `failover_priority` among online members (tie-break: role 'A' before 'B').
+    - Falls back to highest `failover_priority` enabled member if none are online yet.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for s in state.get("spokes", []):
+        if not s.get("enabled", True):
+            continue
+        grp = (s.get("failover_group") or "").strip().lower()
+        if grp:
+            groups.setdefault(grp, []).append(s)
+
+    pins = state.get("spoke_failover_pins") or {}
+    online = online_spoke_ids if online_spoke_ids is not None else set()
+    winners: dict[str, str] = {}
+
+    def _rank(sp: dict[str, Any]) -> tuple[int, int, str]:
+        prio = int(sp.get("failover_priority", 100 if sp.get("failover_role") == "A" else 90))
+        role_bonus = 1 if (sp.get("failover_role") or "").upper() == "A" else 0
+        return (-prio, -role_bonus, sp["id"])
+
+    for grp, members in groups.items():
+        online_members = [m for m in members if m["id"] in online]
+        pinned_id = pins.get(grp)
+        if pinned_id:
+            pinned_online = next((m for m in online_members if m["id"] == pinned_id), None)
+            if pinned_online:
+                winners[grp] = pinned_online["id"]
+                continue
+            if not online_members:
+                pinned_any = next((m for m in members if m["id"] == pinned_id), None)
+                if pinned_any:
+                    winners[grp] = pinned_any["id"]
+                    continue
+        pool = online_members if online_members else members
+        pool.sort(key=_rank)
+        winners[grp] = pool[0]["id"]
+    return winners
 
 
 def split_subnets_by_family(cidrs: list[str]) -> tuple[list[str], list[str]]:
@@ -117,10 +166,20 @@ class WireGuardManager:
         self._rtt_cache[ip_addr] = (now, rtt)
         return rtt
 
-    def render_hub_config(self, state: dict[str, Any], stripped: bool = False) -> str:
+    def render_hub_config(
+        self,
+        state: dict[str, Any],
+        stripped: bool = False,
+        active_failover_winners: dict[str, str] | None = None,
+    ) -> str:
         hub = state["hub"]
         net_v4 = ipaddress.IPv4Network(hub["tunnel_cidr_v4"], strict=False)
         net_v6 = ipaddress.IPv6Network(hub["tunnel_cidr_v6"], strict=False)
+        winners = (
+            active_failover_winners
+            if active_failover_winners is not None
+            else elect_spoke_failover_winners(state)
+        )
 
         lines = ["[Interface]"]
         if not stripped:
@@ -136,12 +195,17 @@ class WireGuardManager:
         for spoke in state["spokes"]:
             if not spoke.get("enabled", True):
                 continue
+            grp = (spoke.get("failover_group") or "").strip().lower()
+            owns_lan = (not grp) or (winners.get(grp) == spoke["id"])
             allowed = [
                 f"{spoke['tunnel_ip_v4']}/32",
                 f"{spoke['tunnel_ip_v6']}/128",
-            ] + list(spoke.get("lan_subnets", []))
+            ]
+            if owns_lan:
+                allowed.extend(spoke.get("lan_subnets", []))
             if not stripped:
-                lines.append(f"# Spoke: {spoke['name']} ({spoke['id']})")
+                role_note = f" [{grp}:{spoke.get('failover_role') or 'A/B'} {'ACTIVE' if owns_lan else 'STANDBY'}]" if grp else ""
+                lines.append(f"# Spoke: {spoke['name']} ({spoke['id']}){role_note}")
             lines.append("[Peer]")
             lines.append(f"PublicKey = {spoke['public_key']}")
             if spoke.get("preshared_key"):
@@ -325,6 +389,9 @@ class WireGuardManager:
             "lan_subnets": spoke.get("lan_subnets", []),
             "lan_interface": spoke.get("lan_interface") or "eth0",
             "nat_masquerade": bool(spoke.get("nat_masquerade", False)),
+            "failover_group": spoke.get("failover_group") or "",
+            "failover_role": spoke.get("failover_role") or "",
+            "failover_priority": int(spoke.get("failover_priority", 100)),
             "direct_links": spoke_direct_links,
             "sso": {
                 "enabled": bool(sso.get("enabled", True) and sso.get("allow_spoke_sso", True)),
@@ -395,20 +462,30 @@ class WireGuardManager:
         previous_routes_v6: list[str],
         activate_interface: bool = True,
         remote_transit_map: dict[str, dict[str, str]] | None = None,
+        active_failover_winners: dict[str, str] | None = None,
     ) -> tuple[list[str], list[str]]:
         """Write dual-stack wg0.conf and apply live interface, IPv4+IPv6 routes, and iptables/ip6tables."""
         hub = state["hub"]
         iface = hub.get("interface", "wg0")
         net_v4 = ipaddress.IPv4Network(hub["tunnel_cidr_v4"], strict=False)
         net_v6 = ipaddress.IPv6Network(hub["tunnel_cidr_v6"], strict=False)
+        winners = (
+            active_failover_winners
+            if active_failover_winners is not None
+            else elect_spoke_failover_winners(state)
+        )
 
         self.config_dir.mkdir(parents=True, exist_ok=True)
         full_conf_path = self.config_dir / f"{iface}.conf"
         stripped_conf_path = self.config_dir / f"{iface}-stripped.conf"
 
-        full_conf_path.write_text(self.render_hub_config(state, stripped=False), encoding="utf-8")
+        full_conf_path.write_text(
+            self.render_hub_config(state, stripped=False, active_failover_winners=winners),
+            encoding="utf-8",
+        )
         stripped_conf_path.write_text(
-            self.render_hub_config(state, stripped=True), encoding="utf-8"
+            self.render_hub_config(state, stripped=True, active_failover_winners=winners),
+            encoding="utf-8",
         )
         try:
             os.chmod(full_conf_path, 0o600)
@@ -503,6 +580,9 @@ class WireGuardManager:
 
             for spoke in state["spokes"]:
                 if not spoke.get("enabled", True):
+                    continue
+                grp = (spoke.get("failover_group") or "").strip().lower()
+                if grp and winners.get(grp) != spoke["id"]:
                     continue
                 s_v4, s_v6 = split_subnets_by_family(spoke.get("lan_subnets", []))
                 hop = transit.get(spoke["id"])

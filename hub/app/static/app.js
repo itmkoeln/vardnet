@@ -117,6 +117,7 @@ async function refreshAll() {
     renderSSOPanel();
     renderNpmPanel();
     renderRuntimeEnv();
+    renderSpokeFailoverAB();
   } catch (err) {
     console.error("Telemetry sync error:", err);
   }
@@ -306,6 +307,7 @@ function renderSpokesTable() {
           <td>${badge}</td>
           <td>
             <strong class="mono">${escapeHtml(s.name)}</strong>
+            ${s.failover_group ? ` <span class="hud-tag amber">${escapeHtml(s.failover_group.toUpperCase())}:${escapeHtml(s.failover_role || "A/B")}</span>` : ""}
             ${s.description ? `<div class="panel-note">${escapeHtml(s.description)}</div>` : ""}
           </td>
           <td class="mono">
@@ -988,6 +990,9 @@ window.openSpokeModal = function (spokeId = null) {
   document.getElementById("spoke-iface").value = existing ? existing.lan_interface : "eth0";
   document.getElementById("spoke-keepalive").value = existing ? existing.persistent_keepalive : 15;
   document.getElementById("spoke-webui-url").value = existing ? (existing.webui_url || "") : "";
+  if (document.getElementById("spoke-fg")) document.getElementById("spoke-fg").value = existing ? (existing.failover_group || "") : "";
+  if (document.getElementById("spoke-frole")) document.getElementById("spoke-frole").value = existing ? (existing.failover_role || "") : "";
+  if (document.getElementById("spoke-fprio")) document.getElementById("spoke-fprio").value = existing ? (existing.failover_priority ?? 100) : 100;
   document.getElementById("spoke-enabled").checked = existing ? existing.enabled : true;
   document.getElementById("spoke-route-all").checked = existing ? existing.route_to_all : true;
   document.getElementById("spoke-nat").checked = existing ? existing.nat_masquerade : false;
@@ -1138,6 +1143,9 @@ document.getElementById("spoke-form").addEventListener("submit", async (e) => {
     route_to_all: document.getElementById("spoke-route-all").checked,
     allowed_spokes: allowedSpokes,
     nat_masquerade: document.getElementById("spoke-nat").checked,
+    failover_group: document.getElementById("spoke-fg")?.value.trim() || "",
+    failover_role: document.getElementById("spoke-frole")?.value || "",
+    failover_priority: parseInt(document.getElementById("spoke-fprio")?.value, 10) || 100,
   };
   try {
     if (spokeId) {
@@ -2049,6 +2057,60 @@ document.getElementById("btn-save-env")?.addEventListener("click", async () => {
     msg.textContent = `ERR: ${err.message}`;
   }
 });
+
+async function renderSpokeFailoverAB() {
+  const tbody = document.getElementById("spoke-ab-tbody");
+  const badge = document.getElementById("spoke-ab-count");
+  if (!tbody) return;
+  try {
+    const data = await api("/api/spoke-failover");
+    const groups = data.groups || [];
+    if (badge) {
+      badge.textContent = `${groups.length} A/B GROUP${groups.length === 1 ? "" : "S"}`;
+      badge.className = `hud-tag ${groups.length ? "cyan" : "muted"}`;
+    }
+    if (!groups.length) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">NO SPOKE A/B FAILOVER GROUPS CONFIGURED. ASSIGN THE SAME FAILOVER GROUP TO SPOKE A &amp; B IN "+ ADD SPOKE".</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = groups
+      .map((g) => {
+        const winner = g.members.find((m) => m.id === g.active_spoke_id);
+        const membersHtml = g.members
+          .map(
+            (m) =>
+              `<span class="hud-tag ${m.is_active ? "cyan" : m.online ? "amber" : "muted"}" style="margin-right:4px">${escapeHtml(m.role)}: ${escapeHtml(m.name)} (P${m.priority}${m.is_active ? " ACTIVE" : " STANDBY"})</span>`
+          )
+          .join("");
+        return `
+          <tr>
+            <td class="mono"><strong>${escapeHtml(g.group.toUpperCase())}</strong>${g.pinned_spoke_id ? ' <span class="hud-tag amber">PINNED</span>' : ' <span class="hud-tag cyan">AUTO</span>'}</td>
+            <td class="mono"><strong>${escapeHtml(winner ? `${winner.role}: ${winner.name}` : "—")}</strong></td>
+            <td>${membersHtml}</td>
+            <td class="mono">${escapeHtml((g.shared_lan_subnets || []).join(", ") || "—")}</td>
+            <td>
+              <div class="action-group">
+                <button class="hud-btn primary sm" onclick="switchSpokeAB('${escapeHtml(g.group)}')">SWITCH A &harr; B</button>
+                ${g.pinned_spoke_id ? `<button class="hud-btn ghost sm" onclick="switchSpokeAB('${escapeHtml(g.group)}', 'auto')">AUTO</button>` : ""}
+              </div>
+            </td>
+          </tr>`;
+      })
+      .join("");
+  } catch {}
+}
+
+window.switchSpokeAB = async (group, targetId = null) => {
+  try {
+    await api(`/api/spoke-failover/${encodeURIComponent(group)}/switch`, {
+      method: "POST",
+      body: JSON.stringify({ target_spoke_id: targetId }),
+    });
+    await refreshAll();
+  } catch (err) {
+    alert(err.message);
+  }
+};
 
 (function setDynamicCopyright() {
   const el = document.getElementById("vardnet-copyright");

@@ -7,6 +7,16 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.7.0.0] — *"Gracia Gruo"* (2026-12-27)
+*Graceful Crane — Spoke Failover A/B (Active/Standby High-Availability Spoke Pairs per Site)*
+
+### Added
+- **Spoke Failover A/B Groups (`failover_group`, `failover_role: A|B`, `failover_priority`):** Deploy two redundant Spoke containers (Spoke A + Spoke B) at the same branch site protecting identical IPv4 + IPv6 (ULA & GUA) LAN subnets.
+- **Automatic Zero-Downtime WireGuard A/B Election (`elect_spoke_failover_winners`):** Both Spoke A and Spoke B maintain warm WireGuard handshakes on their unique tunnel IPs; only the elected ACTIVE winner owns the shared Site LAN `AllowedIPs` and kernel routes on `wg0`. If Spoke A drops, the Hub automatically fails over all Site LAN routes to Spoke B.
+- **1-Click A ↔ B Switch & Web UI Panel:** Added `GET /api/spoke-failover`, `POST /api/spoke-failover/{group}/switch` (manual A ↔ B pin or `auto` reset), A/B badges in the Spoke Registry, and the **`SPOKE FAILOVER A/B GROUPS`** panel in `01 // TOPOLOGY`.
+
+---
+
 ## [2026.6.2.0] — *"Forta Falko"* (2026-12-27)
 ### Added
 - **One-Time First-Boot Install Key (`VARD-XXXX-XXXX-XXXX-XXXX`):** On first startup, Hub & Spoke containers generate a cryptographically random one-time install key (printed in `docker logs`, SHA-256 hashed on disk) and present a First-Boot Setup Wizard in the Web UI (`POST /api/setup/complete`). The key is permanently burned after a single use.
