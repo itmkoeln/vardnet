@@ -277,10 +277,11 @@
                   <th>WG-HA V4 / V6</th>
                   <th>ENDPOINT</th>
                   <th>LAST SEEN</th>
+                  <th>CONNECT</th>
                 </tr>
               </thead>
               <tbody id="ha-peers-tbody">
-                <tr><td colspan="6" class="empty-cell">NO CLUSTER PEERS CONFIGURED (STANDALONE).</td></tr>
+                <tr><td colspan="7" class="empty-cell">NO CLUSTER PEERS CONFIGURED (STANDALONE).</td></tr>
               </tbody>
             </table>
           </div>
@@ -317,6 +318,9 @@
               <label class="hud-field"><span>UDP LISTEN PORT</span><input type="number" id="hub-port" min="1" max="65535" required /></label>
               <label class="hud-field"><span>MTU</span><input type="number" id="hub-mtu" min="1280" max="1500" required /></label>
               <label class="hud-field full-width"><span>DEFAULT DNS (V4 / V6)</span><input type="text" id="hub-dns" placeholder="10.100.0.1, fd10:100::1" /></label>
+              <label class="hud-field"><span>BASE DOMAIN (SUBDOMAINS)</span><input type="text" id="hub-base-domain" placeholder="e.g. vpn.meinedomain.hamburg" /></label>
+              <label class="hud-field"><span>CERTBOT / ACME EMAIL</span><input type="email" id="hub-acme-email" placeholder="admin@meinedomain.hamburg" /></label>
+              <label class="checkbox-row full-width"><input type="checkbox" id="hub-npm-enabled" /><span>NGINX PROXY MANAGER (NPM) REVERSE PROXY MODE</span></label>
               <label class="hud-field full-width"><span>HUB PUBLIC KEY (SYNCED ACROSS HA NODES)</span><input type="text" id="hub-pubkey" readonly class="mono" /></label>
               <div class="full-width form-actions">
                 <button type="submit" class="hud-btn primary">COMMIT HUB CONFIG</button>
@@ -367,6 +371,36 @@
               </div>
             </form>
           </div>
+        </div>
+
+        <!-- SUBDOMAINS, CERTBOT ACME HTTP-01 & NGINX PROXY MANAGER (NPM) -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">SUBDOMAINS // CERTBOT HTTP-01 (:80 /.well-known/acme-challenge/) // NGINX PROXY MANAGER</div>
+              <h2>SUBDOMAINS, CERTBOT &amp; NGINX PROXY MANAGER (NPM)</h2>
+            </div>
+            <button id="btn-refresh-npm" class="hud-btn ghost sm" type="button">REFRESH NPM HOSTS</button>
+          </div>
+          <form id="certbot-form" class="form-grid" style="margin-bottom:14px">
+            <label class="hud-field"><span>FQDN / SUBDOMAIN</span><input type="text" id="cb-domain" placeholder="hub-1.vpn.meinedomain.hamburg" required /></label>
+            <label class="hud-field"><span>ACME CONTACT EMAIL</span><input type="email" id="cb-email" placeholder="admin@meinedomain.hamburg" required /></label>
+            <label class="checkbox-row full-width"><input type="checkbox" id="cb-staging" /><span>USE LET'S ENCRYPT STAGING (TEST MODE WITHOUT RATE LIMITS)</span></label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary sm">ISSUE / RENEW CERT (CERTBOT HTTP-01)</button>
+              <span id="cb-msg" class="panel-note"></span>
+            </div>
+          </form>
+          <div class="table-wrap" style="margin-bottom:12px">
+            <table class="hud-table">
+              <thead><tr><th>TYPE</th><th>SUBDOMAIN (FQDN)</th><th>FORWARD TARGET</th><th>ACME :80</th><th>CONNECT</th></tr></thead>
+              <tbody id="npm-hosts-tbody"><tr><td colspan="5" class="empty-cell">SET BASE DOMAIN ABOVE TO AUTO-GENERATE HUB &amp; SPOKE SUBDOMAINS.</td></tr></tbody>
+            </table>
+          </div>
+          <div class="panel-eyebrow" style="margin-bottom:4px">NGINX PROXY MANAGER — ADVANCED CUSTOM NGINX SNIPPET (PQC + WEBSOCKETS + ACME)</div>
+          <pre id="npm-snippet-box" class="code-box" style="min-height:90px"></pre>
         </div>
 
         <!-- WIREGUARD UDP-OVER-TCP OBFUSCATION RELAY -->
@@ -620,7 +654,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.6.0.0 "FORTA FALKO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.6.1.0 "FORTA FALKO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

@@ -15,6 +15,8 @@ The VardNet Docker images (`vardnet-hub`, `vardnet-spoke`) and Python runtime in
 | **OpenSSL 3.5.x** | TLS 1.3 Post-Quantum Cryptography (`MLKEM1024`, `MLKEM768`, `ML-DSA-87`, `ECDSA P-384`) | Apache-2.0 | https://www.openssl.org/source/license.html |
 | **Nginx** | TLS 1.3 Post-Quantum Reverse Proxy | BSD-2-Clause | https://nginx.org/LICENSE |
 | **OpenVPN** | Optional Cross-Protocol VPN Gateway (`tun0`) on Hub & Spokes | GPL-2.0-only (with OpenSSL exception) | https://openvpn.net/community-resources/ |
+| **Certbot** | Built-in Let's Encrypt ACME HTTP-01 certificate issuance & renewal | Apache-2.0 | https://github.com/certbot/certbot |
+| **Nginx Proxy Manager** *(optional overlay)* | Optional reverse proxy & ACME manager (`docker-compose.npm.yml`) | MIT | https://github.com/NginxProxyManager/nginx-proxy-manager |
 | **SoftEther VPN** (`softether-vpnserver`, `softether-vpncmd`) | Optional Cross-Protocol VPN Gateway (`tap_se`, SSL-VPN, SSTP, L2TP, OpenVPN-Clone) | Apache-2.0 | https://github.com/SoftEtherVPN/SoftEtherVPN |
 | **iproute2** | Dual-Stack IPv4/IPv6 interface & kernel routing (`ip`) | GPL-2.0-only | https://git.kernel.org/pub/scm/network/iproute2/iproute2.git |
 | **iptables / ip6tables** | Dual-Stack forwarding matrices & TCP MSS clamping | GPL-2.0-or-later | https://www.netfilter.org/ |

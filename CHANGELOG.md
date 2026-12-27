@@ -7,6 +7,12 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.6.1.0] — *"Forta Falko"* (2026-12-27)
+### Added
+- **Hub & Spoke Subdomains (`e.g. hub-1.vpn.meinedomain.hamburg`, `spoke-berlin.vpn.meinedomain.hamburg`):** Configure `base_domain`, `acme_email`, and `npm_enabled` in Hub Config to auto-populate Hub & Spoke FQDNs and SSO Web UI URLs.
+- **Built-in Certbot ACME HTTP-01 (`:80 /.well-known/acme-challenge/`) & Nginx Proxy Manager (NPM) Support:** Added `certbot` + port `80` ACME webroot (`/var/www/certbot`) in Hub & Spoke Nginx/Dockerfiles, `POST /api/pqc/certbot`, `GET /api/npm/config` (auto-generated NPM Proxy Hosts + custom PQC/WebSocket/ACME Nginx snippet), and ready-to-run `docker-compose.npm.yml`.
+- **Direct Hub-to-Spoke & Hub-to-Hub UI Connections:** Added 1-click **`OPEN UI`** (SSO jump) and **`PROBE WG0` / `PROBE WG-HA`** (`/api/connect/spoke/{id}/probe`, `/api/connect/hub/{node_id}/probe`) directly in the Spoke Registry, HA Peer Hubs table, and NPM Hosts table.
+
 ## [2026.6.0.0] — *"Forta Falko"* (2026-12-27)
 *Strong Falcon — HA Majority Quorum Fencing, Custom PEM/CA Upload, Signed Live Config Push over `wg0`, UDP-over-TCP Obfuscation & Multi-Arch ARM64/AMD64*
 

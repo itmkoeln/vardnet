@@ -1,0 +1,42 @@
+# =============================================================================
+# Vard网 (VardNet) + Nginx Proxy Manager (NPM) + Certbot Overlay
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.npm.yml up -d
+#
+# Example Subdomains:
+#   - https://hub-1.vpn.meinedomain.hamburg  -> https://wg-hub:8443
+#   - https://hub-2.vpn.meinedomain.hamburg  -> https://10.250.0.2:8443
+#   - https://spoke-berlin.vpn.meinedomain.hamburg -> https://10.100.0.2:8444
+#
+# Certbot HTTP-01 challenges are served automatically on Port 80 under
+# /.well-known/acme-challenge/ (shared volume `certbot-webroot`).
+# =============================================================================
+services:
+  nginx-proxy-manager:
+    image: jc21/nginx-proxy-manager:latest
+    container_name: vardnet-npm
+    restart: unless-stopped
+    ports:
+      - "80:80"     # Public HTTP + Let's Encrypt / Certbot HTTP-01 Challenges
+      - "443:443"   # Public HTTPS for hub-1.*, spoke-*.vpn.yourdomain.tld
+      - "81:81"     # Nginx Proxy Manager Admin UI
+    volumes:
+      - npm-data:/data
+      - npm-letsencrypt:/etc/letsencrypt
+      - certbot-webroot:/var/www/certbot
+    networks:
+      - wg_wan
+
+  wg-hub:
+    environment:
+      - VARDNET_BASE_DOMAIN=${VARDNET_BASE_DOMAIN:-vpn.meinedomain.hamburg}
+      - VARDNET_ACME_EMAIL=${VARDNET_ACME_EMAIL:-admin@meinedomain.hamburg}
+      - VARDNET_NPM_ENABLED=true
+      - PQC_MODE=hybrid-browser
+    volumes:
+      - certbot-webroot:/var/www/certbot
+
+volumes:
+  npm-data:
+  npm-letsencrypt:
+  certbot-webroot:

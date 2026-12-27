@@ -22,6 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     iputils-ping \
     tcpdump \
     openvpn \
+    certbot \
     ca-certificates \
     gettext-base \
     python3 \
@@ -29,7 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-venv \
     && (apt-get install -y --no-install-recommends softether-vpnserver softether-vpncmd || true) \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /usr/local/ssl/bin /var/log/nginx /etc/nginx/certs /etc/wireguard /data /app \
+    && mkdir -p /usr/local/ssl/bin /var/log/nginx /etc/nginx/certs /var/www/certbot /etc/wireguard /data /app \
     && ln -sf /usr/bin/openssl /usr/local/ssl/bin/openssl
 
 COPY app/requirements.txt /app/requirements.txt
@@ -41,8 +42,8 @@ COPY nginx/nginx.conf.template /etc/nginx/nginx.conf.template
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# 51820/udp: WireGuard | 51821/udp: WG-HA | 8443/tcp: PQC Web UI | 8449/tcp: WG-TCP-Obfs | 1194/udp: OpenVPN | 5555/tcp: SoftEther
-EXPOSE 51820/udp 51821/udp 8443/tcp 8449/tcp 1194/udp 5555/tcp
+# 80/tcp: Certbot ACME HTTP-01 | 51820/udp: WireGuard | 51821/udp: WG-HA | 8443/tcp: PQC Web UI | 8449/tcp: WG-TCP-Obfs | 1194/udp: OpenVPN | 5555/tcp: SoftEther
+EXPOSE 80/tcp 51820/udp 51821/udp 8443/tcp 8449/tcp 1194/udp 5555/tcp
 
 VOLUME ["/data", "/etc/wireguard"]
 

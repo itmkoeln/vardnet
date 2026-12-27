@@ -103,6 +103,7 @@ async function refreshAll() {
     renderGatewaysPanel();
     renderRunbook();
     renderSSOPanel();
+    renderNpmPanel();
   } catch (err) {
     console.error("Telemetry sync error:", err);
   }
@@ -232,6 +233,12 @@ function renderHAPanel() {
             <td class="mono">${escapeHtml(p.wg_ip_v4)} · ${escapeHtml(p.wg_ip_v6)}</td>
             <td class="mono">${escapeHtml(p.endpoint || "—")}</td>
             <td class="mono">${escapeHtml(seen)}</td>
+            <td>
+              <div class="action-group">
+                <button class="hud-btn primary sm" onclick="ssoJump('hub', '${escapeHtml(p.node_id)}')" title="Open Peer Hub Web UI via 1-Click SSO">OPEN HUB</button>
+                <button class="hud-btn ghost sm" onclick="probeRemoteNode('hub', '${escapeHtml(p.node_id)}')" title="Probe Peer Hub over wg-ha">PROBE</button>
+              </div>
+            </td>
           </tr>`;
       })
       .join("");
@@ -308,7 +315,8 @@ function renderSpokesTable() {
           <td>
             <div class="action-group">
               <button class="hud-btn primary sm" onclick="openConfigModal('${s.id}')">CONFIG</button>
-              <button class="hud-btn ghost sm" onclick="ssoJump('spoke', '${s.id}')" title="1-Klick SSO Login in diese Spoke-Konsole">SSO</button>
+              <button class="hud-btn primary sm" onclick="ssoJump('spoke', '${s.id}')" title="Connect to Spoke Web UI via 1-Click SSO">OPEN UI</button>
+              <button class="hud-btn ghost sm" onclick="probeRemoteNode('spoke', '${s.id}')" title="Probe Spoke directly over wg0 tunnel">PROBE WG0</button>
               <button class="hud-btn ghost sm" onclick="openSpokeModal('${s.id}')">EDIT</button>
               <button class="hud-btn ghost sm" onclick="toggleSpoke('${s.id}', ${!s.enabled})">${s.enabled ? "PAUSE" : "ENABLE"}</button>
               <button class="hud-btn danger sm" onclick="deleteSpoke('${s.id}', '${escapeHtml(s.name)}')">DEL</button>
@@ -1150,6 +1158,9 @@ document.getElementById("hub-form").addEventListener("submit", async (e) => {
         listen_port: parseInt(document.getElementById("hub-port").value, 10),
         mtu: parseInt(document.getElementById("hub-mtu").value, 10),
         dns: document.getElementById("hub-dns").value.trim(),
+        base_domain: document.getElementById("hub-base-domain")?.value.trim() || "",
+        acme_email: document.getElementById("hub-acme-email")?.value.trim() || "",
+        npm_enabled: Boolean(document.getElementById("hub-npm-enabled")?.checked),
       }),
     });
     msg.textContent = "COMMITTED LIVE.";
@@ -1893,6 +1904,80 @@ if (obfsForm) {
     }
   });
 }
+
+window.probeRemoteNode = async (kind, id) => {
+  try {
+    const res = await api(`/api/connect/${kind}/${encodeURIComponent(id)}/probe`);
+    if (res.ok) {
+      alert(`${kind.toUpperCase()} '${id}' REACHABLE OVER WIREGUARD!\nVersion: ${res.health?.version || "?"}\nURL: ${res.webui_url || res.tunnel_url || res.wg_ha_ip}`);
+    } else {
+      alert(`${kind.toUpperCase()} '${id}' UNREACHABLE OVER WIREGUARD:\n${res.error || "Unknown error"}`);
+    }
+  } catch (err) {
+    alert(`Probe failed: ${err.message}`);
+  }
+};
+
+async function renderNpmPanel() {
+  try {
+    const data = await api("/api/npm/config");
+    const tbody = document.getElementById("npm-hosts-tbody");
+    const box = document.getElementById("npm-snippet-box");
+    const hub = state.status?.hub || {};
+    if (document.activeElement?.closest("#hub-form") === null) {
+      const bd = document.getElementById("hub-base-domain");
+      const em = document.getElementById("hub-acme-email");
+      const np = document.getElementById("hub-npm-enabled");
+      if (bd) bd.value = hub.base_domain || "";
+      if (em) em.value = hub.acme_email || "";
+      if (np) np.checked = Boolean(hub.npm_enabled);
+    }
+    if (document.activeElement?.closest("#certbot-form") === null) {
+      const cbd = document.getElementById("cb-domain");
+      const cbe = document.getElementById("cb-email");
+      if (cbd && !cbd.value && hub.node_fqdn) cbd.value = hub.node_fqdn;
+      if (cbe && !cbe.value && hub.acme_email) cbe.value = hub.acme_email;
+    }
+    if (box) box.textContent = data.npm_advanced_snippet || "";
+    if (tbody) {
+      tbody.innerHTML = (data.hosts || [])
+        .map(
+          (h) => `
+        <tr>
+          <td><span class="hud-tag ${h.type === "hub" ? "cyan" : "amber"}">${h.type.toUpperCase()}</span></td>
+          <td class="mono"><strong>https://${escapeHtml(h.domain)}</strong></td>
+          <td class="mono">${escapeHtml(h.scheme)}://${escapeHtml(h.forward_host)}:${h.forward_port}</td>
+          <td class="mono">HTTP-01 :${h.acme_http01_port}</td>
+          <td><button class="hud-btn primary sm" onclick="ssoJump('${h.type}', '${escapeHtml(h.id)}')">OPEN (SSO)</button></td>
+        </tr>`
+        )
+        .join("");
+    }
+  } catch {
+    // ignore
+  }
+}
+
+document.getElementById("btn-refresh-npm")?.addEventListener("click", renderNpmPanel);
+document.getElementById("certbot-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("cb-msg");
+  msg.textContent = "RUNNING CERTBOT HTTP-01 CHALLENGE...";
+  try {
+    const res = await api("/api/pqc/certbot", {
+      method: "POST",
+      body: JSON.stringify({
+        domain: document.getElementById("cb-domain").value.trim(),
+        email: document.getElementById("cb-email").value.trim(),
+        staging: document.getElementById("cb-staging").checked,
+      }),
+    });
+    msg.textContent = `CERTBOT ISSUED FOR ${res.acme_domain} & NGINX RELOADED!`;
+    await refreshAll();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
 
 (function setDynamicCopyright() {
   const el = document.getElementById("vardnet-copyright");

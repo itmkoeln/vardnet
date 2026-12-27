@@ -511,6 +511,32 @@ class TestWireGuardPQCHub(unittest.TestCase):
         with self.assertRaises(ValueError):
             install_custom_cert("not-a-cert", "not-a-key")
 
+    def test_subdomains_npm_auto_urls_and_certbot_validation(self) -> None:
+        from pqc_manager import issue_certbot_cert
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            store = self._make_store(tmp)
+            s1 = store.create_spoke({"name": "spoke-berlin", "lan_subnets": ["172.30.10.0/24"]})
+            store.update_hub(
+                {
+                    "base_domain": "vpn.meinedomain.hamburg",
+                    "acme_email": "admin@meinedomain.hamburg",
+                    "npm_enabled": True,
+                }
+            )
+            snap = store.snapshot()
+            self.assertEqual(snap["hub"]["base_domain"], "vpn.meinedomain.hamburg")
+            self.assertTrue(snap["hub"]["npm_enabled"])
+            self.assertEqual(snap["sso"]["hub_webui_urls"]["hub-1"], "https://hub-1.vpn.meinedomain.hamburg")
+            sp = next(s for s in snap["spokes"] if s["id"] == s1["id"])
+            self.assertEqual(sp["webui_url"], "https://spoke-berlin.vpn.meinedomain.hamburg")
+
+        with self.assertRaises(ValueError):
+            issue_certbot_cert("bad domain!!", "admin@meinedomain.hamburg")
+        with self.assertRaises(ValueError):
+            issue_certbot_cert("hub-1.vpn.meinedomain.hamburg", "not-an-email")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

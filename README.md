@@ -1,6 +1,6 @@
 # Vard网 (VardNet) — Post-Quantum WireGuard Dual-Stack Hub & Spoke Mesh
 
-> **Vard网 (VardNet)** *(Norwegian `varde` = beacon/cairn + `网` = network)* — Release **2026.6.0.0 *"Forta Falko"***
+> **Vard网 (VardNet)** *(Norwegian `varde` = beacon/cairn + `网` = network)* — Release **2026.6.1.0 *"Forta Falko"***
 >
 > Docker-based **WireGuard Dual-Stack Hub-and-Spoke** VPN platform for **IPv4 + IPv6 (ULA & GUA) LAN-to-LAN routing** on **Ubuntu 26.04 LTS**, featuring **Active/Active N-Node Hub HA (`wg-ha`)**, **Optional Direct Spoke-to-Spoke Links (`wg-direct`) with automatic Hub Failover**, **OpenVPN & SoftEther Cross-Protocol Gateways (Hub & Spokes)**, **Hub-to-Hub & Spoke SSO with RBAC**, **3D Rack & 2D Radar Telemetry Console**, **In-App Router Runbook** (Ubiquiti UDM Pro, OPNsense, FRITZ!Box, pfSense), and **Post-Quantum TLS 1.3** powered by Ubuntu 26.04's native OpenSSL 3.5.5 (**ML-KEM-1024**, **ML-KEM-768**, **ECDSA P-384**, and **ML-DSA-87**).
 
@@ -64,7 +64,14 @@ docker compose --profile demo up -d --build
 - **Spoke Berlin:** `https://localhost:8446` (`172.30.10.0/24`, `fd00:10::/64`, `2001:db8:10::/64`)
 - **Spoke Munich:** `https://localhost:8447` (`172.30.20.0/24`, `fd00:20::/64`, `2001:db8:20::/64`)
 
-### 3. Pull Pre-Built Images from GHCR
+### 3. Nginx Proxy Manager (NPM) + Subdomains + Certbot HTTP-01
+```bash
+VARDNET_BASE_DOMAIN=vpn.meinedomain.hamburg VARDNET_ACME_EMAIL=admin@meinedomain.hamburg \
+  docker compose -f docker-compose.yml -f docker-compose.npm.yml up -d
+```
+Auto-generates Proxy Host specs (`hub-1.vpn.meinedomain.hamburg`, `spoke-berlin.vpn.meinedomain.hamburg`), serves `/.well-known/acme-challenge/` on port `80`, and enables 1-click SSO jumps from the Hub UI into every Spoke and Peer Hub.
+
+### 4. Pull Pre-Built Images from GHCR
 ```bash
 docker pull ghcr.io/itmkoeln/vardnet-hub:latest
 docker pull ghcr.io/itmkoeln/vardnet-spoke:latest

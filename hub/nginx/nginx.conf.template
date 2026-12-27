@@ -19,13 +19,30 @@ http {
                        'tls=$ssl_protocol cipher=$ssl_cipher group=$ssl_curve';
     access_log /var/log/nginx/access.log pqc_log;
 
+    # Port 80: Certbot ACME HTTP-01 Challenge + HTTPS redirect (also NPM compatible)
+    server {
+        listen 80;
+        listen [::]:80;
+        server_name _;
+
+        location ^~ /.well-known/acme-challenge/ {
+            root /var/www/certbot;
+            default_type "text/plain";
+            try_files $uri =404;
+        }
+
+        location / {
+            return 301 https://$host$request_uri;
+        }
+    }
+
     server {
         listen 8443 ssl;
         listen [::]:8443 ssl;
         http2 on;
         server_name _;
 
-        # Supports ECDSA P-384 (secp384r1) or Post-Quantum ML-DSA-87 certificates
+        # Supports ECDSA P-384, ML-DSA-87, Custom PEM, or Certbot ACME certificates
         ssl_certificate     /etc/nginx/certs/server.crt;
         ssl_certificate_key /etc/nginx/certs/server.key;
 
@@ -43,14 +60,20 @@ http {
         ssl_session_cache shared:SSL:10m;
         ssl_session_tickets off;
 
-        # Security & Telemetry headers
+        # Security & Telemetry headers (SAMEORIGIN allows Hub-embedded Spoke/Hub proxy console)
         add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
-        add_header X-Frame-Options "DENY" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header X-PQC-Policy "${PQC_MODE}" always;
         add_header X-PQC-Cert-Algo "${PQC_CERT_ALGO}" always;
         add_header X-TLS-Negotiated-Group "$ssl_curve" always;
+
+        location ^~ /.well-known/acme-challenge/ {
+            root /var/www/certbot;
+            default_type "text/plain";
+            try_files $uri =404;
+        }
 
         location / {
             proxy_pass http://127.0.0.1:8000;
@@ -58,7 +81,10 @@ http {
             proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-Host $http_host;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
 
             # Pass live negotiated TLS 1.3 & ML-KEM telemetry to Web UI
             proxy_set_header X-TLS-Protocol $ssl_protocol;

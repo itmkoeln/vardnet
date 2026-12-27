@@ -100,6 +100,9 @@ class StateStore:
                     "public_key": pub,
                     "mtu": int(os.getenv("WG_MTU", "1420")),
                     "dns": os.getenv("WG_DEFAULT_DNS", ""),
+                    "base_domain": os.getenv("VARDNET_BASE_DOMAIN", ""),
+                    "acme_email": os.getenv("VARDNET_ACME_EMAIL", ""),
+                    "npm_enabled": os.getenv("VARDNET_NPM_ENABLED", "false").lower() == "true",
                 },
                 "spokes": [],
                 "direct_links": [],
@@ -202,6 +205,11 @@ class StateStore:
         if "direct_links" not in self._state:
             self._state["direct_links"] = []
             changed = True
+        if "base_domain" not in hub:
+            hub["base_domain"] = os.getenv("VARDNET_BASE_DOMAIN", "")
+            hub["acme_email"] = os.getenv("VARDNET_ACME_EMAIL", "")
+            hub["npm_enabled"] = os.getenv("VARDNET_NPM_ENABLED", "false").lower() == "true"
+            changed = True
         if changed:
             self._save()
 
@@ -265,6 +273,25 @@ class StateStore:
                 hub["mtu"] = mtu
             if "dns" in updates and updates["dns"] is not None:
                 hub["dns"] = updates["dns"].strip()
+            if "base_domain" in updates and updates["base_domain"] is not None:
+                bd = updates["base_domain"].strip().lower().lstrip(".")
+                hub["base_domain"] = bd
+                if bd:
+                    # Auto-populate Hub & Spoke subdomain Web-UI URLs when base_domain is configured
+                    sso = self._state.setdefault("sso", self._default_sso())
+                    urls = sso.setdefault("hub_webui_urls", {})
+                    for hid in ("hub-1", "hub-2", "hub-3"):
+                        if not urls.get(hid) or "localhost" in str(urls.get(hid, "")):
+                            urls[hid] = f"https://{hid}.{bd}"
+                    for sp in self._state.get("spokes", []):
+                        sub = (sp.get("subdomain") or sp["name"]).strip().lower()
+                        sp["subdomain"] = sub
+                        if not sp.get("webui_url") or "localhost" in str(sp.get("webui_url", "")):
+                            sp["webui_url"] = f"https://{sub}.{bd}"
+            if "acme_email" in updates and updates["acme_email"] is not None:
+                hub["acme_email"] = updates["acme_email"].strip()
+            if "npm_enabled" in updates and updates["npm_enabled"] is not None:
+                hub["npm_enabled"] = bool(updates["npm_enabled"])
             self._bump_revision()
             self._save()
             return dict(hub)

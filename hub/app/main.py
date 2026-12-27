@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from gateway_manager import GatewayManager
 from ha_manager import HAManager
-from pqc_manager import apply_pqc_settings, get_current_pqc_config, install_custom_cert
+from pqc_manager import apply_pqc_settings, get_current_pqc_config, install_custom_cert, issue_certbot_cert
 from sso_manager import SSOTokenManager, derive_spoke_sso_key, verify_password
 from storage import StateError, StateStore, classify_cidr
 from tcp_relay import HubTCPObfuscationServer
@@ -184,7 +184,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Vard网 (VardNet) — Dual-Stack Hub-and-Spoke PQC Console",
-    version="2026.6.0.0",
+    version="2026.6.1.0",
     lifespan=lifespan,
 )
 
@@ -241,6 +241,15 @@ class HubUpdateRequest(BaseModel):
     listen_port: int | None = None
     mtu: int | None = None
     dns: str | None = None
+    base_domain: str | None = None
+    acme_email: str | None = None
+    npm_enabled: bool | None = None
+
+
+class CertbotRequest(BaseModel):
+    domain: str = Field(..., min_length=3)
+    email: str = Field(..., min_length=5)
+    staging: bool = False
 
 
 class PQCUpdateRequest(BaseModel):
@@ -557,6 +566,10 @@ def get_status(request: Request, _user: dict[str, str] = Depends(_verify_session
             "public_key": hub["public_key"],
             "mtu": hub["mtu"],
             "dns": hub["dns"],
+            "base_domain": hub.get("base_domain", ""),
+            "acme_email": hub.get("acme_email", ""),
+            "npm_enabled": bool(hub.get("npm_enabled", False)),
+            "node_fqdn": f"{ha_mgr.node_id}.{hub['base_domain']}" if hub.get("base_domain") else "",
         },
         "wireguard": {
             "live_mode": wg_mgr.live_mode,
@@ -610,6 +623,144 @@ def upload_custom_cert(body: CustomCertUploadRequest, _user: dict[str, str] = De
         return install_custom_cert(body.cert_pem, body.key_pem, body.ca_chain_pem)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/pqc/certbot")
+def run_certbot_acme(body: CertbotRequest, _user: dict[str, str] = Depends(_require_admin)) -> dict[str, Any]:
+    try:
+        return issue_certbot_cert(body.domain, body.email, staging=body.staging)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/npm/config")
+def get_npm_proxy_hosts(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    """Generate Nginx Proxy Manager (NPM) Proxy Host specs + ACME & PQC custom Nginx config for all Hubs & Spokes."""
+    snap = store.snapshot()
+    hub = snap["hub"]
+    bd = hub.get("base_domain") or "vpn.example.com"
+    ha_st = ha_mgr.status()
+    hosts: list[dict[str, Any]] = [
+        {
+            "type": "hub",
+            "id": ha_st["node_id"],
+            "domain": f"{ha_st['node_id']}.{bd}",
+            "scheme": "https",
+            "forward_host": ha_st["wg_ha_local_v4"].split("/")[0] if ha_st.get("wg_ha_local_v4") else "wg-hub",
+            "forward_port": 8443,
+            "acme_http01_port": 80,
+            "websockets": True,
+            "ssl_force": True,
+        }
+    ]
+    for p in ha_st.get("peers", []):
+        hosts.append(
+            {
+                "type": "hub",
+                "id": p["node_id"],
+                "domain": f"{p['node_id']}.{bd}",
+                "scheme": "https",
+                "forward_host": p.get("wg_ip_v4") or p["node_id"],
+                "forward_port": 8443,
+                "acme_http01_port": 80,
+                "websockets": True,
+                "ssl_force": True,
+            }
+        )
+    for sp in snap.get("spokes", []):
+        sub = (sp.get("subdomain") or sp["name"]).strip().lower()
+        hosts.append(
+            {
+                "type": "spoke",
+                "id": sp["id"],
+                "name": sp["name"],
+                "domain": f"{sub}.{bd}",
+                "scheme": "https",
+                "forward_host": sp["tunnel_ip_v4"],
+                "forward_port": 8444,
+                "acme_http01_port": 80,
+                "websockets": True,
+                "ssl_force": True,
+            }
+        )
+    npm_advanced_snippet = (
+        "# Paste into Nginx Proxy Manager -> Proxy Host -> Advanced -> Custom Nginx Configuration\n"
+        "proxy_ssl_verify off;\n"
+        "proxy_ssl_protocols TLSv1.3;\n"
+        "proxy_set_header Host $http_host;\n"
+        "proxy_set_header X-Forwarded-Host $http_host;\n"
+        "proxy_set_header X-Forwarded-Proto $scheme;\n"
+        "proxy_set_header X-Real-IP $remote_addr;\n"
+        "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+        "location ^~ /.well-known/acme-challenge/ {\n"
+        "    proxy_pass http://$server:80;\n"
+        "}\n"
+    )
+    return {"base_domain": bd, "acme_email": hub.get("acme_email", ""), "hosts": hosts, "npm_advanced_snippet": npm_advanced_snippet}
+
+
+@app.get("/api/connect/spoke/{spoke_id}/probe")
+async def connect_probe_spoke(
+    spoke_id: str,
+    _user: dict[str, str] = Depends(_verify_session),
+) -> dict[str, Any]:
+    """Connect from the Hub directly to a Spoke over the encrypted wg0 tunnel to inspect live health & telemetry."""
+    spoke = store.get_spoke(spoke_id)
+    if not spoke:
+        raise HTTPException(status_code=404, detail="Spoke not found.")
+    url = f"https://{spoke['tunnel_ip_v4']}:8444/healthz"
+    try:
+        async with httpx.AsyncClient(verify=False, timeout=3.5) as client:
+            resp = await client.get(url)
+        return {
+            "ok": resp.status_code == 200,
+            "spoke_id": spoke_id,
+            "spoke_name": spoke["name"],
+            "tunnel_url": f"https://{spoke['tunnel_ip_v4']}:8444",
+            "webui_url": spoke.get("webui_url", ""),
+            "health": resp.json() if resp.status_code == 200 else {"status_code": resp.status_code},
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "spoke_id": spoke_id,
+            "spoke_name": spoke["name"],
+            "tunnel_url": f"https://{spoke['tunnel_ip_v4']}:8444",
+            "webui_url": spoke.get("webui_url", ""),
+            "error": str(exc),
+        }
+
+
+@app.get("/api/connect/hub/{node_id}/probe")
+async def connect_probe_hub(
+    node_id: str,
+    _user: dict[str, str] = Depends(_verify_session),
+) -> dict[str, Any]:
+    """Connect from this Hub directly to another HA Hub over the encrypted wg-ha mesh."""
+    ha_st = ha_mgr.status()
+    peer = next((p for p in ha_st.get("peers", []) if p["node_id"] == node_id), None)
+    if not peer:
+        raise HTTPException(status_code=404, detail=f"HA Peer Hub '{node_id}' not found.")
+    url = f"http://{peer['wg_ip_v4']}:8000/healthz"
+    sso_urls = (store.snapshot().get("sso") or {}).get("hub_webui_urls") or {}
+    try:
+        async with httpx.AsyncClient(timeout=3.5) as client:
+            resp = await client.get(url)
+        return {
+            "ok": resp.status_code == 200,
+            "node_id": node_id,
+            "wg_ha_ip": peer["wg_ip_v4"],
+            "webui_url": sso_urls.get(node_id, ""),
+            "health": resp.json() if resp.status_code == 200 else {"status_code": resp.status_code},
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "node_id": node_id,
+            "wg_ha_ip": peer["wg_ip_v4"],
+            "webui_url": sso_urls.get(node_id, ""),
+            "error": str(exc),
+        }
 
 
 @app.get("/api/obfs")
@@ -1240,7 +1391,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-hub", "version": "2026.6.0.0", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active, "has_quorum": ha_mgr.can_write()}
+    return {"ok": True, "app": "vardnet-hub", "version": "2026.6.1.0", "node_id": ha_mgr.node_id, "active": ha_mgr.is_active, "has_quorum": ha_mgr.can_write()}
 
 
 @app.get("/")

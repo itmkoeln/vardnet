@@ -12,7 +12,7 @@ KEM_PROFILES: dict[str, str] = {
     "hybrid-browser": "MLKEM1024:SecP384r1MLKEM1024:X25519MLKEM768:MLKEM768:secp384r1:X25519",
 }
 
-CERT_ALGOS = ("ecdsa-p384", "ml-dsa-87", "custom-pem")
+CERT_ALGOS = ("ecdsa-p384", "ml-dsa-87", "custom-pem", "certbot-acme")
 
 
 def _find_openssl() -> str | None:
@@ -118,6 +118,68 @@ def install_custom_cert(cert_pem: str, key_pem: str, ca_chain_pem: str = "") -> 
     os.environ["PQC_CERT_ALGO"] = "custom-pem"
     _render_and_reload_nginx()
     return get_current_pqc_config()
+
+
+def issue_certbot_cert(domain: str, email: str, staging: bool = False) -> dict[str, Any]:
+    """Request or renew a Let's Encrypt certificate via Certbot HTTP-01 webroot (/var/www/certbot)."""
+    import re
+
+    dom = (domain or "").strip().lower()
+    mail = (email or "").strip()
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+", dom):
+        raise ValueError(f"Invalid FQDN / subdomain: '{domain}'")
+    if "@" not in mail or "." not in mail.split("@", 1)[-1]:
+        raise ValueError("Valid ACME contact email is required for Certbot.")
+
+    certbot_bin = shutil.which("certbot")
+    if not certbot_bin:
+        raise ValueError("certbot binary not installed in this environment.")
+
+    webroot = Path("/var/www/certbot")
+    webroot.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        certbot_bin,
+        "certonly",
+        "--webroot",
+        "-w",
+        str(webroot),
+        "-d",
+        dom,
+        "--email",
+        mail,
+        "--agree-tos",
+        "--non-interactive",
+        "--keep-until-expiring",
+        "--key-type",
+        "ecdsa",
+        "--elliptic-curve",
+        "secp384r1",
+    ]
+    if staging:
+        cmd.append("--staging")
+
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise ValueError(f"Certbot HTTP-01 challenge failed: {(res.stderr or res.stdout).strip()[-300:]}")
+
+    live_dir = Path("/etc/letsencrypt/live") / dom
+    fullchain = live_dir / "fullchain.pem"
+    privkey = live_dir / "privkey.pem"
+    if not (fullchain.exists() and privkey.exists()):
+        raise ValueError(f"Certbot succeeded but certificates not found in {live_dir}.")
+
+    cert_dir = Path("/data/certs")
+    cert_dir.mkdir(parents=True, exist_ok=True)
+    (cert_dir / "server.crt").write_text(fullchain.read_text(encoding="utf-8"), encoding="utf-8")
+    (cert_dir / "server.key").write_text(privkey.read_text(encoding="utf-8"), encoding="utf-8")
+    try:
+        os.chmod(cert_dir / "server.key", 0o600)
+    except OSError:
+        pass
+
+    os.environ["PQC_CERT_ALGO"] = "certbot-acme"
+    _render_and_reload_nginx()
+    return {**get_current_pqc_config(), "acme_domain": dom, "staging": staging}
 
 
 def _regenerate_cert(cert_algo: str) -> None:
