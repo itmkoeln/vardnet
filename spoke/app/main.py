@@ -501,7 +501,9 @@ class SpokeController:
         self.consecutive_failures = 0
         ep = eps[idx]
         if self.live_mode and self.hub_public_key and shutil.which("wg"):
-            _run(["wg", "set", WG_IFACE, "peer", self.hub_public_key, "endpoint", ep])
+            # Clear stale ephemeral Noise session key so kernel handshakes immediately with the new Hub
+            _run(["wg", "set", WG_IFACE, "peer", self.hub_public_key, "remove"])
+            self.apply_wg_conf()
         self._log(f"HUB_SWITCH_#{idx + 1}", f"{reason} -> {ep}")
 
     def start(self) -> None:
