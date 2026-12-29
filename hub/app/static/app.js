@@ -391,6 +391,17 @@ function renderTopology() {
         <stop offset="0%" stop-color="#0E2240" stop-opacity="0.78" />
         <stop offset="100%" stop-color="#04070D" stop-opacity="1" />
       </radialGradient>
+      <linearGradient id="sw-front-metal" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="#1A2940" />
+        <stop offset="18%" stop-color="#111C2E" />
+        <stop offset="85%" stop-color="#0B1322" />
+        <stop offset="100%" stop-color="#070C17" />
+      </linearGradient>
+      <linearGradient id="sw-ear-metal" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#24354F" />
+        <stop offset="50%" stop-color="#354B6B" />
+        <stop offset="100%" stop-color="#1B2A40" />
+      </linearGradient>
     </defs>
     <rect width="${W}" height="${H}" fill="url(#radar-bg)" />
   `);
@@ -579,26 +590,39 @@ function renderTopology() {
     const v4Lan = (s.lan_subnets || []).find((c) => !c.includes(":")) || "—";
     const v6Ula = (s.lan_subnets || []).find((c) => c.toLowerCase().startsWith("fd") || c.toLowerCase().startsWith("fc")) || "—";
     const v6Gua = (s.lan_subnets || []).find((c) => c.includes(":") && !c.toLowerCase().startsWith("fd") && !c.toLowerCase().startsWith("fc")) || "";
+    const spokePorts = drawSwitchPortBank(10, 66, 8, 2, { online, accentCol: color, compact: true, showConsole: true });
 
     parts.push(`
-      <g transform="translate(${sx - 115}, ${sy - 42})" style="cursor:pointer" onclick="openConfigModal('${s.id}')">
-        <rect width="230" height="84" fill="#0B1426" stroke="${color}" stroke-width="1.3" />
-        <path d="M0 9 L0 0 L9 0 M221 0 L230 0 L230 9 M0 75 L0 84 L9 84 M221 84 L230 84 L230 75" fill="none" stroke="${color}" stroke-width="2.2" />
-        <circle cx="14" cy="14" r="3.6" fill="${color}" class="${ledLnk}" />
-        <circle cx="25" cy="14" r="3.6" fill="${online ? "#67F5B8" : "#26364F"}" class="${ledTx}" />
-        <circle cx="36" cy="14" r="3.6" fill="${s.enabled ? "#3BE8FF" : "#FF3B4E"}" class="${ledPqc}" />
-        <text x="47" y="18" fill="#C9E3F0" font-size="11" font-family="monospace" font-weight="700">${escapeHtml(s.name.toUpperCase().slice(0, 16))}</text>
-        <text x="220" y="18" text-anchor="end" fill="${color}" font-size="8.8" font-family="monospace" font-weight="700">${escapeHtml(targetHub.node_id.toUpperCase())}</text>
-        <line x1="8" y1="24" x2="222" y2="24" stroke="#1E304D" stroke-width="1" />
-        <text x="10" y="38" fill="${color}" font-size="9.5" font-family="monospace">${escapeHtml(s.tunnel_ip_v4)} · ${escapeHtml(s.tunnel_ip_v6)}</text>
-        <text x="10" y="52" fill="#8FAAC2" font-size="9.2" font-family="monospace">V4: ${escapeHtml(v4Lan)}  &darr;${rxMbps.toFixed(0)} &uarr;${txMbps.toFixed(0)}M</text>
-        <text x="10" y="65" fill="#FFB020" font-size="9.2" font-family="monospace">ULA: ${escapeHtml(v6Ula)}</text>
-        ${v6Gua ? `<text x="10" y="77" fill="#67F5B8" font-size="9.2" font-family="monospace">GUA: ${escapeHtml(v6Gua)}</text>` : ""}
+      <g transform="translate(${sx - 118}, ${sy - 46})" style="cursor:pointer" onclick="openConfigModal('${s.id}')">
+        <!-- 19" Rack Mounting Ears -->
+        <rect x="-7" y="4" width="7" height="84" rx="1" fill="url(#sw-ear-metal)" stroke="${color}" stroke-width="0.7" />
+        <circle cx="-3.5" cy="14" r="1.8" fill="#060B14" stroke="#6B85A8" stroke-width="0.6" />
+        <circle cx="-3.5" cy="78" r="1.8" fill="#060B14" stroke="#6B85A8" stroke-width="0.6" />
+        <rect x="236" y="4" width="7" height="84" rx="1" fill="url(#sw-ear-metal)" stroke="${color}" stroke-width="0.7" />
+        <circle cx="239.5" cy="14" r="1.8" fill="#060B14" stroke="#6B85A8" stroke-width="0.6" />
+        <circle cx="239.5" cy="78" r="1.8" fill="#060B14" stroke="#6B85A8" stroke-width="0.6" />
+        <!-- Brushed Enterprise Switch Chassis -->
+        <rect width="236" height="92" rx="2" fill="url(#sw-front-metal)" stroke="${color}" stroke-width="1.35" />
+        <line x1="2" y1="2" x2="234" y2="2" stroke="#4D6C94" stroke-width="0.7" opacity="0.5" />
+        <!-- Status LED Strip -->
+        <circle cx="12" cy="13" r="3" fill="${color}" class="${ledLnk}" />
+        <circle cx="22" cy="13" r="3" fill="${online ? "#67F5B8" : "#26364F"}" class="${ledTx}" />
+        <circle cx="32" cy="13" r="3" fill="${s.enabled ? "#3BE8FF" : "#FF3B4E"}" class="${ledPqc}" />
+        <text x="42" y="16" fill="#D5ECFA" font-size="10.5" font-family="monospace" font-weight="700">${escapeHtml(s.name.toUpperCase().slice(0, 15))}</text>
+        <text x="228" y="16" text-anchor="end" fill="${color}" font-size="8.5" font-family="monospace" font-weight="700">${escapeHtml(targetHub.node_id.toUpperCase())}</text>
+        <!-- Recessed OLED Telemetry Screen -->
+        <rect x="8" y="21" width="220" height="41" rx="1.5" fill="#050A14" stroke="#1E3557" stroke-width="0.9" />
+        <text x="14" y="33" fill="${color}" font-size="9" font-family="monospace">${escapeHtml(s.tunnel_ip_v4)} · ${escapeHtml(s.tunnel_ip_v6)}</text>
+        <text x="14" y="45" fill="#8FAAC2" font-size="8.8" font-family="monospace">V4: ${escapeHtml(v4Lan)}  &darr;${rxMbps.toFixed(0)} &uarr;${txMbps.toFixed(0)}M</text>
+        <text x="14" y="57" fill="${v6Gua ? "#67F5B8" : "#FFB020"}" font-size="8.6" font-family="monospace">${v6Gua ? `GUA: ${escapeHtml(v6Gua)}` : `ULA: ${escapeHtml(v6Ula)}`}</text>
+        <!-- Realistic Switch Front-Panel Ports (CON + 8x RJ45 + 2x SFP+) -->
+        ${spokePorts}
       </g>
     `);
   });
 
   // Render optional Direct Spoke-to-Spoke Links (glowing emerald P2P line)
+  const count = spokes.length;
   const spokePosById = {};
   spokes.forEach((s, idx) => {
     let sx, sy;
@@ -628,21 +652,30 @@ function renderTopology() {
     `);
   });
 
-  // Render the Centered Hub Cards ON TOP of link endpoints for crisp visual layering
+  // Render the Centered Hub Switches ON TOP of link endpoints for crisp visual layering
   hubPositions.forEach((h) => {
     const col = h.active ? "#3BE8FF" : "#FFB020";
     const ledCls = h.active ? "led-online" : "led-stale";
     const badgeTxt = h.active ? (h.is_leader ? "ACTIVE*" : "ACTIVE") : "STANDBY";
+    const hubPorts = drawSwitchPortBank(8, 30, 6, 2, { online: h.active, accentCol: col, compact: true, showConsole: false });
     parts.push(`
-      <g transform="translate(${h.x - 84}, ${h.y - 24})">
-        <rect width="168" height="48" fill="#0D182E" stroke="${col}" stroke-width="${h.is_leader ? 1.8 : 1.3}" filter="${h.active ? "url(#glow-cyan)" : "url(#glow-amber)"}" />
-        <path d="M0 8 L0 0 L8 0 M160 0 L168 0 L168 8 M0 40 L0 48 L8 48 M160 48 L168 48 L168 40" fill="none" stroke="${col}" stroke-width="2.2" />
-        <circle cx="12" cy="13" r="3.2" fill="${col}" class="${ledCls}" />
-        <circle cx="22" cy="13" r="3.2" fill="${h.active ? "#67F5B8" : "#26364F"}" class="${h.active ? "led-tx-high" : ""}" />
-        <text x="31" y="16" fill="${col}" font-size="10" font-family="monospace" font-weight="700">${escapeHtml(h.node_id.toUpperCase())} [P${h.priority}]</text>
-        <text x="160" y="16" text-anchor="end" fill="#67F5B8" font-size="8" font-family="monospace" font-weight="700">${badgeTxt}</text>
-        <line x1="6" y1="22" x2="162" y2="22" stroke="#1E304D" stroke-width="1" />
-        <text x="84" y="36" text-anchor="middle" fill="#C9E3F0" font-size="9" font-family="monospace">WG-HA: ${escapeHtml(h.wg_ip_v4)}</text>
+      <g transform="translate(${h.x - 88}, ${h.y - 28})">
+        <!-- Mini 19" Rack Ears -->
+        <rect x="-5" y="3" width="5" height="50" rx="1" fill="url(#sw-ear-metal)" stroke="${col}" stroke-width="0.6" />
+        <circle cx="-2.5" cy="10" r="1.3" fill="#050A12" />
+        <circle cx="-2.5" cy="46" r="1.3" fill="#050A12" />
+        <rect x="176" y="3" width="5" height="50" rx="1" fill="url(#sw-ear-metal)" stroke="${col}" stroke-width="0.6" />
+        <circle cx="178.5" cy="10" r="1.3" fill="#050A12" />
+        <circle cx="178.5" cy="46" r="1.3" fill="#050A12" />
+        <!-- Brushed Core Switch Chassis -->
+        <rect width="176" height="56" rx="2" fill="url(#sw-front-metal)" stroke="${col}" stroke-width="${h.is_leader ? 1.8 : 1.3}" filter="${h.active ? "url(#glow-cyan)" : "url(#glow-amber)"}" />
+        <line x1="2" y1="2" x2="174" y2="2" stroke="#5E85B3" stroke-width="0.6" opacity="0.55" />
+        <circle cx="11" cy="12" r="2.8" fill="${col}" class="${ledCls}" />
+        <circle cx="20" cy="12" r="2.8" fill="${h.active ? "#67F5B8" : "#26364F"}" class="${h.active ? "led-tx-high" : ""}" />
+        <text x="28" y="15" fill="${col}" font-size="9.5" font-family="monospace" font-weight="700">${escapeHtml(h.node_id.toUpperCase())} [P${h.priority}]</text>
+        <text x="169" y="15" text-anchor="end" fill="#67F5B8" font-size="7.8" font-family="monospace" font-weight="700">${badgeTxt}</text>
+        <text x="11" y="25" fill="#8FAAC2" font-size="7.8" font-family="monospace">WG-HA: ${escapeHtml(h.wg_ip_v4)}</text>
+        ${hubPorts}
       </g>
     `);
   });
@@ -651,42 +684,139 @@ function renderTopology() {
 }
 
 // ============================================================================
-// OPTIONAL 3D ISOMETRIC RACK SERVER TOPOLOGY VIEW
+// REALISTIC ENTERPRISE SWITCH PORT BANK (RJ45 COPPER + CONSOLE + SFP+ FIBER)
 // ============================================================================
-function drawIsoBlade(x, y, w, h, d, strokeCol, fillFront, label, sublabel, badge, leds, clickableId = null) {
-  // Isometric 3D server chassis: front face + beveled top face + right depth face
+function drawSwitchPortBank(x, y, rj45Count = 8, sfpCount = 2, { online = true, accentCol = "#3BE8FF", compact = true, showConsole = false } = {}) {
+  const pw = compact ? 12 : 14;
+  const ph = compact ? 11 : 13;
+  const gap = 2.5;
+  const groupGap = 5;
+  let curX = x + 4;
+  const items = [];
+
+  // Console RJ45 port (Cisco/Enterprise cyan-blue outline)
+  if (showConsole) {
+    items.push(`
+      <rect x="${curX}" y="${y + 4}" width="${pw}" height="${ph}" rx="1" fill="#030710" stroke="#2D9CDB" stroke-width="0.9" />
+      <rect x="${curX + 3}" y="${y + 4}" width="${pw - 6}" height="2.4" fill="#1E6A99" />
+      <text x="${curX + pw / 2}" y="${y + 3}" text-anchor="middle" fill="#4DB8FF" font-size="4.6" font-family="monospace">CON</text>
+    `);
+    curX += pw + groupGap;
+  }
+
+  // RJ45 Copper Port Banks (grouped in blocks of 4 with gold contact pins & dual micro-LEDs)
+  for (let i = 0; i < rj45Count; i++) {
+    if (i > 0 && i % 4 === 0) curX += groupGap;
+    const isLit = online && (i < 4 || i % 2 === 0);
+    const led1Col = isLit ? "#2EE59D" : "#1B2A3E";
+    const led2Col = isLit ? (i % 3 === 0 ? "#FFB020" : accentCol) : "#172336";
+    const actCls = isLit ? (i % 2 === 0 ? "led-tx-high" : "led-tx-mid") : "";
+    items.push(`
+      <!-- Port #${i + 1} dual micro-LEDs -->
+      <rect x="${curX + 1}" y="${y + 1.2}" width="3.2" height="2" rx="0.4" fill="${led1Col}" />
+      <rect x="${curX + pw - 4.2}" y="${y + 1.2}" width="3.2" height="2" rx="0.4" fill="${led2Col}" class="${actCls}" />
+      <!-- RJ45 metallic cage + notched socket + gold pins -->
+      <rect x="${curX}" y="${y + 4}" width="${pw}" height="${ph}" rx="1" fill="#03060D" stroke="#3B5373" stroke-width="0.85" />
+      <rect x="${curX + 2.5}" y="${y + 5.5}" width="${pw - 5}" height="${ph - 4}" fill="#09111E" />
+      <rect x="${curX + 3.5}" y="${y + 4}" width="${pw - 7}" height="2.2" fill="#03060D" />
+      <line x1="${curX + 3}" y1="${y + 13}" x2="${curX + pw - 3}" y2="${y + 13}" stroke="#C99B3B" stroke-width="1" stroke-dasharray="1.1 0.9" opacity="0.85" />
+    `);
+    curX += pw + gap;
+  }
+
+  // SFP+ / SFP28 Optical Fiber Uplink Cages with glowing LC duplex transceivers
+  curX += groupGap;
+  const sfpW = compact ? 15 : 17;
+  for (let s = 0; s < sfpCount; s++) {
+    const sfpLit = online && s === 0;
+    const sfpLed = sfpLit ? accentCol : online ? "#67F5B8" : "#1B2A3E";
+    items.push(`
+      <rect x="${curX}" y="${y + 3.5}" width="${sfpW}" height="${ph + 1}" rx="1" fill="#132238" stroke="#6E8DB5" stroke-width="0.9" />
+      <!-- LC duplex optical transceiver module -->
+      <rect x="${curX + 2}" y="${y + 5.5}" width="4.8" height="${ph - 3}" rx="0.5" fill="#050A12" stroke="${sfpLit ? accentCol : "#2C4363"}" stroke-width="0.7" />
+      <rect x="${curX + 8.2}" y="${y + 5.5}" width="4.8" height="${ph - 3}" rx="0.5" fill="#050A12" stroke="${sfpLit ? accentCol : "#2C4363"}" stroke-width="0.7" />
+      <circle cx="${curX + sfpW / 2}" cy="${y + 1.8}" r="1.4" fill="${sfpLed}" class="${sfpLit ? "led-online" : ""}" />
+    `);
+    curX += sfpW + gap + 1;
+  }
+
+  const totalW = curX - x + 2;
+  return `
+    <g>
+      <rect x="${x}" y="${y}" width="${totalW}" height="${ph + 7}" rx="1.5" fill="#070D19" stroke="#1E3352" stroke-width="0.8" />
+      ${items.join("")}
+    </g>
+  `;
+}
+
+// ============================================================================
+// OPTIONAL 3D ISOMETRIC RACK SERVER & SWITCH TOPOLOGY VIEW
+// ============================================================================
+function drawIsoBlade(x, y, w, h, d, strokeCol, fillFront, label, sublabel, badge, leds, clickableId = null, opts = {}) {
+  // Realistic 3D isometric 1U/2U enterprise switch chassis
   const dx = d;
   const dy = -Math.round(d * 0.52);
   const topPts = `${x},${y} ${x + dx},${y + dy} ${x + w + dx},${y + dy} ${x + w},${y}`;
   const sidePts = `${x + w},${y} ${x + w + dx},${y + dy} ${x + w + dx},${y + h + dy} ${x + w},${y + h}`;
   const clickAttr = clickableId ? `style="cursor:pointer" onclick="openConfigModal('${clickableId}')"` : "";
+  const isOnline = opts.online !== false;
+  const rj45 = opts.rj45 ?? (h >= 60 ? 8 : 6);
+  const sfp = opts.sfp ?? 2;
 
   const ledSvg = leds
     .map(
       (l, i) =>
-        `<circle cx="${x + 12 + i * 10}" cy="${y + 13}" r="3" fill="${l.color}" class="${l.cls || ""}" />`
+        `<circle cx="${x + 11 + i * 9}" cy="${y + 11}" r="2.7" fill="${l.color}" class="${l.cls || ""}" />`
     )
     .join("");
 
-  // Compact front-panel ventilation slots on far right edge
-  let vents = "";
-  for (let vx = x + w - 24; vx < x + w - 6; vx += 5) {
-    vents += `<line x1="${vx}" y1="${y + h - 14}" x2="${vx}" y2="${y + h - 5}" stroke="#1E3557" stroke-width="1.4" />`;
+  // Isometric top-panel cooling louvers
+  let topLouvers = "";
+  for (let lx = x + 24; lx < x + w - 24; lx += 14) {
+    topLouvers += `<line x1="${lx}" y1="${y - 2}" x2="${lx + Math.round(dx * 0.65)}" y2="${y + Math.round(dy * 0.65) - 2}" stroke="#1E3659" stroke-width="1.2" opacity="0.6" />`;
   }
 
+  // Right depth face cooling fan exhaust vents
+  let sideVents = "";
+  for (let vy = y + 6; vy < y + h - 6; vy += 6) {
+    sideVents += `<line x1="${x + w + 3}" y1="${vy}" x2="${x + w + dx - 3}" y2="${vy + dy + 2}" stroke="#182C4A" stroke-width="1.1" opacity="0.7" />`;
+  }
+
+  // Realistic front-panel switch port bank
+  const portY = h >= 60 ? y + h - 22 : y + h - 18;
+  const portBank = drawSwitchPortBank(x + 8, portY, rj45, sfp, {
+    online: isOnline,
+    accentCol: strokeCol,
+    compact: true,
+    showConsole: h >= 60,
+  });
+
   return `
-    <g ${clickAttr}>
-      <polygon points="${topPts}" fill="#12233E" stroke="${strokeCol}" stroke-width="0.9" opacity="0.95" />
-      <polygon points="${sidePts}" fill="#071020" stroke="${strokeCol}" stroke-width="0.9" opacity="0.95" />
-      <rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fillFront}" stroke="${strokeCol}" stroke-width="1.3" />
-      <!-- Rack mounting ears & screws -->
-      <rect x="${x - 5}" y="${y + 2}" width="5" height="${h - 4}" fill="#172A47" stroke="${strokeCol}" stroke-width="0.7" />
-      <rect x="${x + w}" y="${y + 2}" width="5" height="${h - 4}" fill="#172A47" stroke="${strokeCol}" stroke-width="0.7" />
+    <g ${clickAttr} filter="url(#sw-shadow)">
+      <!-- Isometric Metallic Top & Side Faces -->
+      <polygon points="${topPts}" fill="url(#sw-top-metal)" stroke="${strokeCol}" stroke-width="0.9" opacity="0.96" />
+      ${topLouvers}
+      <polygon points="${sidePts}" fill="url(#sw-side-metal)" stroke="${strokeCol}" stroke-width="0.9" opacity="0.96" />
+      ${sideVents}
+      <!-- Brushed Front Faceplate -->
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1.5" fill="url(#sw-front-metal)" stroke="${strokeCol}" stroke-width="1.35" />
+      <line x1="${x + 2}" y1="${y + 1.5}" x2="${x + w - 2}" y2="${y + 1.5}" stroke="#5C82B0" stroke-width="0.6" opacity="0.55" />
+      <!-- 19" Rack Mounting Ears & Silver Mounting Screws -->
+      <rect x="${x - 6}" y="${y + 2}" width="6" height="${h - 4}" rx="1" fill="url(#sw-ear-metal)" stroke="${strokeCol}" stroke-width="0.7" />
+      <circle cx="${x - 3}" cy="${y + 8}" r="1.5" fill="#060B14" stroke="#85A2C7" stroke-width="0.6" />
+      <circle cx="${x - 3}" cy="${y + h - 8}" r="1.5" fill="#060B14" stroke="#85A2C7" stroke-width="0.6" />
+      <rect x="${x + w}" y="${y + 2}" width="6" height="${h - 4}" rx="1" fill="url(#sw-ear-metal)" stroke="${strokeCol}" stroke-width="0.7" />
+      <circle cx="${x + w + 3}" cy="${y + 8}" r="1.5" fill="#060B14" stroke="#85A2C7" stroke-width="0.6" />
+      <circle cx="${x + w + 3}" cy="${y + h - 8}" r="1.5" fill="#060B14" stroke="#85A2C7" stroke-width="0.6" />
+      <!-- Status LEDs & Model Silkscreen -->
       ${ledSvg}
-      <text x="${x + 14 + leds.length * 10}" y="${y + 16}" fill="#C9E3F0" font-size="10" font-family="monospace" font-weight="700">${escapeHtml(label)}</text>
-      <text x="${x + w - 8}" y="${y + 16}" text-anchor="end" fill="${strokeCol}" font-size="8.5" font-family="monospace" font-weight="700">${escapeHtml(badge)}</text>
-      <text x="${x + 10}" y="${y + h - 7}" fill="#7FA1C2" font-size="8.5" font-family="monospace">${escapeHtml(sublabel)}</text>
-      ${vents}
+      <text x="${x + 13 + leds.length * 9}" y="${y + 12.5}" fill="#D6EEFA" font-size="9.2" font-family="monospace" font-weight="700">${escapeHtml(label)}</text>
+      <text x="${x + w - 7}" y="${y + 12.5}" text-anchor="end" fill="${strokeCol}" font-size="7.8" font-family="monospace" font-weight="700">${escapeHtml(badge)}</text>
+      ${h >= 60
+        ? `<text x="${x + 10}" y="${y + 27}" fill="#8FAAC2" font-size="8.2" font-family="monospace">${escapeHtml(sublabel)}</text>`
+        : `<text x="${x + 10}" y="${y + 22.5}" fill="#7FA1C2" font-size="7" font-family="monospace">${escapeHtml(sublabel)}</text>`}
+      <!-- Enterprise Switch Port Bank -->
+      ${portBank}
     </g>
   `;
 }
@@ -709,9 +839,31 @@ function renderTopology3DRack() {
         <feGaussianBlur stdDeviation="2.4" result="blur" />
         <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
       </filter>
+      <filter id="sw-shadow" x="-15%" y="-15%" width="135%" height="135%">
+        <feDropShadow dx="0" dy="5" stdDeviation="4" flood-color="#010308" flood-opacity="0.72" />
+      </filter>
       <linearGradient id="rack-floor" x1="0%" y1="0%" x2="0%" y2="100%">
         <stop offset="0%" stop-color="#050B16" />
         <stop offset="100%" stop-color="#091528" />
+      </linearGradient>
+      <linearGradient id="sw-front-metal" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="#1B2C45" />
+        <stop offset="22%" stop-color="#111D30" />
+        <stop offset="85%" stop-color="#0A1322" />
+        <stop offset="100%" stop-color="#060B15" />
+      </linearGradient>
+      <linearGradient id="sw-top-metal" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#223859" />
+        <stop offset="100%" stop-color="#0E1B30" />
+      </linearGradient>
+      <linearGradient id="sw-side-metal" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#0B1526" />
+        <stop offset="100%" stop-color="#040811" />
+      </linearGradient>
+      <linearGradient id="sw-ear-metal" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#23354F" />
+        <stop offset="50%" stop-color="#3A5275" />
+        <stop offset="100%" stop-color="#19283D" />
       </linearGradient>
     </defs>
     <rect width="${W}" height="${H}" fill="url(#rack-floor)" />
@@ -748,29 +900,39 @@ function renderTopology3DRack() {
   ].sort((a, b) => b.priority - a.priority);
 
   const gws = state.status?.gateways || {};
+  const totalU = allHubs.length + (gws.openvpn?.enabled ? 1 : 0) + (gws.softether?.enabled ? 1 : 0);
   const rackX = cx - 124;
-  const rackY = 58;
+  const rackY = 44;
   const rackW = 248;
-  const rackH = 296;
+  const rackH = 336;
   const rackD = 34;
 
-  // Draw 3D 19" Central Server Rack Cabinet Shell
+  // Draw 3D 19" Central Server Rack Cabinet Shell with Vertical Rails & U-Cage-Nut Holes
   const rTop = `${rackX},${rackY} ${rackX + rackD},${rackY - 18} ${rackX + rackW + rackD},${rackY - 18} ${rackX + rackW},${rackY}`;
   const rSide = `${rackX + rackW},${rackY} ${rackX + rackW + rackD},${rackY - 18} ${rackX + rackW + rackD},${rackY + rackH - 18} ${rackX + rackW},${rackY + rackH}`;
+  let railHoles = "";
+  for (let ry = rackY + 38; ry < rackY + rackH - 32; ry += 12) {
+    railHoles += `<rect x="${rackX + 3}" y="${ry}" width="3" height="3" fill="#040812" stroke="#2D4A73" stroke-width="0.5" />`;
+    railHoles += `<rect x="${rackX + rackW - 6}" y="${ry}" width="3" height="3" fill="#040812" stroke="#2D4A73" stroke-width="0.5" />`;
+  }
   parts.push(`
-    <g>
-      <polygon points="${rTop}" fill="#10203A" stroke="#3BE8FF" stroke-width="1.2" />
-      <polygon points="${rSide}" fill="#060E1C" stroke="#3BE8FF" stroke-width="1.1" />
-      <rect x="${rackX}" y="${rackY}" width="${rackW}" height="${rackH}" fill="#081224" stroke="#3BE8FF" stroke-width="1.6" filter="url(#glow-cyan)" />
+    <g filter="url(#sw-shadow)">
+      <polygon points="${rTop}" fill="url(#sw-top-metal)" stroke="#3BE8FF" stroke-width="1.2" />
+      <polygon points="${rSide}" fill="url(#sw-side-metal)" stroke="#3BE8FF" stroke-width="1.1" />
+      <rect x="${rackX}" y="${rackY}" width="${rackW}" height="${rackH}" rx="2" fill="#071020" stroke="#3BE8FF" stroke-width="1.6" filter="url(#glow-cyan)" />
+      <!-- Left & Right 19" Vertical Mounting Rails -->
+      <rect x="${rackX + 1}" y="${rackY + 32}" width="8" height="${rackH - 60}" fill="#122138" />
+      <rect x="${rackX + rackW - 9}" y="${rackY + 32}" width="8" height="${rackH - 60}" fill="#122138" />
+      ${railHoles}
       <!-- Top LCD Rack Header -->
-      <rect x="${rackX + 8}" y="${rackY + 8}" width="${rackW - 16}" height="22" fill="#040A15" stroke="#1E3557" stroke-width="1" />
-      <text x="${cx}" y="${rackY + 22}" text-anchor="middle" fill="#3BE8FF" font-size="9.5" font-family="monospace" font-weight="700">19" HA HUB RACK // ${allHubs.length}U ACTIVE/ACTIVE</text>
+      <rect x="${rackX + 8}" y="${rackY + 8}" width="${rackW - 16}" height="22" rx="1.5" fill="#040A15" stroke="#1E3557" stroke-width="1" />
+      <text x="${cx}" y="${rackY + 22}" text-anchor="middle" fill="#3BE8FF" font-size="9.5" font-family="monospace" font-weight="700">19" HA HUB RACK // ${totalU}U ${isAA ? "ACTIVE/ACTIVE" : "FAILOVER"}</text>
     </g>
   `);
 
-  // Stack 3D Hub Blades inside Central Rack
+  // Stack 3D Hub Switches inside Central Rack
   const hubBladeAnchors = {};
-  let bladeY = rackY + 40;
+  let bladeY = rackY + 38;
   allHubs.forEach((h) => {
     const col = h.active ? "#3BE8FF" : "#FFB020";
     const leds = [
@@ -783,18 +945,20 @@ function renderTopology3DRack() {
         rackX + 14,
         bladeY,
         rackW - 28,
-        36,
+        44,
         12,
         col,
         "#0C1B33",
         `${h.node_id.toUpperCase()} [P${h.priority}]`,
         `WG-HA ${h.wg_ip_v4} · WG0 ${hub.tunnel_ip_v4}`,
         h.is_leader ? "ACTIVE*" : h.active ? "ACTIVE" : "STANDBY",
-        leds
+        leds,
+        null,
+        { online: h.active, rj45: 8, sfp: 2 }
       )
     );
-    hubBladeAnchors[h.node_id] = { lx: rackX, rx: rackX + rackW + rackD, y: bladeY + 18 };
-    bladeY += 44;
+    hubBladeAnchors[h.node_id] = { lx: rackX, rx: rackX + rackW + rackD, y: bladeY + 24 };
+    bladeY += 50;
   });
 
   // Stack Gateway Blades (OpenVPN & SoftEther) inside Central Rack
@@ -802,9 +966,9 @@ function renderTopology3DRack() {
     parts.push(
       drawIsoBlade(
         rackX + 14,
-        bladeY + 6,
+        bladeY + 4,
         rackW - 28,
-        34,
+        42,
         12,
         "#67F5B8",
         "#0A1D2B",
@@ -814,18 +978,20 @@ function renderTopology3DRack() {
         [
           { color: "#67F5B8", cls: "led-online" },
           { color: "#3BE8FF", cls: "led-tx-mid" },
-        ]
+        ],
+        null,
+        { online: true, rj45: 6, sfp: 2 }
       )
     );
-    bladeY += 42;
+    bladeY += 48;
   }
   if (gws.softether?.enabled) {
     parts.push(
       drawIsoBlade(
         rackX + 14,
-        bladeY + 6,
+        bladeY + 4,
         rackW - 28,
-        34,
+        42,
         12,
         "#67F5B8",
         "#0A1D2B",
@@ -835,7 +1001,9 @@ function renderTopology3DRack() {
         [
           { color: "#67F5B8", cls: "led-online" },
           { color: "#FFB020", cls: "led-tx-mid" },
-        ]
+        ],
+        null,
+        { online: true, rj45: 6, sfp: 2 }
       )
     );
   }
@@ -912,12 +1080,13 @@ function renderTopology3DRack() {
         `V4 ${v4Lan} · V6 ${v6Net.slice(0, 14)}`,
         `${targetHubId.toUpperCase()}`,
         leds,
-        s.id
+        s.id,
+        { online, rj45: 8, sfp: 2 }
       )
     );
-    // Extra telemetry line inside 2U Spoke Blade
+    // Extra telemetry line inside 2U Spoke Switch
     parts.push(
-      `<text x="${sx + 10}" y="${sy + 38}" fill="${col}" font-size="9" font-family="monospace">${escapeHtml(s.tunnel_ip_v4)} · &darr;${rxMbps.toFixed(0)} &uarr;${txMbps.toFixed(0)} Mbps · M:${metric}</text>`
+      `<text x="${sx + 10}" y="${sy + 42}" fill="${col}" font-size="8.6" font-family="monospace">${escapeHtml(s.tunnel_ip_v4)} · &darr;${rxMbps.toFixed(0)} &uarr;${txMbps.toFixed(0)} Mbps · M:${metric}</text>`
     );
   });
 

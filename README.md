@@ -150,6 +150,7 @@ VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.15.0.0`). 
 | `2026.15.0.0` | ***Ora Oceloto*** | 2026-12-29 | Golden Ocelot — +Hub / +Spoke Cluster Expansion & Deployment Script Generator (Web UI + Standalone Linux/macOS & Windows CLI) |
 | `2026.16.0.0` | ***Pura Pantero*** | 2026-12-29 | Pure Panther — Spoke LAN Known MAC Inventory (ARP/NDP Discovery) & End-to-End LAN Client Connection Tester |
 | `2026.17.0.0` | ***Rapida Rino*** | 2026-12-29 | Swift Rhino — Full Change Audit Log (Who/What/When/Settings Diff) with Configurable Retention, Self-Healing Reroutes, Failovers & Speed-Based Metric Changes |
+| `2026.18.0.0` | ***Saĝa Strigo*** | 2026-12-29 | Wise Owl — Hardware-Realistic Enterprise 1U Switches in Both 2D Radar & 3D Isometric Rack Views |
 <!-- MILESTONES:END -->
 
 ---

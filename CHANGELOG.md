@@ -7,6 +7,17 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.18.0.0] — *"Saĝa Strigo"* (2026-12-29)
+*Wise Owl — Hardware-Realistic Enterprise 1U Switches in Both 2D Radar & 3D Isometric Rack Views*
+
+### Changed & Fixed
+- **Realistic 2D & 3D Switch Hardware Graphics (`hub/app/static/app.js`):**
+  - Replaced flat topology boxes with brushed-metallic enterprise 1U switches featuring **19" rack-mounting ears with screws**, recessed **OLED telemetry displays**, **RJ45 copper port banks** (grouped in 4-port blocks with metallic gold contact pins & dual blinking green/cyan/amber micro-LEDs), **Console (`CON`) ports**, and **SFP+ / SFP28 optical fiber uplink cages** with LC duplex transceivers.
+  - Upgraded the **3D Isometric 19" HA Hub Rack Cabinet** with vertical mounting rails, square cage-nut U-holes, dynamic rack-unit counter (`5U`), top-panel cooling louvers, side exhaust vents, and realistic drop shadows.
+- **Fixed 2D Radar View (`#btn-view-2d`):** Resolved missing `count` variable when rendering optional Direct Spoke-to-Spoke links in 2D Radar mode.
+
+---
+
 ## [2026.17.0.0] — *"Rapida Rino"* (2026-12-29)
 *Swift Rhino — Full Change Audit Log (Who/What/When/Settings Diff) with Configurable Retention, Self-Healing Reroutes, Failovers & Speed-Based Metric Changes*
 
