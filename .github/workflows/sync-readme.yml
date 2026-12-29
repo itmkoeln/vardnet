@@ -1,0 +1,46 @@
+name: Sync README Release & Milestone Codenames
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "VERSION"
+      - "CHANGELOG.md"
+      - "scripts/sync-readme-releases.mjs"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-readme:
+    name: Update README.md from VERSION & CHANGELOG.md
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Node.js 24 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Sync README.md releases & milestone codenames
+        run: node scripts/sync-readme-releases.mjs
+
+      - name: Commit & push README.md if changed
+        run: |
+          if ! git diff --quiet README.md; then
+            VER=$(cat VERSION | tr -d '[:space:]')
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add README.md
+            git commit -m "docs(readme): sync release v${VER} & milestone codenames [skip ci]"
+            git push origin HEAD:main
+          else
+            echo "README.md is already up to date."
+          fi

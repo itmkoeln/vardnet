@@ -88,7 +88,17 @@ Deploy directly in **Portainer → Stacks** using the ready-to-use manifests in 
 
 On first start, inspect `docker logs` for your **One-Time Install Key** (`VARD-XXXX-XXXX-XXXX-XXXX`), enter it once in the Web UI to set your Admin password, and edit all environment variables live inside the Web UI afterward.
 
-### 5. Pull Pre-Built Images from GHCR
+### 5. Expand Cluster (+Hub / +Spoke Deployment Script)
+Generate ready-to-run `docker-compose.yml`, `portainer-stack.yml`, WireGuard keys, 256-bit PSK, One-Time Setup Key (`VARD-...`), routed local LAN subnets (IPv4 + IPv6 ULA/GUA), and `active-active` / `active-standby` Failover config either in the Web UI (**`00 // ONE-CLICK WIZARD`**) or via CLI:
+```bash
+# Linux / macOS
+./scripts/vardnet-deploy.sh --type hub --name hub-2 --primary-hub hub1.vpn.example.com --mode active-active --subnets "10.50.0.0/24,fd00:50::/64" --up
+
+# Windows PowerShell
+.\scripts\vardnet-deploy.ps1 -Type spoke -Name branch-berlin -PrimaryHub hub1.vpn.example.com -Mode active-active -Subnets "192.168.20.0/24,fd00:20::/64" -Up
+```
+
+### 6. Pull Pre-Built Images from GHCR
 ```bash
 docker pull ghcr.io/itmkoeln/vardnet-hub:latest
 docker pull ghcr.io/itmkoeln/vardnet-spoke:latest
@@ -99,8 +109,11 @@ docker pull ghcr.io/itmkoeln/vardnet-spoke:latest
 ## Automated Tests & PQC Verification
 
 ```bash
-# Python unit tests (13 test suites)
-python -m unittest discover -s tests -v
+# Node.js 24 LTS unit tests (12 test suites)
+node --test tests/test_hub_backend.mjs
+
+# Sync README.md release banner & Milestone Codenames from VERSION + CHANGELOG.md
+node scripts/sync-readme-releases.mjs
 
 # End-to-End Docker test suite (Linux/macOS or PowerShell on Windows)
 ./scripts/test-e2e.sh
@@ -115,16 +128,27 @@ python -m unittest discover -s tests -v
 
 ## Versioning & Milestone Codenames
 
-VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.5.2.0`). Each Milestone carries an **Esperanto Animal Alliteration** codename:
+VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.15.0.0`). Each Milestone carries an **Esperanto Animal Alliteration** codename (automatically synced with `VERSION` & [CHANGELOG.md](CHANGELOG.md) on every release via [sync-readme.yml](.github/workflows/sync-readme.yml)):
 
-- `2026.1.0.0` — ***Aktiva Aglo*** (Active Eagle): Foundation Hub-and-Spoke + ML-KEM-1024 PQC
-- `2026.2.0.0` — ***Brila Bufalo*** (Brilliant Buffalo): Ubuntu 26.04 LTS, IPv6 ULA/GUA Dual-Stack & Full PQC Suite
-- `2026.3.0.0` — ***Certa Cervo*** (Steadfast Deer): Active/Active 3+ Node HA Mesh, 3D Rack View & Live Routing Matrix
-- `2026.4.0.0` — ***Densa Delfeno*** (Swift Dolphin): OpenVPN/SoftEther Gateways, Router Runbook & Full Config Import/Export
-- `2026.5.x.x` — ***Elektra Elefanto*** (Electric Elephant): Cluster/Spoke SSO, RBAC, Live RTT, Optional Direct Spoke Mesh & English UI
-- `2026.6.x.x` — ***Forta Falko*** (Strong Falcon): HA Majority Quorum Fencing, Custom PEM/CA Upload, Subdomains/NPM/Certbot, Signed Live Config Push, UDP-over-TCP Obfuscation, One-Time Install Key, Live Env Editor & Portainer Stacks
-- `2026.7.x.x` — ***Gracia Gruo*** (Graceful Crane): Spoke Failover A/B, Instant Noise Session Reset & SoftEther Secure AEAD Ciphers Only
-- `2026.8.0.0` — ***Hela Hirundo*** (Bright Swallow): Roaming Clients (iOS/Android/Desktop), Multi-Hub Backup QR Codes, Zero-Knowledge Key Reset, L3/L4 Firewall Policies, Dynamic IPv6 GUA Auto-Sync & Update Banner
+<!-- MILESTONES:START -->
+| Version | Esperanto Codename | Date | Highlights |
+| :--- | :--- | :--- | :--- |
+| `2026.1.0.0` | ***Aktiva Aglo*** | 2026-12-26 | Active Eagle — Initial WireGuard Hub-and-Spoke PQC Foundation |
+| `2026.2.0.0` | ***Brila Bufalo*** | 2026-12-26 | Brilliant Buffalo — Ubuntu 26.04 LTS, IPv6 ULA/GUA Dual-Stack, Full PQC Suite & Sci-Fi HUD Console |
+| `2026.3.0.0` | ***Certa Cervo*** | 2026-12-27 | Steadfast Deer — Active/Active 3+ Node HA Mesh, 3D Rack View & Live Routing Matrix |
+| `2026.4.0.0` | ***Densa Delfeno*** | 2026-12-27 | Swift Dolphin — Cross-Protocol Gateways, In-App Router Runbook & Full Config Import/Export |
+| `2026.5.x.x` (latest `2026.5.2.0`) | ***Elektra Elefanto*** | 2026-12-27 | Electric Elephant — Cluster SSO, Live RTT Telemetry, Security Hardening & Vard网 (VardNet) Release |
+| `2026.6.x.x` (latest `2026.6.2.0`) | ***Forta Falko*** | 2026-12-27 | Strong Falcon — HA Majority Quorum Fencing, Custom PEM/CA Upload, Signed Live Config Push over `wg0`, UDP-over-TCP Obfuscation & Multi-Arch ARM64/AMD64 |
+| `2026.7.x.x` (latest `2026.7.0.3`) | ***Gracia Gruo*** | 2026-12-27 | Graceful Crane — Spoke Failover A/B (Active/Standby High-Availability Spoke Pairs per Site) |
+| `2026.8.0.0` | ***Hela Hirundo*** | 2026-12-27 | Bright Swallow — Roaming Clients (iOS/Android/Desktop), Multi-Hub Backup QR Codes, Zero-Knowledge Key Burn, L3/L4 Policies, Dynamic IPv6 GUA Auto-Sync & Update Checks |
+| `2026.9.0.0` | ***Ilumina Ibis*** | 2026-12-29 | Luminous Ibis — TOTP-MFA & Recovery Codes, Hash-Chained Audit Log, Prometheus `/metrics` & Webhooks, AES-256-GCM Encrypted Backups Only & 1-Click WireGuard Key/PSK Rotation |
+| `2026.10.0.0` | ***Juna Jaguaro*** | 2026-12-29 | Young Jaguar — Multi-Protocol Hub Engine (Headscale, strongSwan IKEv2/IPsec, ocserv OpenConnect, Nebula VPN, ZeroTier One, Tinc & SoftEther SSTP), Cross-Protocol Interaccess Matrix, SoftEther Multi-Hub HA Failover & Unified Process Supervisor |
+| `2026.11.0.0` | ***Kuraĝa Kolibro*** | 2026-12-29 | Brave Hummingbird — Periodic & On-Demand Speedtests between Hub ↔ Hub Nodes (`wg-ha`) and Hub ↔ Spoke Nodes (`wg0`) |
+| `2026.12.0.0` | ***Luma Leono*** | 2026-12-29 | Luminous Lion — Full Backend Port to Node.js 24 LTS (ESM, Native `node:crypto`, `node:http`, `node:test`) with 100% Feature Parity |
+| `2026.13.0.0` | ***Magia Meduzo*** | 2026-12-29 | Magic Jellyfish — One-Click-Fits-All Connection Assistant (`LAN↔LAN`, `Hub↔Hub`, `Roadwarrior→LAN`, `Roadwarrior→WAN`) & SoftEther Multi-Hub Failover |
+| `2026.14.0.0` | ***Nobla Narvalo*** | 2026-12-29 | Noble Narwhal — Decluttered Domain-Separated Web UI, Speedtest-Enriched Routing Tables & SoftEther External Management Lockout |
+| `2026.15.0.0` | ***Ora Oceloto*** | 2026-12-29 | Golden Ocelot — +Hub / +Spoke Cluster Expansion & Deployment Script Generator (Web UI + Standalone Linux/macOS & Windows CLI) |
+<!-- MILESTONES:END -->
 
 ---
 
