@@ -234,6 +234,8 @@
             <div id="dg-meta" class="info-box" style="margin-bottom:10px;font-size:11px;line-height:1.6"></div>
             <div class="form-actions" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
               <button type="button" class="hud-btn primary sm dg-fmt-btn" data-fmt="sh">1-CLICK INSTALLER (.SH)</button>
+              <button type="button" class="hud-btn ghost sm dg-fmt-btn" data-fmt="wg_network">WG NETWORK (.CONF)</button>
+              <button type="button" class="hud-btn ghost sm dg-fmt-btn" data-fmt="routes_fw">ROUTES &amp; FIREWALL (.SH)</button>
               <button type="button" class="hud-btn ghost sm dg-fmt-btn" data-fmt="compose">DOCKER-COMPOSE.YML</button>
               <button type="button" class="hud-btn ghost sm dg-fmt-btn" data-fmt="portainer">PORTAINER STACK</button>
               <button type="button" id="btn-dg-copy" class="hud-btn ghost sm">KOPIEREN</button>
@@ -1242,6 +1244,46 @@
           </div>
         </div>
 
+        <!-- Regression Check (10 Production Invariants) & 14-Day GitHub Release Update Checker -->
+        <div class="grid-2">
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">10 LIVE PRODUCTION INVARIANTS // WG · KERNEL · PQC · AUDIT · HA · DNS · FRR</div>
+                <h2>REGRESSIONSPRÜFUNG</h2>
+              </div>
+              <div class="head-actions">
+                <span id="reg-status-badge" class="hud-tag muted">READY</span>
+                <button id="btn-reg-run" class="hud-btn primary sm" type="button">RUN REGRESSION CHECK &gt;</button>
+              </div>
+            </div>
+            <div class="table-wrap" style="max-height:240px;overflow-y:auto">
+              <table class="hud-table">
+                <thead><tr><th>STATUS</th><th>INVARIANT</th><th>DETAIL</th></tr></thead>
+                <tbody id="reg-tbody"><tr><td colspan="3" class="empty-cell">CLICK "RUN REGRESSION CHECK" TO VERIFY ALL 10 INVARIANTS.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">AUTOMATIC 14-DAY GITHUB RELEASE CHECK // ITMKOELN/VARDNET</div>
+                <h2>14-TAGE GITHUB UPDATE-CHECK</h2>
+              </div>
+              <div class="head-actions">
+                <span id="upd-status-badge" class="hud-tag cyan">CHECKING...</span>
+                <button id="btn-upd-now" class="hud-btn primary sm" type="button">CHECK GITHUB NOW</button>
+              </div>
+            </div>
+            <div id="upd-details-box" class="info-box" style="font-size:11px;line-height:1.7">Loading 14-day GitHub release check status...</div>
+          </div>
+        </div>
+
         <!-- Tamper-Evident SHA-256 Hash-Chained Change Audit Log + Configurable Retention -->
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
@@ -1702,7 +1744,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.24.0.0 "BLUA BALENO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.25.0.0 "CINDRO CIKONIO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

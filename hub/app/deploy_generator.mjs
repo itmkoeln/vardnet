@@ -9,6 +9,88 @@ export function generateOneTimeSetupKey() {
 }
 
 /**
+ * Generates an executable Routes & Firewall synchronization script (`apply-routes-firewall.sh`)
+ * containing ALL current Dual-Stack IPv4 + IPv6 (ULA/GUA) routes and kernel iptables/ip6tables rules.
+ */
+export function buildRoutesAndFirewallScript(state, { nodeType = "hub", wgIface = "wg0", lanIface = "eth0", routedSubnets = [] } = {}) {
+  const lines = [
+    "#!/usr/bin/env bash",
+    "# =============================================================================",
+    `# VardNet Current Routes & Firewall Push Script (${nodeType.toUpperCase()})`,
+    "# Applies Dual-Stack IPv4 + IPv6 (ULA/GUA) routes, forwarding sysctls & iptables",
+    "# =============================================================================",
+    "set -euo pipefail",
+    "",
+    "# 1. Kernel Dual-Stack Forwarding",
+    "sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true",
+    "sysctl -w net.ipv6.conf.all.disable_ipv6=0 >/dev/null 2>&1 || true",
+    "sysctl -w net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1 || true",
+    "",
+    "# 2. Current WireGuard Spoke LAN Routes (IPv4 + IPv6 ULA/GUA)",
+  ];
+
+  const allSubnets = new Set(normalizeCidrs(routedSubnets));
+  for (const sp of state?.spokes || []) {
+    if (!sp.enabled) continue;
+    for (const c of sp.lan_subnets || []) allSubnets.add(c);
+  }
+  for (const cidr of allSubnets) {
+    if (cidr.includes(":")) lines.push(`ip -6 route replace ${cidr} dev ${wgIface} metric 100 || true`);
+    else lines.push(`ip -4 route replace ${cidr} dev ${wgIface} metric 100 || true`);
+  }
+
+  lines.push(
+    "",
+    "# 3. Kernel Firewall Rules (WG_SPOKE_FWD / WG_SPOKE_FWD6 + Inter-Protocol)",
+    `iptables -N WG_SPOKE_FWD 2>/dev/null || true`,
+    `iptables -C FORWARD -j WG_SPOKE_FWD 2>/dev/null || iptables -I FORWARD 1 -j WG_SPOKE_FWD`,
+    `iptables -F WG_SPOKE_FWD`,
+    `iptables -A WG_SPOKE_FWD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT`,
+    `iptables -A WG_SPOKE_FWD -i ${wgIface} -o ${wgIface} -j ACCEPT`,
+    `iptables -A WG_SPOKE_FWD -i ${wgIface} -o ${lanIface} -j ACCEPT`,
+    `iptables -A WG_SPOKE_FWD -i ${lanIface} -o ${wgIface} -j ACCEPT`,
+    `ip6tables -N WG_SPOKE_FWD6 2>/dev/null || true`,
+    `ip6tables -C FORWARD -j WG_SPOKE_FWD6 2>/dev/null || ip6tables -I FORWARD 1 -j WG_SPOKE_FWD6`,
+    `ip6tables -F WG_SPOKE_FWD6`,
+    `ip6tables -A WG_SPOKE_FWD6 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT`,
+    `ip6tables -A WG_SPOKE_FWD6 -i ${wgIface} -o ${wgIface} -j ACCEPT`,
+    `ip6tables -A WG_SPOKE_FWD6 -i ${wgIface} -o ${lanIface} -j ACCEPT`,
+    `ip6tables -A WG_SPOKE_FWD6 -i ${lanIface} -o ${wgIface} -j ACCEPT`,
+    `echo "[vardnet] Applied ${allSubnets.size} dual-stack route(s) & firewall chains cleanly."`
+  );
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Renders the WireGuard Hub Network File (`wg-ha.conf`) with 256-bit Setup Pre-Shared Key (PSK)
+ * for connecting a new HA Hub directly into the existing Hub mesh.
+ */
+export function buildHubNetworkWgConf({ haPriv, wgHaPort, localHaV4, localHaV6, primaryPubKey, psk, primaryEp, primaryIpV4, primaryIpV6, state }) {
+  const allSpokeCidrs = [];
+  for (const sp of state?.spokes || []) {
+    if (sp.enabled) allSpokeCidrs.push(...(sp.lan_subnets || []));
+  }
+  const allowed = [`${primaryIpV4}/32`, `${primaryIpV6}/128`, state?.hub?.tunnel_cidr_v4 || "10.100.0.0/24", state?.hub?.tunnel_cidr_v6 || "fd10:100::/64", ...allSpokeCidrs].join(", ");
+  return [
+    "# VardNet WireGuard Hub Network File (wg-ha.conf) — 256-bit Setup Pre-Shared Key",
+    "[Interface]",
+    `PrivateKey = ${haPriv}`,
+    `ListenPort = ${wgHaPort}`,
+    `Address = ${localHaV4}, ${localHaV6}`,
+    "MTU = 1380",
+    "",
+    "[Peer]",
+    "# Primary VardNet Hub Mesh Peer",
+    `PublicKey = ${primaryPubKey}`,
+    `PresharedKey = ${psk}`,
+    `Endpoint = ${primaryEp}`,
+    `AllowedIPs = ${allowed}`,
+    "PersistentKeepalive = 15",
+    "",
+  ].join("\n");
+}
+
+/**
  * Generates real, ready-to-run deployment artifacts for expanding an existing VardNet cluster
  * with either a new HA Hub (+ HUB) or a new Site Spoke (+ SPOKE):
  *   - Real WireGuard keypair + 256-bit PSK
@@ -115,15 +197,31 @@ volumes:
 
   const portainerYaml = `# Portainer Stack — VardNet Hub Expansion (${cleanName} | Mode: ${mode.toUpperCase()})
 # One-Time Setup Key: ${setupKey}
+# Setup 256-bit PSK: ${psk}
 # Add this peer to Primary Hub HA_PEERS:
 #   ${cleanName}|${Number(priority) || 90}|${localHaV4.split("/")[0]}|${localHaV6.split("/")[0]}|${epHost}:${wgHaPort}|${haPub}
 version: "3.9"
 ${composeYaml}`;
 
+  const wgNetworkConf = buildHubNetworkWgConf({
+    haPriv,
+    wgHaPort,
+    localHaV4,
+    localHaV6,
+    primaryPubKey: state.hub.public_key,
+    psk,
+    primaryEp,
+    primaryIpV4,
+    primaryIpV6,
+    state,
+  });
+  const routesFirewallSh = buildRoutesAndFirewallScript(state, { nodeType: "hub", wgIface: "wg0", lanIface: "eth0", routedSubnets: subnets });
+
   const deployScript = `#!/usr/bin/env bash
 # =============================================================================
 # VardNet +HUB Expansion Installer (${cleanName} | Mode: ${mode.toUpperCase()})
-# Generated by VardNet Hub — Zero-Mock Production Deployment Script
+# Includes: Setup 256-bit PSK, WireGuard Hub Network File (wg-ha.conf),
+#           Current Routes & Firewall Push Script (apply-routes-firewall.sh)
 # =============================================================================
 set -euo pipefail
 
@@ -136,6 +234,14 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 
+cat <<'EOF' > "\${DEPLOY_DIR}/wg-ha.conf"
+${wgNetworkConf}EOF
+chmod 600 "\${DEPLOY_DIR}/wg-ha.conf"
+
+cat <<'EOF' > "\${DEPLOY_DIR}/apply-routes-firewall.sh"
+${routesFirewallSh}EOF
+chmod +x "\${DEPLOY_DIR}/apply-routes-firewall.sh"
+
 cat <<'EOF' > "\${DEPLOY_DIR}/docker-compose.yml"
 ${composeYaml}EOF
 
@@ -143,6 +249,10 @@ echo "[vardnet] Pulling ${hubImage}..."
 docker compose pull
 echo "[vardnet] Starting Hub node '${cleanName}' (${mode})..."
 docker compose up -d
+sleep 3
+echo "[vardnet] Pushing current routes & firewall rules into container..."
+docker cp "\${DEPLOY_DIR}/apply-routes-firewall.sh" "vardnet-${cleanName}:/tmp/apply-routes-firewall.sh" || true
+docker exec "vardnet-${cleanName}" bash /tmp/apply-routes-firewall.sh || true
 
 echo ""
 echo "========================================================================"
@@ -151,7 +261,7 @@ echo "  Mode              : ${mode.toUpperCase()} (${role})"
 echo "  Web UI (PQC TLS)  : https://${epHost}:${webuiPort}"
 echo "  One-Time Setup Key: ${setupKey}"
 echo "  WG-HA Public Key  : ${haPub}"
-echo "  256-bit PSK       : ${psk}"
+echo "  Setup 256-bit PSK : ${psk}"
 echo "  Routed LANs       : ${subnets.join(", ") || "(Hub transit only)"}"
 echo "========================================================================"
 `;
@@ -170,6 +280,8 @@ echo "========================================================================"
     wg_ha_local_v6: localHaV6,
     routed_subnets: subnets,
     primary_ha_peer_entry: `${cleanName}|${Number(priority) || 90}|${localHaV4.split("/")[0]}|${localHaV6.split("/")[0]}|${epHost}:${wgHaPort}|${haPub}`,
+    wg_network_conf: wgNetworkConf,
+    routes_firewall_sh: routesFirewallSh,
     docker_compose_yml: composeYaml,
     portainer_stack_yml: portainerYaml,
     deploy_script_sh: deployScript,
@@ -246,9 +358,13 @@ volumes:
 version: "3.9"
 ${composeYaml}`;
 
+  const routesFirewallSh = buildRoutesAndFirewallScript(state, { nodeType: "spoke", wgIface: "wg0", lanIface: lanInterface || "eth0", routedSubnets: subnets });
+
   const deployScript = `#!/usr/bin/env bash
 # =============================================================================
 # VardNet +SPOKE Deployment Installer (${cleanName} | Mode: ${mode.toUpperCase()})
+# Includes: Setup 256-bit PSK, WireGuard Network File (wg0.conf),
+#           Current Routes & Firewall Push Script (apply-routes-firewall.sh)
 # Routed Local Subnets: ${subnets.join(", ") || "(none)"}
 # =============================================================================
 set -euo pipefail
@@ -266,6 +382,10 @@ cat <<'EOF' > "\${DEPLOY_DIR}/wg0.conf"
 ${wgConf}EOF
 chmod 600 "\${DEPLOY_DIR}/wg0.conf"
 
+cat <<'EOF' > "\${DEPLOY_DIR}/apply-routes-firewall.sh"
+${routesFirewallSh}EOF
+chmod +x "\${DEPLOY_DIR}/apply-routes-firewall.sh"
+
 cat <<'EOF' > "\${DEPLOY_DIR}/docker-compose.yml"
 ${composeYaml}EOF
 
@@ -273,6 +393,10 @@ echo "[vardnet] Pulling ${spokeImage}..."
 docker compose pull
 echo "[vardnet] Starting Site Spoke '${cleanName}'..."
 docker compose up -d
+sleep 3
+echo "[vardnet] Pushing current routes & firewall rules into Spoke container..."
+docker cp "\${DEPLOY_DIR}/apply-routes-firewall.sh" "vardnet-spoke-${cleanName}:/tmp/apply-routes-firewall.sh" || true
+docker exec "vardnet-spoke-${cleanName}" bash /tmp/apply-routes-firewall.sh || true
 
 echo ""
 echo "========================================================================"
@@ -280,7 +404,7 @@ echo "  VardNet Site Spoke '${cleanName}' is UP!"
 echo "  Tunnel IPv4 / IPv6: ${spoke.tunnel_ip_v4} / ${spoke.tunnel_ip_v6}"
 echo "  Routed Local LANs : ${subnets.join(", ") || "(none)"}"
 echo "  Hub Failover Mode : ${mode.toUpperCase()}"
-echo "  256-bit PSK       : ${spoke.preshared_key}"
+echo "  Setup 256-bit PSK : ${spoke.preshared_key}"
 echo "  Web UI (PQC TLS)  : https://localhost:${webuiPort}"
 echo "  One-Time Setup Key: ${setupKey}"
 echo "========================================================================"
@@ -299,6 +423,8 @@ echo "========================================================================"
     tunnel_ip_v6: spoke.tunnel_ip_v6,
     routed_subnets: subnets,
     wg_conf: wgConf,
+    wg_network_conf: wgConf,
+    routes_firewall_sh: routesFirewallSh,
     docker_compose_yml: composeYaml,
     portainer_stack_yml: portainerYaml,
     deploy_script_sh: deployScript,

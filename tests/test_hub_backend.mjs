@@ -17,6 +17,7 @@ import { classifyCidr } from "../hub/app/ip_utils.mjs";
 import { installCustomCert } from "../hub/app/pqc_manager.mjs";
 import { MultiProtocolManager } from "../hub/app/protocols_manager.mjs";
 import { QosTrafficManager } from "../hub/app/qos_traffic_manager.mjs";
+import { RegressionCheckManager, UpdateCheckManager, compareVersions } from "../hub/app/regression_update_manager.mjs";
 import {
   AuditLogManager,
   AuthRateLimiter,
@@ -648,4 +649,54 @@ test("20. Production Hardening (AuthRateLimiter, Atomic Custom Cert Validation &
   const ha = new HAManager({ getStateFn: () => ({}), applySyncFn: () => {} });
   assert.ok(ha.sharedToken.length >= 48);
   assert.notEqual(ha.sharedToken, "change-me-ha-token");
+});
+
+test("21. Refined Setup PSK + WG Hub Network + Routes/FW Push, Regression Check (10 Invariants) & 14-Day GitHub Update Checker", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-reg-"));
+  try {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    store.createSpoke({ name: "berlin", lan_subnets: ["172.30.10.0/24", "fd00:10::/64"] });
+
+    // Refined Hub expansion includes wg_network_conf (256-bit PSK) + routes_firewall_sh
+    const hubExp = buildHubExpansionArtifacts({
+      state: store.snapshot(),
+      haStatus: { node_id: "hub-1", priority: 100, wg_ha_local_v4: "10.250.0.1/24", wg_ha_local_v6: "fd10:250::1/64", peers: [] },
+      nodeName: "hub-2",
+      routedSubnets: ["10.80.0.0/24"],
+    });
+    assert.match(hubExp.wg_network_conf, /PresharedKey =/);
+    assert.match(hubExp.routes_firewall_sh, /ip -4 route replace 172\.30\.10\.0\/24/);
+    assert.match(hubExp.routes_firewall_sh, /WG_SPOKE_FWD6/);
+    assert.match(hubExp.deploy_script_sh, /apply-routes-firewall\.sh/);
+
+    // Regression Check (10 invariants)
+    const audit = new AuditLogManager(path.join(dir, "audit.jsonl"), "hub-1");
+    const reg = new RegressionCheckManager(path.join(dir, "regression.json"));
+    const regRes = reg.run({
+      state: store.snapshot(),
+      haStatus: { node_id: "hub-1", ha_mode: "active-active", has_quorum: true, cluster_size: 1, reachable_nodes: 1 },
+      pqcConfig: { mode: "pqc-full", configured_groups: "MLKEM1024:SecP384r1MLKEM1024" },
+      auditChain: audit.verifyChain(),
+      strictHostChecks: false,
+    });
+    assert.equal(regRes.total, 10);
+    assert.equal(regRes.ok, true);
+
+    // 14-Day GitHub Release Update Checker
+    assert.equal(compareVersions("2026.25.0.0", "2026.24.0.0") > 0, true);
+    assert.equal(compareVersions("v2026.25.0.0", "2026.25.0.0"), 0);
+    const upd = new UpdateCheckManager({ storePath: path.join(dir, "upd.json"), currentVersion: "2026.24.0.0", intervalDays: 14 });
+    assert.equal(upd.isDue(), true);
+    const st = await upd.checkNow(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ tag_name: "v2026.25.0.0", name: "v2026.25.0.0 - Cindro Cikonio", html_url: "https://github.com/itmkoeln/vardnet/releases/tag/v2026.25.0.0" }),
+    }));
+    assert.equal(st.update_available, true);
+    assert.equal(st.latest_version, "2026.25.0.0");
+    assert.equal(st.interval_days, 14);
+    assert.equal(upd.isDue(), false); // not due again for 14 days
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

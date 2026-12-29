@@ -17,6 +17,7 @@ import { classifyCidr } from "./ip_utils.mjs";
 import { applyPqcSettings, getCurrentPqcConfig, installCustomCert, issueCertbotCert } from "./pqc_manager.mjs";
 import { ALL_PROTOCOLS, MultiProtocolManager } from "./protocols_manager.mjs";
 import { QosTrafficManager } from "./qos_traffic_manager.mjs";
+import { RegressionCheckManager, UpdateCheckManager } from "./regression_update_manager.mjs";
 import {
   AuditLogManager,
   AuthRateLimiter,
@@ -61,7 +62,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.24.0.0";
+export const CURRENT_VERSION = "2026.25.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -86,6 +87,23 @@ const qosMgr = new QosTrafficManager({
 const ssoMgr = new SSOTokenManager();
 const tcpRelay = new HubTCPObfuscationServer();
 const auditMgr = new AuditLogManager(path.join(DATA_DIR, "audit.jsonl"), process.env.HA_NODE_ID || "hub-1");
+const regressionMgr = new RegressionCheckManager(path.join(DATA_DIR, "regression-last.json"));
+const updateMgr = new UpdateCheckManager({
+  storePath: path.join(DATA_DIR, "update-check.json"),
+  currentVersion: CURRENT_VERSION,
+  onUpdateFoundFn: (st) => {
+    auditEvent({
+      actor: "github-update-checker",
+      category: "security",
+      action: "UPDATE_AVAILABLE",
+      target: `v${st.latest_version}`,
+      severity: "info",
+      detail: { current_version: st.current_version, latest_version: st.latest_version, release_url: st.release_url },
+      alertEvent: "update",
+      alertTitle: `VardNet Update Available: v${st.latest_version}`,
+    });
+  },
+});
 const authLimiter = new AuthRateLimiter({
   maxAttempts: Number(process.env.AUTH_RATE_LIMIT_MAX || "10"),
   windowMs: Number(process.env.AUTH_RATE_LIMIT_WINDOW_MIN || "15") * 60 * 1000,
@@ -686,7 +704,34 @@ async function handleRequest(req, res) {
     }
     if (m === "GET" && p === "/api/diagnostics") return sendJson(res, 200, wgMgr.diagnostics(store.getHub().interface));
     if (m === "GET" && p === "/api/update-check") {
-      return sendJson(res, 200, { current_version: CURRENT_VERSION, latest_version: CURRENT_VERSION, update_available: false, release_url: "https://github.com/itmkoeln/vardnet/releases" });
+      if (updateMgr.isDue()) return sendJson(res, 200, await updateMgr.checkNow());
+      return sendJson(res, 200, updateMgr.getStatus());
+    }
+    if (m === "POST" && p === "/api/update-check/now") {
+      return sendJson(res, 200, await updateMgr.checkNow());
+    }
+    if (m === "GET" && p === "/api/regression/status") {
+      return sendJson(res, 200, regressionMgr.getLastResult() || { ok: null, ran_at: null, total: 0, passed: 0, failed: 0, checks: [] });
+    }
+    if (m === "POST" && p === "/api/regression/run") {
+      const resReg = regressionMgr.run({
+        state: store.snapshot(),
+        haStatus: haMgr.status(),
+        pqcConfig: getCurrentPqcConfig(),
+        auditChain: auditMgr.verifyChain(),
+        dnsMgr,
+        frrMgr,
+        gwMgr,
+      });
+      auditEvent({
+        actor: session.user,
+        category: "security",
+        action: "REGRESSION_CHECK_RUN",
+        target: haMgr.nodeId,
+        severity: resReg.ok ? "info" : "warn",
+        detail: { passed: resReg.passed, failed: resReg.failed, total: resReg.total },
+      });
+      return sendJson(res, 200, resReg);
     }
     if (m === "GET" && p === "/api/env") return sendJson(res, 200, { items: envMgr.listEnvView() });
     if (m === "PUT" && p === "/api/env") {
@@ -1727,6 +1772,7 @@ syncWireguard();
 haMgr.start();
 speedtestMgr.start();
 qosMgr.start();
+updateMgr.start();
 if (tcpRelay.enabled) tcpRelay.apply({ enabled: true, wgPort: store.getHub().listen_port }).catch(() => {});
 
 const PORT = Number(process.env.HUB_PORT || "8000");

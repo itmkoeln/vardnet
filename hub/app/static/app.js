@@ -3345,6 +3345,8 @@ function _renderDgCode() {
   if (!codeEl) return;
   if (_dgFmt === "compose") codeEl.textContent = _dgLast.docker_compose_yml || "";
   else if (_dgFmt === "portainer") codeEl.textContent = _dgLast.portainer_stack_yml || "";
+  else if (_dgFmt === "wg_network") codeEl.textContent = _dgLast.wg_network_conf || "";
+  else if (_dgFmt === "routes_fw") codeEl.textContent = _dgLast.routes_firewall_sh || "";
   else codeEl.textContent = _dgLast.deploy_script_sh || "";
 }
 
@@ -3406,7 +3408,15 @@ document.getElementById("btn-dg-copy")?.addEventListener("click", () => {
 document.getElementById("btn-dg-download")?.addEventListener("click", () => {
   if (!_dgLast) return;
   const txt = document.getElementById("dg-code")?.textContent || "";
-  const fname = _dgFmt === "compose" ? `docker-compose-${_dgLast.name}.yml` : _dgFmt === "portainer" ? `portainer-${_dgLast.name}.yml` : `deploy-${_dgLast.name}.sh`;
+  const fname = _dgFmt === "compose"
+    ? `docker-compose-${_dgLast.name}.yml`
+    : _dgFmt === "portainer"
+      ? `portainer-${_dgLast.name}.yml`
+      : _dgFmt === "wg_network"
+        ? `${_dgLast.type === "hub" ? "wg-ha" : "wg0"}-${_dgLast.name}.conf`
+        : _dgFmt === "routes_fw"
+          ? `apply-routes-firewall-${_dgLast.name}.sh`
+          : `deploy-${_dgLast.name}.sh`;
   const blob = new Blob([txt], { type: "text/plain;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -3988,6 +3998,78 @@ document.getElementById("btn-frr-vtysh")?.addEventListener("click", async () => 
       : `VTYSH UNAVAILABLE: ${v.error}`;
   } catch (err) {
     out.textContent = `ERR: ${err.message}`;
+  }
+});
+
+// ============================================================================
+// REGRESSION CHECK (10 INVARIANTS) & 14-DAY GITHUB UPDATE CHECKER
+// ============================================================================
+function renderRegressionResult(res) {
+  const badge = document.getElementById("reg-status-badge");
+  const tbody = document.getElementById("reg-tbody");
+  if (!res || !res.checks?.length) return;
+  if (badge) {
+    badge.textContent = res.ok ? `PASS (${res.passed}/${res.total})` : `FAIL (${res.failed} ISSUE)`;
+    badge.className = `hud-tag ${res.ok ? "cyan" : "alarm"}`;
+  }
+  if (tbody) {
+    tbody.innerHTML = res.checks
+      .map(
+        (c) => `<tr>
+          <td><span class="hud-tag ${c.ok ? "cyan" : "alarm"}">${c.ok ? "PASS" : "FAIL"}</span></td>
+          <td class="mono"><strong>${escapeHtml(c.name)}</strong></td>
+          <td class="mono" style="font-size:10px">${escapeHtml(c.detail)}</td>
+        </tr>`
+      )
+      .join("");
+  }
+}
+
+function renderUpdateCheck(u) {
+  const badge = document.getElementById("upd-status-badge");
+  const box = document.getElementById("upd-details-box");
+  if (!u) return;
+  if (badge) {
+    badge.textContent = u.error ? "CHECK ERROR" : u.update_available ? `UPDATE: v${u.latest_version}` : "UP TO DATE";
+    badge.className = `hud-tag ${u.error ? "amber" : u.update_available ? "amber" : "cyan"}`;
+  }
+  if (box) {
+    box.innerHTML =
+      `<strong>LAUFENDE VERSION:</strong> <code>v${escapeHtml(u.current_version)}</code><br/>` +
+      `<strong>AKTUELL AUF GITHUB (${escapeHtml(u.repo || "itmkoeln/vardnet")}):</strong> <code>v${escapeHtml(u.latest_version)}</code> ${u.latest_title ? `(${escapeHtml(u.latest_title)})` : ""}<br/>` +
+      `<strong>STATUS:</strong> ${u.update_available ? `<span style="color:#FFB020">NEUE VERSION VERFÜGBAR</span> · <a href="${escapeHtml(u.release_url)}" target="_blank" rel="noopener">RELEASE ANSEHEN</a>` : `<span style="color:#67F5B8">AKTUELLER STAND IST LAUFENDER STATUS</span>`}<br/>` +
+      `<strong>PRÜFINTERVALL:</strong> alle ${escapeHtml(u.interval_days || 14)} Tage · <strong>LETZTE PRÜFUNG:</strong> ${escapeHtml((u.last_checked_at || "—").replace("T", " ").slice(0, 19))} · <strong>NÄCHSTE:</strong> ${escapeHtml((u.next_check_at || "—").replace("T", " ").slice(0, 19))}` +
+      (u.error ? `<br/><span style="color:#FF3B4E">HINWEIS: ${escapeHtml(u.error)}</span>` : "");
+  }
+}
+
+async function loadRegressionAndUpdate() {
+  try {
+    const [reg, upd] = await Promise.all([api("/api/regression/status"), api("/api/update-check")]);
+    renderRegressionResult(reg);
+    renderUpdateCheck(upd);
+  } catch (err) {
+    console.warn("Regression/Update panel error:", err);
+  }
+}
+
+document.querySelector('.hud-tab[data-tab="security"]')?.addEventListener("click", loadRegressionAndUpdate);
+document.getElementById("btn-reg-run")?.addEventListener("click", async () => {
+  const badge = document.getElementById("reg-status-badge");
+  if (badge) { badge.textContent = "RUNNING..."; badge.className = "hud-tag amber"; }
+  try {
+    renderRegressionResult(await api("/api/regression/run", { method: "POST", body: JSON.stringify({}) }));
+  } catch (err) {
+    if (badge) { badge.textContent = "ERROR"; badge.className = "hud-tag alarm"; }
+  }
+});
+document.getElementById("btn-upd-now")?.addEventListener("click", async () => {
+  const badge = document.getElementById("upd-status-badge");
+  if (badge) { badge.textContent = "CHECKING GITHUB..."; badge.className = "hud-tag amber"; }
+  try {
+    renderUpdateCheck(await api("/api/update-check/now", { method: "POST", body: JSON.stringify({}) }));
+  } catch (err) {
+    if (badge) { badge.textContent = "ERROR"; badge.className = "hud-tag alarm"; }
   }
 });
 

@@ -7,6 +7,19 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.25.0.0] — *"Cindro Cikonio"* (2026-12-29)
+*Ash Stork — Setup PSK + WireGuard Hub Network File & Routes/Firewall Push Deployment, Live Regression Check (10 Invariants) & 14-Day GitHub Release Update Checker*
+
+### Added & Refined
+- **Refined `+HUB / +SPOKE` Deployment Generator (`hub/app/deploy_generator.mjs`):**
+  - Now generates a complete **WireGuard Hub Network File (`wg-ha.conf` / `wg0.conf`)** with **256-bit Setup Pre-Shared Key (PSK)** AND an executable **Current Routes & Firewall Push Script (`apply-routes-firewall.sh`)** containing all active Dual-Stack IPv4 + IPv6 (ULA/GUA) kernel routes and `WG_SPOKE_FWD`/`WG_SPOKE_FWD6` firewall rules — embedded in the 1-Click Installer and downloadable via dedicated **`WG NETWORK (.CONF)`** and **`ROUTES & FIREWALL (.SH)`** UI tabs.
+- **Live Regression Check Engine (`hub/app/regression_update_manager.mjs`, `POST /api/regression/run`, `GET /api/regression/status`):**
+  - Verifies **10 live production invariants** (WireGuard 256-bit PSK integrity, CIDR overlap guard, Kernel IPv4/IPv6 forwarding, PQC TLS 1.3 ML-KEM policy, SHA-256 Audit Log chain, HA Quorum, SoftEther hardening, Split-DNS config integrity, FRR Prefix-List leak guard, and native Linux binaries) with 1-click UI execution in `09 // SECURITY & OPS` and Change Audit Log tracking.
+- **14-Day Automatic GitHub Release Update Checker (`UpdateCheckManager`, `GET /api/update-check`, `POST /api/update-check/now`):**
+  - Automatically queries `https://api.github.com/repos/itmkoeln/vardnet/releases/latest` every **14 days** (persisted across container restarts in `/data/update-check.json`), compares against the running version, alerts via Change Audit Log + Webhook when an update is available, and provides 1-click **`CHECK GITHUB NOW`** in `09 // SECURITY & OPS`.
+
+---
+
 ## [2026.24.0.0] — *"Blua Baleno"* (2026-12-29)
 *Blue Whale — Production Hardening, Full Audit Remediation (All 9 Findings Closed), Spoke UI/Backend Parity & Automated E2E Verification*
 
