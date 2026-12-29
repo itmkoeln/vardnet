@@ -119,6 +119,7 @@ async function refreshAll() {
     renderRuntimeEnv();
     renderSpokeFailoverAB();
     renderRoamingClients();
+    renderSecurityOps();
     checkHubUpdates();
   } catch (err) {
     console.error("Telemetry sync error:", err);
@@ -126,7 +127,17 @@ async function refreshAll() {
 }
 
 function renderStatus() {
-  const { hub, wireguard, ha, pqc, obfs } = state.status;
+  const { hub, wireguard, ha, pqc, obfs, security } = state.status;
+
+  const rotBadge = document.getElementById("key-rotation-badge");
+  if (rotBadge && security) {
+    if ((security.overdue_key_rotations || 0) > 0) {
+      rotBadge.textContent = `KEY ROTATION DUE (${security.overdue_key_rotations})`;
+      rotBadge.classList.remove("hidden");
+    } else {
+      rotBadge.classList.add("hidden");
+    }
+  }
 
   const qBadge = document.getElementById("ha-quorum-badge");
   if (qBadge && ha) {
@@ -1074,14 +1085,25 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const errEl = document.getElementById("login-error");
   errEl.classList.add("hidden");
+  const codeVal = (document.getElementById("login-totp")?.value || "").trim();
+  const isRecovery = codeVal.includes("-") || codeVal.length >= 12;
   try {
-    await api("/api/auth/login", {
+    const res = await api("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({
         username: document.getElementById("login-user").value,
         password: document.getElementById("login-pass").value,
+        totp_code: isRecovery ? "" : codeVal,
+        recovery_code: isRecovery ? codeVal : "",
       }),
     });
+    if (res && res.mfa_required) {
+      document.getElementById("login-mfa-box")?.classList.remove("hidden");
+      document.getElementById("login-totp")?.focus();
+      errEl.textContent = "TOTP-MFA REQUIRED — ENTER 6-DIGIT CODE OR RECOVERY CODE.";
+      errEl.classList.remove("hidden");
+      return;
+    }
     const ssoNext = new URLSearchParams(window.location.search).get("sso_next");
     if (ssoNext && ssoNext.startsWith("/api/auth/sso/authorize")) {
       window.location.href = ssoNext;
@@ -1577,38 +1599,59 @@ document.getElementById("btn-copy-runbook").addEventListener("click", () => {
   navigator.clipboard.writeText(md);
 });
 
-// Full & Gateway Config Import / Export Handlers
+// Encrypted Backup Export / Restore Handlers (AES-256-GCM ONLY; Plaintext Disabled)
 document.getElementById("btn-export-full").addEventListener("click", async () => {
-  const data = await api("/api/config/export");
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "vardnet-hub-backup.json";
-  a.click();
+  const msg = document.getElementById("hub-import-msg");
+  const pass = (document.getElementById("backup-passphrase")?.value || "").trim();
+  if (pass.length < 12) {
+    msg.textContent = "PASSPHRASE MUST BE AT LEAST 12 CHARACTERS FOR AES-256-GCM EXPORT.";
+    return;
+  }
+  msg.textContent = "ENCRYPTING BACKUP (AES-256-GCM)...";
+  try {
+    const data = await api("/api/config/export-encrypted", {
+      method: "POST",
+      body: JSON.stringify({ passphrase: pass }),
+    });
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "vardnet-hub-backup.vardnet.enc";
+    a.click();
+    msg.textContent = "ENCRYPTED BACKUP EXPORTED (.VARDNET.ENC).";
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
 });
 
 document.getElementById("hub-import-file").addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
   document.getElementById("hub-import-json").value = await file.text();
-  document.getElementById("hub-import-msg").textContent = `DATEI GELADEN: ${file.name} — KLICKE AUF "IMPORT & LIVE ANWENDEN".`;
+  document.getElementById("hub-import-msg").textContent = `FILE LOADED: ${file.name} — ENTER PASSPHRASE & CLICK "DECRYPT & RESTORE LIVE".`;
   e.target.value = "";
 });
 
 document.getElementById("btn-import-full").addEventListener("click", async () => {
   const msg = document.getElementById("hub-import-msg");
   const raw = document.getElementById("hub-import-json").value.trim();
+  const pass = (document.getElementById("backup-passphrase")?.value || "").trim();
   if (!raw) {
-    msg.textContent = "PLEASE PASTE JSON OR LOAD A BACKUP FILE FIRST.";
+    msg.textContent = "PLEASE PASTE ENCRYPTED .VARDNET.ENC ENVELOPE OR LOAD A FILE FIRST.";
     return;
   }
-  msg.textContent = "IMPORTING...";
+  if (!pass) {
+    msg.textContent = "PLEASE ENTER THE BACKUP PASSPHRASE TO DECRYPT.";
+    return;
+  }
+  msg.textContent = "DECRYPTING & RESTORING...";
   try {
-    const bundle = JSON.parse(raw);
-    const res = await api("/api/config/import", {
+    const envelope = JSON.parse(raw);
+    const res = await api("/api/config/import-encrypted", {
       method: "POST",
       body: JSON.stringify({
-        bundle,
+        envelope,
+        passphrase: pass,
         include_hub: document.getElementById("imp-hub").checked,
         include_spokes: document.getElementById("imp-spokes").checked,
         include_openvpn: document.getElementById("imp-ovpn").checked,
@@ -2297,6 +2340,269 @@ document.getElementById("client-create-form")?.addEventListener("submit", async 
   } catch (err) {
     msg.textContent = `ERR: ${err.message}`;
   }
+});
+
+// ---------------------------------------------------------------------------
+// 09 // SECURITY & OPS (TOTP-MFA, KEY ROTATION, PROMETHEUS/WEBHOOKS, AUDIT LOG)
+// ---------------------------------------------------------------------------
+async function renderSecurityOps() {
+  try {
+    const [mfa, keys, mon, audit] = await Promise.all([
+      api("/api/mfa/status").catch(() => null),
+      api("/api/keys/status").catch(() => null),
+      api("/api/monitoring").catch(() => null),
+      api("/api/audit?limit=50").catch(() => null),
+    ]);
+
+    if (mfa) {
+      const tag = document.getElementById("mfa-status-tag");
+      if (tag) {
+        tag.textContent = mfa.mfa_enabled
+          ? `MFA: ACTIVE (${mfa.recovery_codes_remaining} CODES LEFT)`
+          : "MFA: OFF";
+        tag.className = `hud-tag ${mfa.mfa_enabled ? "cyan" : "amber"}`;
+      }
+    }
+
+    if (keys) {
+      const ktbody = document.getElementById("keys-tbody");
+      if (ktbody) {
+        ktbody.innerHTML = (keys.spokes || []).length
+          ? keys.spokes
+              .map(
+                (s) => `
+              <tr>
+                <td class="mono"><strong>${escapeHtml(s.name)}</strong><br/><span class="muted">${escapeHtml(s.tunnel_ip_v4 || "")}</span></td>
+                <td class="mono">${s.age_days}d ${s.overdue ? '<span class="hud-tag alarm">OVERDUE</span>' : '<span class="hud-tag cyan">OK</span>'}</td>
+                <td>
+                  <button class="hud-btn primary sm" onclick="rotateSpokeKeys('${s.id}', true, false)">ROTATE PSK</button>
+                  <button class="hud-btn warn sm" onclick="rotateSpokeKeys('${s.id}', true, true)">ROTATE ALL</button>
+                </td>
+              </tr>`
+              )
+              .join("")
+          : `<tr><td colspan="3" class="empty-cell">NO SPOKES CONFIGURED.</td></tr>`;
+      }
+    }
+
+    if (mon) {
+      if (document.activeElement?.closest("#monitoring-form") === null) {
+        const en = document.getElementById("mon-metrics-enabled");
+        if (en) en.checked = Boolean(mon.metrics_enabled);
+        const tk = document.getElementById("mon-metrics-token");
+        if (tk) tk.value = mon.metrics_token || "";
+        const al = document.getElementById("mon-allowlist");
+        if (al) al.value = (mon.metrics_allowlist || []).join(", ");
+        const rd = document.getElementById("mon-rot-days");
+        if (rd) rd.value = mon.key_rotation_reminder_days ?? 90;
+      }
+      const wtb = document.getElementById("webhooks-tbody");
+      if (wtb) {
+        wtb.innerHTML = (mon.webhooks || []).length
+          ? mon.webhooks
+              .map(
+                (h) => `
+              <tr>
+                <td class="mono"><strong>${escapeHtml(h.name)}</strong></td>
+                <td><span class="hud-tag cyan">${escapeHtml((h.provider || "").toUpperCase())}</span></td>
+                <td class="mono" style="font-size:10px">${escapeHtml((h.events || []).join(", "))}</td>
+                <td>
+                  <button class="hud-btn ghost sm" onclick="testWebhook('${h.id}')">TEST</button>
+                  <button class="hud-btn danger sm" onclick="deleteWebhook('${h.id}')">DEL</button>
+                </td>
+              </tr>`
+              )
+              .join("")
+          : `<tr><td colspan="4" class="empty-cell">NO WEBHOOKS CONFIGURED.</td></tr>`;
+      }
+    }
+
+    if (audit) {
+      const badge = document.getElementById("audit-chain-badge");
+      if (badge && audit.integrity) {
+        badge.textContent = audit.integrity.valid
+          ? `CHAIN VERIFIED (${audit.integrity.total_entries})`
+          : `TAMPER DETECTED @ #${audit.integrity.first_broken_seq}`;
+        badge.className = `hud-tag ${audit.integrity.valid ? "cyan" : "alarm"}`;
+      }
+      const atb = document.getElementById("audit-tbody");
+      if (atb) {
+        atb.innerHTML = (audit.entries || []).length
+          ? audit.entries
+              .map(
+                (e) => `
+              <tr>
+                <td class="mono">#${e.seq}</td>
+                <td class="mono" style="font-size:10px">${escapeHtml((e.ts || "").replace("T", " ").slice(0, 19))}</td>
+                <td class="mono">${escapeHtml(e.actor || "")}</td>
+                <td class="mono"><strong>${escapeHtml(e.action || "")}</strong></td>
+                <td class="mono">${escapeHtml(e.target || "-")}</td>
+                <td><span class="hud-tag ${e.severity === "critical" ? "alarm" : e.severity === "warn" ? "amber" : "muted"}">${escapeHtml((e.severity || "info").toUpperCase())}</span></td>
+                <td class="mono" style="font-size:10px">${escapeHtml((e.entry_hash || "").slice(0, 12))}</td>
+              </tr>`
+              )
+              .join("")
+          : `<tr><td colspan="7" class="empty-cell">NO AUDIT ENTRIES YET.</td></tr>`;
+      }
+    }
+  } catch (err) {
+    console.warn("Security Ops panel error:", err);
+  }
+}
+
+document.getElementById("key-rotation-badge")?.addEventListener("click", () => {
+  document.querySelector('.hud-tab[data-tab="security"]')?.click();
+});
+
+document.getElementById("btn-mfa-enroll")?.addEventListener("click", async () => {
+  const msg = document.getElementById("mfa-msg");
+  try {
+    const res = await api("/api/mfa/enroll", { method: "POST" });
+    document.getElementById("mfa-qr-wrap").innerHTML = res.qr_svg || `<code style="color:#000">${escapeHtml(res.otpauth_uri)}</code>`;
+    document.getElementById("mfa-secret-text").textContent = res.secret;
+    document.getElementById("mfa-enroll-box").classList.remove("hidden");
+    msg.textContent = "SCAN QR & ENTER 6-DIGIT CODE TO ACTIVATE.";
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("mfa-verify-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("mfa-msg");
+  try {
+    const res = await api("/api/mfa/verify", {
+      method: "POST",
+      body: JSON.stringify({ totp_code: document.getElementById("mfa-verify-code").value.trim() }),
+    });
+    document.getElementById("mfa-enroll-box").classList.add("hidden");
+    document.getElementById("mfa-recovery-list").textContent = (res.recovery_codes || []).join("\n");
+    document.getElementById("mfa-recovery-box").classList.remove("hidden");
+    msg.textContent = "TOTP-MFA ENABLED! SAVE YOUR 8 RECOVERY CODES.";
+    renderSecurityOps();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("btn-mfa-disable")?.addEventListener("click", async () => {
+  const pw = prompt("Enter your current password to disable TOTP-MFA:");
+  if (!pw) return;
+  const msg = document.getElementById("mfa-msg");
+  try {
+    await api("/api/mfa/disable", { method: "POST", body: JSON.stringify({ password: pw }) });
+    document.getElementById("mfa-recovery-box").classList.add("hidden");
+    msg.textContent = "TOTP-MFA DISABLED.";
+    renderSecurityOps();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+window.rotateSpokeKeys = async function (spokeId, rotatePsk, rotateKeypair) {
+  const msg = document.getElementById("keys-msg");
+  if (!confirm(`Rotate WireGuard ${rotateKeypair ? "PSK + Keypair" : "PSK"} and live-push over wg0?`)) return;
+  msg.textContent = "ROTATING & LIVE-PUSHING OVER WG0...";
+  try {
+    const res = await api(`/api/spokes/${spokeId}/rotate-keys`, {
+      method: "POST",
+      body: JSON.stringify({ rotate_psk: rotatePsk, rotate_keypair: rotateKeypair, push_live: true }),
+    });
+    const pushOk = res.push?.ok ? "LIVE PUSH OK" : `OFFLINE/MANUAL (${res.push?.error || "n/a"})`;
+    msg.textContent = `ROTATED ${res.spoke_name}: ${pushOk}`;
+    refreshAll();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+};
+
+document.getElementById("btn-rotate-all-psk")?.addEventListener("click", async () => {
+  const msg = document.getElementById("keys-msg");
+  if (!confirm("Rotate WireGuard PSK on ALL enabled Spokes and live-push over wg0?")) return;
+  msg.textContent = "ROTATING ALL SPOKE PSKS...";
+  try {
+    const res = await api("/api/spokes/rotate-all-keys", {
+      method: "POST",
+      body: JSON.stringify({ rotate_psk: true, rotate_keypair: false, push_live: true }),
+    });
+    msg.textContent = `ROTATED ${res.rotated} SPOKE(S).`;
+    refreshAll();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("monitoring-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("mon-msg");
+  const allowRaw = document.getElementById("mon-allowlist").value.trim();
+  try {
+    await api("/api/monitoring", {
+      method: "PUT",
+      body: JSON.stringify({
+        metrics_enabled: document.getElementById("mon-metrics-enabled").checked,
+        metrics_allowlist: allowRaw ? allowRaw.split(",").map((x) => x.trim()).filter(Boolean) : [],
+        key_rotation_reminder_days: parseInt(document.getElementById("mon-rot-days").value, 10) || 0,
+      }),
+    });
+    msg.textContent = "MONITORING CONFIG SAVED.";
+    refreshAll();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("btn-rotate-metrics-token")?.addEventListener("click", async () => {
+  if (!confirm("Rotate Prometheus /metrics Bearer Token? Existing scrapers must be updated.")) return;
+  await api("/api/monitoring/rotate-token", { method: "POST" });
+  renderSecurityOps();
+});
+
+document.getElementById("webhook-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("wh-msg");
+  const provider = document.getElementById("wh-provider").value;
+  const secretVal = document.getElementById("wh-secret").value.trim();
+  try {
+    await api("/api/monitoring/webhooks", {
+      method: "POST",
+      body: JSON.stringify({
+        name: document.getElementById("wh-name").value.trim(),
+        provider,
+        url: document.getElementById("wh-url").value.trim(),
+        bot_token: provider === "telegram" ? secretVal : "",
+        app_token: provider === "gotify" ? secretVal : "",
+        chat_id: document.getElementById("wh-chat-id").value.trim(),
+      }),
+    });
+    e.target.reset();
+    msg.textContent = "WEBHOOK ADDED.";
+    renderSecurityOps();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+window.testWebhook = async function (whId) {
+  const msg = document.getElementById("wh-msg");
+  msg.textContent = "SENDING TEST ALERT...";
+  try {
+    const res = await api(`/api/monitoring/webhooks/${whId}/test`, { method: "POST" });
+    msg.textContent = res.ok ? `TEST OK (HTTP ${res.status_code})` : `TEST FAILED: ${res.error}`;
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+};
+
+window.deleteWebhook = async function (whId) {
+  await api(`/api/monitoring/webhooks/${whId}`, { method: "DELETE" });
+  renderSecurityOps();
+};
+
+document.getElementById("btn-audit-verify")?.addEventListener("click", async () => {
+  const res = await api("/api/audit/verify");
+  alert(res.valid ? `Audit chain VERIFIED (${res.total_entries} entries, head ${res.head_hash.slice(0, 16)}...)` : `TAMPER DETECTED: ${res.error}`);
+  renderSecurityOps();
 });
 
 (function setDynamicCopyright() {

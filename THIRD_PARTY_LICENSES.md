@@ -39,7 +39,10 @@ Audited directly from the built `ubuntu:26.04` virtual environment (`/opt/venv`)
 | **Pydantic** | Request & config schema validation (direct) | MIT | https://github.com/pydantic/pydantic |
 | **ItsDangerous** | Signed `HttpOnly` session cookies (direct) | BSD-3-Clause | https://github.com/pallets/itsdangerous |
 | **HTTPX** | Async HA Hub state replication client (direct) | BSD-3-Clause | https://github.com/encode/httpx |
-| **Segno** | Pure-Python offline SVG QR code generation for Roaming Clients (direct) | BSD-3-Clause | https://github.com/heuer/segno |
+| **Segno** | Pure-Python offline SVG QR code generation for Roaming Clients & TOTP-MFA (direct) | BSD-3-Clause | https://github.com/heuer/segno |
+| **cryptography** | AES-256-GCM authenticated encryption for encrypted backups (direct) | Apache-2.0 / BSD-3-Clause | https://github.com/pyca/cryptography |
+| **cffi** | Foreign Function Interface for Python calling OpenSSL (via cryptography) | MIT | https://github.com/python-cffi/cffi |
+| **pycparser** | C parser in Python (via cffi) | BSD-3-Clause | https://github.com/eliben/pycparser |
 | **Starlette** | ASGI foundation (via FastAPI) | BSD-3-Clause | https://github.com/encode/starlette |
 | **pydantic-core** | Rust-backed validation core (via Pydantic) | MIT | https://github.com/pydantic/pydantic-core |
 | **annotated-types** | Reusable constraint types (via Pydantic) | MIT | https://github.com/annotated-types/annotated-types |

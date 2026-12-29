@@ -40,7 +40,9 @@ RUN python3 -m venv /opt/venv \
 COPY app /app
 COPY nginx/nginx.conf.template /etc/nginx/nginx.conf.template
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN chmod +x /entrypoint.sh /app/cli.py \
+    && printf '#!/bin/sh\nexec /opt/venv/bin/python /app/cli.py "$@"\n' > /usr/local/bin/vardnet-cli \
+    && chmod +x /usr/local/bin/vardnet-cli
 
 # 80/tcp: Certbot ACME HTTP-01 | 51820/udp: WireGuard | 51821/udp: WG-HA | 8443/tcp: PQC Web UI | 8449/tcp: WG-TCP-Obfs | 1194/udp: OpenVPN | 5555/tcp: SoftEther
 EXPOSE 80/tcp 51820/udp 51821/udp 8443/tcp 8449/tcp 1194/udp 5555/tcp

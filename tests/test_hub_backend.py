@@ -693,6 +693,156 @@ class TestWireGuardPQCHub(unittest.TestCase):
             self.assertIn("2003:e5:9a44:200::/64", updated_sp["lan_subnets"])
             self.assertNotIn("2001:db8:10::/64", updated_sp["lan_subnets"])
 
+    def test_totp_mfa_recovery_codes_and_cli_reset(self) -> None:
+        from cli import main as cli_main
+        from security_ops import (
+            build_otpauth_uri,
+            consume_recovery_code,
+            generate_recovery_codes,
+            generate_totp_secret,
+            totp_code,
+            verify_totp,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            store = self._make_store(tmp)
+            secret = generate_totp_secret()
+            self.assertGreaterEqual(len(secret), 26)
+            uri = build_otpauth_uri("admin", secret, issuer="VardNet")
+            self.assertIn("otpauth://totp/", uri)
+
+            now = 1798500000
+            code = totp_code(secret, for_time=now)
+            self.assertEqual(len(code), 6)
+            self.assertTrue(verify_totp(secret, code, for_time=now))
+            self.assertTrue(verify_totp(secret, code, for_time=now + 30))  # +/- 1 step window
+            self.assertFalse(verify_totp(secret, "000000", for_time=now) and code != "000000")
+
+            plain_codes, hashed_codes = generate_recovery_codes(8)
+            self.assertEqual(len(plain_codes), 8)
+            self.assertEqual(len(hashed_codes), 8)
+
+            store.confirm_user_mfa_enrollment("admin", secret, hashed_codes)
+            usr = store.get_user_by_username("admin")
+            self.assertTrue(usr["mfa_enabled"])
+
+            # Recovery code works once and is burned
+            ok1, rem1 = consume_recovery_code(plain_codes[0], usr["mfa_recovery_hashes"])
+            self.assertTrue(ok1)
+            self.assertEqual(len(rem1), 7)
+            ok2, _ = consume_recovery_code(plain_codes[0], rem1)
+            self.assertFalse(ok2)
+
+            # Emergency Docker CLI reset clears MFA & logs critical audit entry
+            rc = cli_main(["--state-file", str(tmp / "state.json"), "reset-mfa", "--user", "admin"])
+            self.assertEqual(rc, 0)
+            reloaded = self._make_store(tmp)
+            self.assertFalse(reloaded.get_user_by_username("admin")["mfa_enabled"])
+
+    def test_tamper_evident_hash_chained_audit_log(self) -> None:
+        from security_ops import AuditLogManager
+
+        with tempfile.TemporaryDirectory() as td:
+            log_file = Path(td) / "audit.jsonl"
+            audit = AuditLogManager(log_file, node_id="hub-1")
+            e1 = audit.append("admin", "AUTH_LOGIN_OK", "hub-webui")
+            e2 = audit.append("admin", "WG_SPOKE_KEYS_ROTATED", "spoke-berlin", severity="warn")
+            self.assertEqual(e2["prev_hash"], e1["entry_hash"])
+
+            res_ok = audit.verify_chain()
+            self.assertTrue(res_ok["valid"])
+            self.assertEqual(res_ok["total_entries"], 2)
+
+            # Tamper entry #1 actor -> chain verification must fail at seq 1
+            raw = log_file.read_text(encoding="utf-8").replace("AUTH_LOGIN_OK", "AUTH_LOGIN_TAMPERED")
+            log_file.write_text(raw, encoding="utf-8")
+            res_bad = audit.verify_chain()
+            self.assertFalse(res_bad["valid"])
+            self.assertEqual(res_bad["first_broken_seq"], 1)
+
+    def test_encrypted_backup_aes256_gcm_roundtrip_and_tamper_rejection(self) -> None:
+        import base64
+        from security_ops import decrypt_backup_bundle, encrypt_backup_bundle
+
+        sample = {"hub": {"public_endpoint": "hub1.vpn.example.com", "private_key": "SUPER_SECRET"}, "spokes": []}
+        with self.assertRaises(ValueError):
+            encrypt_backup_bundle(sample, "too-short")
+
+        env = encrypt_backup_bundle(sample, "StrongPassphrase2026!PQC")
+        self.assertEqual(env["format"], "vardnet-encrypted-backup-v1")
+        self.assertEqual(env["cipher"], "AES-256-GCM")
+        self.assertNotIn("SUPER_SECRET", str(env))
+
+        decrypted = decrypt_backup_bundle(env, "StrongPassphrase2026!PQC")
+        self.assertEqual(decrypted["hub"]["private_key"], "SUPER_SECRET")
+
+        # Wrong passphrase rejected
+        with self.assertRaises(ValueError):
+            decrypt_backup_bundle(env, "WrongPassphrase2026!PQC")
+
+        # Tampered ciphertext rejected by GCM tag
+        tampered = dict(env)
+        ct_bytes = bytearray(base64.b64decode(env["ciphertext_b64"]))
+        ct_bytes[0] ^= 0xFF
+        tampered["ciphertext_b64"] = base64.b64encode(bytes(ct_bytes)).decode("ascii")
+        with self.assertRaises(ValueError):
+            decrypt_backup_bundle(tampered, "StrongPassphrase2026!PQC")
+
+    def test_prometheus_metrics_auth_allowlist_and_webhooks(self) -> None:
+        from security_ops import format_webhook_payload, render_prometheus_metrics, verify_metrics_access
+
+        with tempfile.TemporaryDirectory() as td:
+            store = self._make_store(Path(td))
+            sp = store.create_spoke({"name": "berlin", "lan_subnets": ["172.30.10.0/24"]})
+            mon = store.get_monitoring()
+            tok = mon["metrics_token"]
+
+            self.assertTrue(verify_metrics_access(f"Bearer {tok}", "10.100.0.5", tok, ["10.100.0.0/24"])[0])
+            self.assertFalse(verify_metrics_access("Bearer wrong", "10.100.0.5", tok, ["10.100.0.0/24"])[0])
+            self.assertFalse(verify_metrics_access(f"Bearer {tok}", "198.51.100.9", tok, ["10.100.0.0/24"])[0])
+
+            prom = render_prometheus_metrics(
+                snap=store.snapshot(),
+                ha_status={"node_id": "hub-1", "is_active": True, "has_quorum": True, "cluster_size": 3, "reachable_nodes": 3},
+                telemetry={sp["public_key"]: {"status": "online", "rx_bytes": 1024, "tx_bytes": 2048}},
+                audit_health={"valid": True, "total_entries": 5},
+                version="2026.9.0.0",
+            )
+            self.assertIn('vardnet_ha_has_quorum{node="hub-1"} 1', prom)
+            self.assertIn('vardnet_spoke_online{node="hub-1",spoke="berlin"', prom)
+            self.assertIn('vardnet_audit_chain_valid{node="hub-1"} 1', prom)
+
+            for prov in ("discord", "slack", "telegram", "gotify", "generic"):
+                u, hdrs, pl = format_webhook_payload(
+                    {"provider": prov, "url": "https://hooks.example.com/test", "bot_token": "tok", "chat_id": "123", "app_token": "gtok"},
+                    "failover",
+                    "Hub Failover",
+                    "hub-2 promoted",
+                    "warn",
+                    "hub-1",
+                )
+                self.assertTrue(u.startswith("https://"))
+                self.assertIsInstance(pl, dict)
+
+    def test_spoke_key_psk_rotation_and_reminder_age(self) -> None:
+        from security_ops import compute_key_age_days
+
+        with tempfile.TemporaryDirectory() as td:
+            store = self._make_store(Path(td))
+            sp = store.create_spoke({"name": "munich", "lan_subnets": ["172.30.20.0/24"]})
+            old_psk = sp["preshared_key"]
+            old_pub = sp["public_key"]
+
+            rot1 = store.rotate_spoke_keys(sp["id"], rotate_psk=True, rotate_keypair=False)
+            self.assertNotEqual(rot1["preshared_key"], old_psk)
+            self.assertEqual(rot1["public_key"], old_pub)
+
+            rot2 = store.rotate_spoke_keys(sp["id"], rotate_psk=True, rotate_keypair=True)
+            self.assertNotEqual(rot2["public_key"], old_pub)
+            self.assertLess(compute_key_age_days(rot2["keys_rotated_at"]), 1.0)
+            self.assertGreater(compute_key_age_days("2020-01-01T00:00:00+00:00"), 90.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

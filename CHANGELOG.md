@@ -7,6 +7,18 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.9.0.0] — *"Ilumina Ibis"* (2026-12-29)
+*Luminous Ibis — TOTP-MFA & Recovery Codes, Hash-Chained Audit Log, Prometheus `/metrics` & Webhooks, AES-256-GCM Encrypted Backups Only & 1-Click WireGuard Key/PSK Rotation*
+
+### Added
+- **Built-in TOTP-MFA (RFC 6238) + 8 One-Time Recovery Codes + Emergency CLI Reset:** Per-user TOTP enrollment with offline SVG QR code (`segno`), 8 PBKDF2-HMAC-SHA256 hashed single-use recovery codes, seamless 2-step login flow, and Docker emergency CLI (`docker exec wg-hub vardnet-cli reset-mfa --user admin`).
+- **Tamper-Evident SHA-256 Hash-Chained Audit Log (`/data/audit.jsonl`):** Append-only compliance trail linking every security event (`prev_hash` → `entry_hash`), live chain integrity verification (`GET /api/audit/verify` & `vardnet-cli verify-audit`), JSONL export, and Web UI viewer in `09 // SECURITY & OPS`.
+- **Prometheus `/metrics` & Multi-Provider Webhook Alerting:** Standard Prometheus exposition endpoint protected by a rotatable Bearer Token + optional IP CIDR allowlist (`GET /metrics`), plus async webhook alerting for **Discord**, **Slack**, **Telegram**, **Gotify**, and **Generic JSON** with live test-trigger and automatic firing on failover, auth, MFA, key rotation, and backup events.
+- **Encrypted Backups ONLY (AES-256-GCM + PBKDF2-HMAC-SHA256):** Passphrase-protected `.vardnet.enc` export (`POST /api/config/export-encrypted`) and restore (`POST /api/config/import-encrypted`) backed by `cryptography` `AESGCM`; legacy plaintext secret export (`GET /api/config/export`) is permanently disabled (`HTTP 400`).
+- **1-Click WireGuard PSK / Key Rotation + 90-Day Reminder:** Rotate PSK or full WireGuard keypair per Spoke or cluster-wide (`POST /api/spokes/{id}/rotate-keys`, `POST /api/spokes/rotate-all-keys`) with zero-downtime HMAC-SHA256 signed Live Push over `wg0` (deferred Spoke `apply_delay_ms`) and configurable key-age reminder badge.
+
+---
+
 ## [2026.8.0.0] — *"Hela Hirundo"* (2026-12-27)
 *Bright Swallow — Roaming Clients (iOS/Android/Desktop), Multi-Hub Backup QR Codes, Zero-Knowledge Key Burn, L3/L4 Policies, Dynamic IPv6 GUA Auto-Sync & Update Checks*
 

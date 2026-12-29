@@ -33,6 +33,9 @@
       <form id="login-form">
         <label class="hud-field"><span>OPERATOR ID</span><input type="text" id="login-user" value="admin" autocomplete="username" required /></label>
         <label class="hud-field"><span>ACCESS KEY</span><input type="password" id="login-pass" autocomplete="current-password" required /></label>
+        <div id="login-mfa-box" class="hidden">
+          <label class="hud-field"><span>TOTP 6-DIGIT CODE OR RECOVERY CODE (XXXX-XXXX-XXXX)</span><input type="text" id="login-totp" autocomplete="one-time-code" placeholder="123456 or ABCD-EFGH-JKLM" /></label>
+        </div>
         <div id="login-error" class="hud-alert alarm hidden"></div>
         <button type="submit" class="hud-btn primary full">AUTHENTICATE &gt;</button>
       </form>
@@ -50,6 +53,7 @@
         </div>
       </div>
       <div class="topbar-right">
+        <span id="key-rotation-badge" class="hud-tag amber hidden" style="cursor:pointer" title="WireGuard keys overdue for rotation">KEY ROTATION DUE</span>
         <a id="update-badge" class="hud-tag amber hidden" href="https://github.com/itmkoeln/vardnet/releases" target="_blank" rel="noopener" style="text-decoration:none">UPDATE AVAILABLE</a>
         <span id="ha-badge" class="hud-tag cyan">HA: ACTIVE/ACTIVE</span>
         <span id="pqc-badge" class="hud-tag cyan">KEM: MLKEM1024</span>
@@ -103,6 +107,7 @@
         <button class="hud-tab" data-tab="runbook">06 // ROUTER RUNBOOK</button>
         <button class="hud-tab" data-tab="sso">07 // SSO &amp; ACCESS</button>
         <button class="hud-tab" data-tab="clients">08 // ROAMING CLIENTS</button>
+        <button class="hud-tab" data-tab="security">09 // SECURITY &amp; OPS</button>
       </nav>
 
       <!-- TAB 01: TOPOLOGY, 3D RACK, SPOKES & LIVE ROUTING MATRIX -->
@@ -491,23 +496,27 @@
           </div>
         </div>
 
-        <!-- FULL CONFIG BACKUP & IMPORT (HUB + SPOKES + OPENVPN + SOFTETHER + PQC) -->
+        <!-- ENCRYPTED BACKUP & RESTORE ONLY (AES-256-GCM + PBKDF2-HMAC-SHA256) -->
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
           <span class="corner bl"></span><span class="corner br"></span>
           <div class="panel-head">
             <div>
-              <div class="panel-eyebrow">BACKUP &amp; RESTORE // HUB · SPOKES · OPENVPN · SOFTETHER · PQC</div>
-              <h2>IMPORT &amp; EXPORT CONFIGURATION</h2>
+              <div class="panel-eyebrow">ENCRYPTED BACKUP ONLY // AES-256-GCM + PBKDF2-HMAC-SHA256 · PLAINTEXT EXPORT DISABLED</div>
+              <h2>ENCRYPTED BACKUP &amp; RESTORE</h2>
             </div>
             <div class="head-actions">
-              <button id="btn-export-full" class="hud-btn ghost sm" type="button">EXPORT FULL JSON</button>
-              <label class="hud-btn primary sm" style="cursor:pointer">
-                LOAD .JSON FILE
-                <input type="file" id="hub-import-file" accept=".json" style="display:none" />
+              <button id="btn-export-full" class="hud-btn primary sm" type="button">EXPORT ENCRYPTED (.VARDNET.ENC)</button>
+              <label class="hud-btn ghost sm" style="cursor:pointer">
+                LOAD .ENC FILE
+                <input type="file" id="hub-import-file" accept=".enc,.json" style="display:none" />
               </label>
             </div>
           </div>
+          <label class="hud-field" style="margin-bottom:10px">
+            <span>BACKUP PASSPHRASE (MIN. 12 CHARS — REQUIRED FOR BOTH EXPORT &amp; RESTORE)</span>
+            <input type="password" id="backup-passphrase" minlength="12" placeholder="Enter strong AES-256-GCM passphrase (>= 12 chars)" />
+          </label>
           <div class="checkbox-grid" style="margin-bottom:10px">
             <label class="checkbox-row"><input type="checkbox" id="imp-hub" checked /><span>HUB</span></label>
             <label class="checkbox-row"><input type="checkbox" id="imp-spokes" checked /><span>SPOKES</span></label>
@@ -516,9 +525,9 @@
             <label class="checkbox-row"><input type="checkbox" id="imp-sso" checked /><span>SSO &amp; USERS</span></label>
             <label class="checkbox-row"><input type="checkbox" id="imp-pqc" checked /><span>PQC POLICY</span></label>
           </div>
-          <textarea id="hub-import-json" class="code-box" style="width:100%;min-height:110px" placeholder='Paste VardNet JSON backup here or use "LOAD .JSON FILE" above...'></textarea>
+          <textarea id="hub-import-json" class="code-box" style="width:100%;min-height:110px" placeholder='Paste encrypted VardNet .vardnet.enc JSON envelope here or use "LOAD .ENC FILE" above...'></textarea>
           <div class="form-actions compact-top">
-            <button id="btn-import-full" class="hud-btn primary" type="button">IMPORT &amp; APPLY LIVE</button>
+            <button id="btn-import-full" class="hud-btn primary" type="button">DECRYPT &amp; RESTORE LIVE</button>
             <span id="hub-import-msg" class="panel-note"></span>
           </div>
         </div>
@@ -812,9 +821,142 @@
           </div>
         </div>
       </section>
+
+      <!-- TAB 09: SECURITY & OPS (TOTP-MFA, KEY ROTATION, PROMETHEUS/WEBHOOKS, AUDIT LOG) -->
+      <section id="tab-security" class="tab-panel">
+        <div class="grid-2">
+          <!-- TOTP-MFA & 8 Recovery Codes -->
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">RFC 6238 TOTP // 8 PBKDF2 RECOVERY CODES</div>
+                <h2>MULTI-FACTOR AUTH (MFA)</h2>
+              </div>
+              <span id="mfa-status-tag" class="hud-tag muted">MFA: OFF</span>
+            </div>
+            <div class="info-box" style="font-size:11px;margin-bottom:10px">
+              Emergency CLI Reset (if authenticator &amp; recovery codes are lost):<br/>
+              <code>docker exec wg-hub vardnet-cli reset-mfa --user admin</code>
+            </div>
+            <div class="form-actions" style="margin-bottom:10px">
+              <button id="btn-mfa-enroll" class="hud-btn primary sm" type="button">ENROLL TOTP-MFA</button>
+              <button id="btn-mfa-disable" class="hud-btn danger sm" type="button">DISABLE MFA</button>
+              <span id="mfa-msg" class="panel-note"></span>
+            </div>
+            <div id="mfa-enroll-box" class="hidden" style="margin-top:10px;border:1px solid var(--border);padding:10px;border-radius:4px">
+              <div id="mfa-qr-wrap" style="background:#fff;display:inline-block;padding:8px;border-radius:4px;margin-bottom:8px"></div>
+              <div class="mono" style="font-size:11px;margin-bottom:8px">SECRET: <strong id="mfa-secret-text"></strong></div>
+              <form id="mfa-verify-form" class="form-actions">
+                <input type="text" id="mfa-verify-code" placeholder="Enter 6-digit TOTP code" required style="flex:1" />
+                <button type="submit" class="hud-btn primary sm">VERIFY &amp; ENABLE</button>
+              </form>
+            </div>
+            <div id="mfa-recovery-box" class="hidden" style="margin-top:10px">
+              <div class="hud-alert" style="margin-bottom:6px">SAVE THESE 8 ONE-TIME RECOVERY CODES NOW — SHOWN ONLY ONCE!</div>
+              <pre id="mfa-recovery-list" class="code-box"></pre>
+            </div>
+          </div>
+
+          <!-- 1-Click WireGuard PSK / Key Rotation -->
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">LIVE HMAC-SIGNED PUSH OVER WG0 // 90-DAY REMINDER</div>
+                <h2>WIREGUARD KEY &amp; PSK ROTATION</h2>
+              </div>
+              <button id="btn-rotate-all-psk" class="hud-btn warn sm" type="button">ROTATE ALL PSKS</button>
+            </div>
+            <div id="keys-msg" class="panel-note" style="margin-bottom:8px"></div>
+            <div class="table-wrap">
+              <table class="hud-table">
+                <thead><tr><th>SPOKE</th><th>KEY AGE</th><th>ACTIONS</th></tr></thead>
+                <tbody id="keys-tbody"><tr><td colspan="3" class="empty-cell">LOADING KEY STATUS...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Prometheus /metrics + Webhook Alerting -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">BEARER TOKEN + IP ALLOWLIST // DISCORD · SLACK · TELEGRAM · GOTIFY · GENERIC</div>
+              <h2>PROMETHEUS /METRICS &amp; WEBHOOK ALERTING</h2>
+            </div>
+            <button id="btn-rotate-metrics-token" class="hud-btn ghost sm" type="button">ROTATE BEARER TOKEN</button>
+          </div>
+          <form id="monitoring-form" class="form-grid">
+            <label class="checkbox-row full-width"><input type="checkbox" id="mon-metrics-enabled" checked /><span>ENABLE PROMETHEUS /METRICS ENDPOINT</span></label>
+            <label class="hud-field"><span>PROMETHEUS BEARER TOKEN</span><input type="text" id="mon-metrics-token" readonly /></label>
+            <label class="hud-field"><span>METRICS IP ALLOWLIST CIDRS (COMMA-SEPARATED, OPTIONAL)</span><input type="text" id="mon-allowlist" placeholder="e.g. 10.100.0.0/24, 127.0.0.1/32" /></label>
+            <label class="hud-field"><span>KEY ROTATION REMINDER (DAYS, 0 = OFF)</span><input type="number" id="mon-rot-days" value="90" min="0" max="3650" /></label>
+            <div class="form-actions" style="align-items:flex-end">
+              <button type="submit" class="hud-btn primary sm">SAVE MONITORING</button>
+              <span id="mon-msg" class="panel-note"></span>
+            </div>
+          </form>
+
+          <div class="panel-head compact-top"><h2>ALERT WEBHOOKS</h2></div>
+          <form id="webhook-form" class="form-grid" style="margin-bottom:10px">
+            <label class="hud-field"><span>NAME *</span><input type="text" id="wh-name" placeholder="e.g. Ops Discord" required /></label>
+            <label class="hud-field">
+              <span>PROVIDER</span>
+              <select id="wh-provider">
+                <option value="discord">DISCORD</option>
+                <option value="slack">SLACK</option>
+                <option value="telegram">TELEGRAM</option>
+                <option value="gotify">GOTIFY</option>
+                <option value="generic">GENERIC JSON</option>
+              </select>
+            </label>
+            <label class="hud-field full-width"><span>WEBHOOK URL (OR TELEGRAM BOT API URL)</span><input type="text" id="wh-url" placeholder="https://discord.com/api/webhooks/..." /></label>
+            <label class="hud-field"><span>TELEGRAM BOT TOKEN / GOTIFY APP TOKEN</span><input type="password" id="wh-secret" placeholder="Optional for Discord/Slack" /></label>
+            <label class="hud-field"><span>TELEGRAM CHAT ID (OPTIONAL)</span><input type="text" id="wh-chat-id" placeholder="-1001234567890" /></label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary sm">+ ADD WEBHOOK</button>
+              <span id="wh-msg" class="panel-note"></span>
+            </div>
+          </form>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead><tr><th>NAME</th><th>PROVIDER</th><th>EVENTS</th><th>ACTIONS</th></tr></thead>
+              <tbody id="webhooks-tbody"><tr><td colspan="4" class="empty-cell">NO WEBHOOKS CONFIGURED.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Tamper-Evident SHA-256 Hash-Chained Audit Log -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">APPEND-ONLY SHA-256 HASH CHAIN // TAMPER-EVIDENT COMPLIANCE TRAIL</div>
+              <h2>SECURITY AUDIT LOG</h2>
+            </div>
+            <div class="head-actions">
+              <span id="audit-chain-badge" class="hud-tag cyan">CHAIN: VERIFIED</span>
+              <button id="btn-audit-verify" class="hud-btn ghost sm" type="button">VERIFY CHAIN</button>
+              <a class="hud-btn ghost sm" href="/api/audit/export" download>EXPORT JSONL</a>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead><tr><th>#</th><th>TIMESTAMP (UTC)</th><th>ACTOR</th><th>ACTION</th><th>TARGET</th><th>SEV</th><th>HASH</th></tr></thead>
+              <tbody id="audit-tbody"><tr><td colspan="7" class="empty-cell">NO AUDIT ENTRIES YET.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.8.0.0 "HELA HIRUNDO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.9.0.0 "ILUMINA IBIS" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

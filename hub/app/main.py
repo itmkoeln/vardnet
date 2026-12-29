@@ -23,6 +23,20 @@ from gateway_manager import GatewayManager
 from ha_manager import HAManager
 from install_env import HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager
 from pqc_manager import apply_pqc_settings, get_current_pqc_config, install_custom_cert, issue_certbot_cert
+from security_ops import (
+    AuditLogManager,
+    build_otpauth_uri,
+    compute_key_age_days,
+    consume_recovery_code,
+    decrypt_backup_bundle,
+    encrypt_backup_bundle,
+    generate_recovery_codes,
+    generate_totp_secret,
+    render_prometheus_metrics,
+    send_webhook_alert,
+    verify_metrics_access,
+    verify_totp,
+)
 from sso_manager import SSOTokenManager, derive_spoke_sso_key, hash_password, verify_password
 from storage import StateError, StateStore, classify_cidr
 from tcp_relay import HubTCPObfuscationServer
@@ -45,6 +59,62 @@ wg_mgr = WireGuardManager(config_dir=WG_CONFIG_DIR)
 gw_mgr = GatewayManager(base_dir=DATA_PATH.parent / "gateways")
 sso_mgr = SSOTokenManager()
 tcp_relay = HubTCPObfuscationServer()
+audit_mgr = AuditLogManager(DATA_PATH.parent / "audit.jsonl", node_id=os.getenv("HA_NODE_ID", "hub-1"))
+
+
+def _fire_webhooks_bg(
+    event_type: str,
+    title: str,
+    message: str,
+    severity: str = "info",
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    """Dispatch matching enabled webhooks asynchronously without blocking the caller."""
+    mon = store.get_monitoring()
+    hooks = [
+        h
+        for h in mon.get("webhooks", [])
+        if h.get("enabled", True) and event_type in (h.get("events") or [])
+    ]
+    if not hooks:
+        return
+
+    async def _send_all() -> None:
+        node = ha_mgr.node_id if "ha_mgr" in globals() else os.getenv("HA_NODE_ID", "hub-1")
+        await asyncio.gather(
+            *(
+                send_webhook_alert(h, event_type, title, message, severity, node, metadata)
+                for h in hooks
+            ),
+            return_exceptions=True,
+        )
+
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(_send_all())
+    except RuntimeError:
+        pass
+
+
+def _audit_event(
+    actor: str,
+    action: str,
+    target: str = "",
+    severity: str = "info",
+    detail: dict[str, Any] | None = None,
+    alert_event: str | None = None,
+    alert_title: str | None = None,
+) -> dict[str, Any]:
+    entry = audit_mgr.append(actor=actor, action=action, target=target, severity=severity, detail=detail)
+    if alert_event:
+        _fire_webhooks_bg(
+            event_type=alert_event,
+            title=alert_title or action,
+            message=f"{actor} -> {action} ({target})" if target else f"{actor} -> {action}",
+            severity=severity,
+            metadata=detail,
+        )
+    return entry
 
 
 def sign_spoke_push_payload(shared_key: str, timestamp: str, body_bytes: bytes) -> str:
@@ -52,7 +122,11 @@ def sign_spoke_push_payload(shared_key: str, timestamp: str, body_bytes: bytes) 
     return hmac.new(shared_key.encode("utf-8"), msg, hashlib.sha256).hexdigest()
 
 
-async def push_config_to_spoke(spoke_id: str) -> dict[str, Any]:
+async def push_config_to_spoke(
+    spoke_id: str,
+    bundle_override: dict[str, Any] | None = None,
+    apply_delay_ms: int = 0,
+) -> dict[str, Any]:
     snap = store.snapshot()
     spoke = next((s for s in snap["spokes"] if s["id"] == spoke_id), None)
     if not spoke:
@@ -61,7 +135,9 @@ async def push_config_to_spoke(spoke_id: str) -> dict[str, Any]:
     if not signing_key:
         return {"spoke_id": spoke_id, "ok": False, "error": "Cluster SSO signing key not configured"}
     spoke_key = derive_spoke_sso_key(signing_key, spoke["id"])
-    bundle = wg_mgr.render_spoke_bundle(snap, spoke["id"])
+    bundle = dict(bundle_override) if bundle_override is not None else wg_mgr.render_spoke_bundle(snap, spoke["id"])
+    if apply_delay_ms > 0:
+        bundle["apply_delay_ms"] = int(apply_delay_ms)
     body_bytes = json.dumps(bundle, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ts = str(int(time.time()))
     sig = sign_spoke_push_payload(spoke_key, ts, body_bytes)
@@ -134,10 +210,23 @@ def _get_local_online_spokes() -> dict[str, int]:
     }
 
 
+def _on_ha_role_change(active: bool) -> None:
+    _sync_wireguard(activate=active)
+    _audit_event(
+        actor="ha-manager",
+        action="HA_ROLE_CHANGED",
+        target=ha_mgr.node_id,
+        severity="warn",
+        detail={"is_active": active},
+        alert_event="failover",
+        alert_title=f"Hub {ha_mgr.node_id} Role -> {'ACTIVE' if active else 'STANDBY'}",
+    )
+
+
 ha_mgr = HAManager(
     get_state_fn=store.snapshot,
     apply_sync_fn=_apply_ha_sync,
-    on_role_change_fn=lambda active: _sync_wireguard(activate=active),
+    on_role_change_fn=_on_ha_role_change,
     get_online_spokes_fn=_get_local_online_spokes,
     on_transit_change_fn=lambda: _sync_wireguard(),
 )
@@ -189,7 +278,7 @@ def _seed_demo_spokes_if_requested() -> None:
 
 
 _update_cache: dict[str, Any] = {"ts": 0.0, "data": None}
-CURRENT_VERSION = "2026.8.0.0"
+CURRENT_VERSION = "2026.9.0.0"
 
 
 async def _expiry_reaper_loop() -> None:
@@ -278,6 +367,54 @@ def _require_quorum_write() -> None:
 class LoginRequest(BaseModel):
     username: str
     password: str
+    totp_code: str = ""
+    recovery_code: str = ""
+
+
+class MfaVerifyRequest(BaseModel):
+    totp_code: str = Field(..., min_length=6, max_length=12)
+
+
+class MfaDisableRequest(BaseModel):
+    password: str = Field(..., min_length=1)
+
+
+class EncryptedBackupExportRequest(BaseModel):
+    passphrase: str = Field(..., min_length=12, max_length=256)
+
+
+class EncryptedBackupImportRequest(BaseModel):
+    envelope: dict[str, Any]
+    passphrase: str = Field(..., min_length=1, max_length=256)
+    include_hub: bool = True
+    include_spokes: bool = True
+    include_openvpn: bool = True
+    include_softether: bool = True
+    include_sso: bool = True
+    include_pqc: bool = False
+
+
+class MonitoringUpdateRequest(BaseModel):
+    metrics_enabled: bool | None = None
+    metrics_allowlist: list[str] | None = None
+    key_rotation_reminder_days: int | None = None
+
+
+class WebhookCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    provider: str = "generic"
+    url: str = ""
+    bot_token: str = ""
+    chat_id: str = ""
+    app_token: str = ""
+    events: list[str] = Field(default_factory=list)
+    enabled: bool = True
+
+
+class KeyRotateRequest(BaseModel):
+    rotate_psk: bool = True
+    rotate_keypair: bool = False
+    push_live: bool = True
 
 
 class SetupCompleteRequest(BaseModel):
@@ -520,7 +657,11 @@ def _sanitized_sso() -> dict[str, Any]:
         "key_fingerprint": hashlib.sha256((sso.get("signing_key") or "").encode("utf-8")).hexdigest()[:12],
         "hub_webui_urls": sso.get("hub_webui_urls") or {},
         "users": [
-            {k: v for k, v in u.items() if k != "password_hash"}
+            {
+                **{k: v for k, v in u.items() if k not in ("password_hash", "mfa_secret", "mfa_pending_secret", "mfa_recovery_hashes")},
+                "mfa_enabled": bool(u.get("mfa_enabled", False)),
+                "recovery_codes_remaining": len(u.get("mfa_recovery_hashes") or []),
+            }
             for u in sso.get("users", [])
         ],
     }
@@ -637,14 +778,68 @@ def login(body: LoginRequest, response: Response) -> dict[str, Any]:
         if hmac.compare_digest(body.username, ADMIN_USER) and hmac.compare_digest(
             body.password, ADMIN_PASSWORD
         ):
-            matched_user = {"username": ADMIN_USER, "role": "admin"}
+            matched_user = {"username": ADMIN_USER, "role": "admin", "mfa_enabled": False}
         else:
+            _audit_event(
+                actor=body.username or "unknown",
+                action="AUTH_LOGIN_FAILED",
+                target="hub-webui",
+                severity="warn",
+                alert_event="auth",
+                alert_title="Failed Hub WebUI Login",
+            )
             raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED, detail="Ungültige Zugangsdaten."
+                status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials."
             )
 
+    if matched_user.get("mfa_enabled") and matched_user.get("mfa_secret"):
+        totp_in = (body.totp_code or "").strip()
+        rec_in = (body.recovery_code or "").strip()
+        if not totp_in and not rec_in:
+            return {"ok": False, "mfa_required": True, "user": matched_user["username"]}
+        mfa_ok = False
+        used_recovery = False
+        if totp_in and verify_totp(matched_user["mfa_secret"], totp_in):
+            mfa_ok = True
+        elif rec_in:
+            ok_rec, remaining = consume_recovery_code(rec_in, matched_user.get("mfa_recovery_hashes") or [])
+            if ok_rec:
+                mfa_ok = True
+                used_recovery = True
+                store.update_user_recovery_hashes(matched_user["username"], remaining)
+                _audit_event(
+                    actor=matched_user["username"],
+                    action="AUTH_RECOVERY_CODE_USED",
+                    target=matched_user["username"],
+                    severity="warn",
+                    detail={"remaining_codes": len(remaining)},
+                    alert_event="mfa",
+                    alert_title="MFA Recovery Code Used",
+                )
+        if not mfa_ok:
+            _audit_event(
+                actor=matched_user["username"],
+                action="AUTH_MFA_FAILED",
+                target=matched_user["username"],
+                severity="warn",
+                alert_event="auth",
+                alert_title="Failed TOTP-MFA Challenge",
+            )
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid TOTP or Recovery Code."
+            )
+        _audit_event(
+            actor=matched_user["username"],
+            action="AUTH_LOGIN_MFA_OK",
+            target="hub-webui",
+            severity="info",
+            detail={"used_recovery": used_recovery},
+        )
+    else:
+        _audit_event(actor=matched_user["username"], action="AUTH_LOGIN_OK", target="hub-webui", severity="info")
+
     _set_session_cookie(response, matched_user["username"], matched_user.get("role", "admin"))
-    return {"ok": True, "user": matched_user["username"], "role": matched_user.get("role", "admin")}
+    return {"ok": True, "mfa_required": False, "user": matched_user["username"], "role": matched_user.get("role", "admin")}
 
 
 @app.get("/api/auth/sso/callback")
@@ -793,6 +988,19 @@ def get_status(request: Request, _user: dict[str, str] = Depends(_verify_session
         "gateways": gw_mgr.status(store.snapshot()),
         "obfs": tcp_relay.status(),
         "sso": _sanitized_sso(),
+        "security": {
+            "audit": audit_mgr.verify_chain(),
+            "key_rotation_reminder_days": int(store.get_monitoring().get("key_rotation_reminder_days", 90)),
+            "overdue_key_rotations": sum(
+                1
+                for sp in spokes
+                if int(store.get_monitoring().get("key_rotation_reminder_days", 90)) > 0
+                and compute_key_age_days(sp.get("keys_rotated_at") or sp.get("created_at"))
+                >= int(store.get_monitoring().get("key_rotation_reminder_days", 90))
+            ),
+            "webhooks_enabled": sum(1 for h in store.get_monitoring().get("webhooks", []) if h.get("enabled", True)),
+            "metrics_enabled": bool(store.get_monitoring().get("metrics_enabled", True)),
+        },
         "pqc": {
             **pqc_cfg,
             "negotiated_protocol": request.headers.get("X-TLS-Protocol", "direct"),
@@ -1723,17 +1931,79 @@ def download_softether_profile(user_id: str, _user: str = Depends(_verify_sessio
 
 
 # ---------------------------------------------------------------------------
-# Full & Partial Config Export / Import (Hub, Spokes, OpenVPN, SoftEther, PQC)
+# Encrypted Backups ONLY (AES-256-GCM + PBKDF2-HMAC-SHA256; Plaintext Disabled)
 # ---------------------------------------------------------------------------
 @app.get("/api/config/export")
-def export_full_config(_user: str = Depends(_verify_session)) -> dict[str, Any]:
+def export_full_config_disabled(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            "Plaintext secret export is permanently disabled in VardNet >= 2026.9.0.0. "
+            "Use POST /api/config/export-encrypted with an AES-256-GCM passphrase (>= 12 chars)."
+        ),
+    )
+
+
+@app.post("/api/config/export-encrypted")
+def export_encrypted_config(
+    body: EncryptedBackupExportRequest,
+    session: dict[str, str] = Depends(_require_admin),
+) -> dict[str, Any]:
     snap = store.snapshot()
     snap["pqc"] = {
         "mode": get_current_pqc_config()["mode"],
         "cert_algo": get_current_pqc_config()["cert_algo"],
     }
-    snap["app"] = "retkerno-hub"
-    return snap
+    snap["app"] = "vardnet-hub"
+    try:
+        envelope = encrypt_backup_bundle(snap, body.passphrase, version=CURRENT_VERSION)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _audit_event(
+        actor=session["user"],
+        action="BACKUP_ENCRYPTED_EXPORT",
+        target="state.json",
+        severity="info",
+        detail={"cipher": envelope["cipher"], "revision": snap.get("revision")},
+        alert_event="backup",
+        alert_title="Encrypted Hub Backup Exported",
+    )
+    return envelope
+
+
+@app.post("/api/config/import-encrypted")
+def import_encrypted_config(
+    body: EncryptedBackupImportRequest,
+    session: dict[str, str] = Depends(_require_admin),
+) -> dict[str, Any]:
+    _require_quorum_write()
+    try:
+        bundle = decrypt_backup_bundle(body.envelope, body.passphrase)
+        res = store.import_bundle(
+            bundle,
+            include_hub=body.include_hub,
+            include_spokes=body.include_spokes,
+            include_openvpn=body.include_openvpn,
+            include_softether=body.include_softether,
+            include_sso=body.include_sso,
+        )
+        if body.include_pqc and isinstance(bundle.get("pqc"), dict):
+            pqc_data = bundle["pqc"]
+            apply_pqc_settings(mode=pqc_data.get("mode"), cert_algo=pqc_data.get("cert_algo"))
+            res["imported_sections"].append("pqc")
+    except (StateError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    _audit_event(
+        actor=session["user"],
+        action="BACKUP_ENCRYPTED_IMPORT",
+        target="state.json",
+        severity="critical",
+        detail={"sections": res.get("imported_sections", [])},
+        alert_event="backup",
+        alert_title="Encrypted Hub Backup Restored",
+    )
+    return res
 
 
 @app.post("/api/config/import")
@@ -1869,6 +2139,398 @@ def issue_sso_ticket(body: SSOIssueRequest, session: dict[str, str] = Depends(_v
         "redirect_url": f"{base_url}/api/auth/sso/callback?token={tok}",
         "ttl_sec": ttl,
     }
+
+
+# ---------------------------------------------------------------------------
+# TOTP-MFA (RFC 6238) + 8 PBKDF2-Hashed One-Time Recovery Codes
+# ---------------------------------------------------------------------------
+@app.get("/api/mfa/status")
+def get_mfa_status(session: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    usr = store.get_user_by_username(session["user"])
+    if not usr:
+        return {"username": session["user"], "mfa_enabled": False, "recovery_codes_remaining": 0, "pending": False}
+    return {
+        "username": usr["username"],
+        "mfa_enabled": bool(usr.get("mfa_enabled", False)),
+        "recovery_codes_remaining": len(usr.get("mfa_recovery_hashes") or []),
+        "pending": bool(usr.get("mfa_pending_secret")),
+    }
+
+
+@app.post("/api/mfa/enroll")
+def enroll_mfa(session: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    _require_quorum_write()
+    secret = generate_totp_secret()
+    try:
+        store.begin_user_mfa_enrollment(session["user"], secret)
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    uri = build_otpauth_uri(session["user"], secret, issuer=f"VardNet ({ha_mgr.node_id})")
+    qr_svg = ""
+    try:
+        import io
+        import segno
+
+        buf = io.BytesIO()
+        segno.make(uri, error="m").save(buf, kind="svg", xmldecl=False, scale=5, border=2, dark="#0b1220", light="#ffffff")
+        qr_svg = buf.getvalue().decode("utf-8")
+    except Exception:
+        qr_svg = ""
+    return {"username": session["user"], "secret": secret, "otpauth_uri": uri, "qr_svg": qr_svg}
+
+
+@app.post("/api/mfa/verify")
+def verify_mfa_enrollment(body: MfaVerifyRequest, session: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    _require_quorum_write()
+    usr = store.get_user_by_username(session["user"])
+    if not usr or not usr.get("mfa_pending_secret"):
+        raise HTTPException(status_code=400, detail="No pending MFA enrollment. Click 'Enroll TOTP' first.")
+    pending = usr["mfa_pending_secret"]
+    if not verify_totp(pending, body.totp_code):
+        raise HTTPException(status_code=400, detail="Invalid 6-digit TOTP code. Check device clock and retry.")
+    plain_codes, hashed_codes = generate_recovery_codes(count=8)
+    store.confirm_user_mfa_enrollment(session["user"], pending, hashed_codes)
+    _audit_event(
+        actor=session["user"],
+        action="MFA_ENABLED",
+        target=session["user"],
+        severity="info",
+        detail={"recovery_codes_issued": len(plain_codes)},
+        alert_event="mfa",
+        alert_title="TOTP-MFA Enabled",
+    )
+    return {
+        "ok": True,
+        "username": session["user"],
+        "mfa_enabled": True,
+        "recovery_codes": plain_codes,
+    }
+
+
+@app.post("/api/mfa/disable")
+def disable_mfa(body: MfaDisableRequest, session: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    _require_quorum_write()
+    usr = store.get_user_by_username(session["user"])
+    if not usr or not verify_password(body.password, usr.get("password_hash", "")):
+        raise HTTPException(status_code=403, detail="Password verification failed.")
+    res = store.disable_user_mfa(session["user"])
+    _audit_event(
+        actor=session["user"],
+        action="MFA_DISABLED",
+        target=session["user"],
+        severity="warn",
+        alert_event="mfa",
+        alert_title="TOTP-MFA Disabled",
+    )
+    return {"ok": True, **res}
+
+
+# ---------------------------------------------------------------------------
+# Tamper-Evident Hash-Chained Audit Log
+# ---------------------------------------------------------------------------
+@app.get("/api/audit")
+def get_audit_log(
+    limit: int = Query(100, ge=1, le=1000),
+    severity: str | None = Query(None),
+    action: str | None = Query(None),
+    _user: dict[str, str] = Depends(_verify_session),
+) -> dict[str, Any]:
+    return {
+        "integrity": audit_mgr.verify_chain(),
+        "entries": audit_mgr.list_entries(limit=limit, severity=severity, action=action),
+    }
+
+
+@app.get("/api/audit/verify")
+def verify_audit_chain(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    return audit_mgr.verify_chain()
+
+
+@app.get("/api/audit/export")
+def export_audit_jsonl(_user: dict[str, str] = Depends(_require_admin)) -> PlainTextResponse:
+    return PlainTextResponse(
+        content=audit_mgr.export_jsonl(),
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": 'attachment; filename="vardnet-audit.jsonl"'},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Prometheus /metrics (Bearer Token + Optional IP Allowlist) & Webhook Alerting
+# ---------------------------------------------------------------------------
+@app.get("/metrics")
+def prometheus_metrics(request: Request) -> PlainTextResponse:
+    mon = store.get_monitoring()
+    if not mon.get("metrics_enabled", True):
+        raise HTTPException(status_code=404, detail="Prometheus metrics endpoint is disabled.")
+    client_ip = (
+        request.headers.get("X-Real-IP")
+        or request.headers.get("X-Forwarded-For")
+        or (request.client.host if request.client else "")
+    )
+    ok, reason = verify_metrics_access(
+        auth_header=request.headers.get("Authorization"),
+        client_ip=client_ip,
+        expected_token=str(mon.get("metrics_token") or ""),
+        allowlist_cidrs=mon.get("metrics_allowlist") or [],
+    )
+    if not ok:
+        raise HTTPException(status_code=403, detail=reason)
+    snap = store.snapshot()
+    tel = wg_mgr.get_peer_telemetry(snap["hub"]["interface"])
+    body = render_prometheus_metrics(
+        snap=snap,
+        ha_status=ha_mgr.status(),
+        telemetry=tel,
+        audit_health=audit_mgr.verify_chain(),
+        version=CURRENT_VERSION,
+    )
+    return PlainTextResponse(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
+
+
+def _sanitized_monitoring(is_admin: bool = False) -> dict[str, Any]:
+    mon = store.get_monitoring()
+    tok = str(mon.get("metrics_token") or "")
+    return {
+        "metrics_enabled": bool(mon.get("metrics_enabled", True)),
+        "metrics_token": tok if is_admin else (f"{tok[:6]}...{tok[-4:]}" if len(tok) > 10 else "***"),
+        "metrics_allowlist": list(mon.get("metrics_allowlist") or []),
+        "key_rotation_reminder_days": int(mon.get("key_rotation_reminder_days", 90)),
+        "webhooks": [
+            {
+                "id": h["id"],
+                "name": h["name"],
+                "provider": h["provider"],
+                "url": h.get("url", ""),
+                "chat_id": h.get("chat_id", ""),
+                "has_secret": bool(h.get("bot_token") or h.get("app_token")),
+                "events": h.get("events", []),
+                "enabled": bool(h.get("enabled", True)),
+                "created_at": h.get("created_at", ""),
+            }
+            for h in mon.get("webhooks", [])
+        ],
+    }
+
+
+@app.get("/api/monitoring")
+def get_monitoring_config(session: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    return _sanitized_monitoring(is_admin=(session.get("role") == "admin"))
+
+
+@app.put("/api/monitoring")
+def update_monitoring_config(
+    body: MonitoringUpdateRequest,
+    session: dict[str, str] = Depends(_require_admin),
+) -> dict[str, Any]:
+    _require_quorum_write()
+    try:
+        store.update_monitoring(body.model_dump(exclude_none=True))
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _audit_event(
+        actor=session["user"],
+        action="MONITORING_CONFIG_UPDATED",
+        target="monitoring",
+        severity="info",
+        detail=body.model_dump(exclude_none=True),
+    )
+    return _sanitized_monitoring(is_admin=True)
+
+
+@app.post("/api/monitoring/rotate-token")
+def rotate_monitoring_token(session: dict[str, str] = Depends(_require_admin)) -> dict[str, Any]:
+    _require_quorum_write()
+    new_tok = store.rotate_metrics_token()
+    _audit_event(
+        actor=session["user"],
+        action="METRICS_TOKEN_ROTATED",
+        target="prometheus",
+        severity="warn",
+    )
+    return {"ok": True, "metrics_token": new_tok}
+
+
+@app.post("/api/monitoring/webhooks", status_code=201)
+def create_webhook(body: WebhookCreateRequest, session: dict[str, str] = Depends(_require_admin)) -> dict[str, Any]:
+    _require_quorum_write()
+    try:
+        created = store.add_webhook(body.model_dump())
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _audit_event(
+        actor=session["user"],
+        action="WEBHOOK_CREATED",
+        target=created["name"],
+        severity="info",
+        detail={"provider": created["provider"], "events": created["events"]},
+    )
+    return {k: v for k, v in created.items() if k not in ("bot_token", "app_token")}
+
+
+@app.delete("/api/monitoring/webhooks/{webhook_id}")
+def delete_webhook(webhook_id: str, session: dict[str, str] = Depends(_require_admin)) -> dict[str, bool]:
+    _require_quorum_write()
+    if not store.delete_webhook(webhook_id):
+        raise HTTPException(status_code=404, detail="Webhook not found.")
+    _audit_event(actor=session["user"], action="WEBHOOK_DELETED", target=webhook_id, severity="info")
+    return {"ok": True}
+
+
+@app.post("/api/monitoring/webhooks/{webhook_id}/test")
+async def test_webhook(webhook_id: str, session: dict[str, str] = Depends(_require_operator)) -> dict[str, Any]:
+    mon = store.get_monitoring()
+    hook = next((h for h in mon.get("webhooks", []) if h["id"] == webhook_id), None)
+    if not hook:
+        raise HTTPException(status_code=404, detail="Webhook not found.")
+    res = await send_webhook_alert(
+        hook,
+        event_type="test",
+        title="VardNet Webhook Test Alert",
+        message=f"Triggered manually by {session['user']} on {ha_mgr.node_id} (v{CURRENT_VERSION}).",
+        severity="info",
+        node_id=ha_mgr.node_id,
+    )
+    return res
+
+
+# ---------------------------------------------------------------------------
+# 1-Click WireGuard PSK / Key Rotation + 90-Day Reminder + Live Push over wg0
+# ---------------------------------------------------------------------------
+@app.get("/api/keys/status")
+def get_keys_status(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    snap = store.snapshot()
+    reminder_days = int(store.get_monitoring().get("key_rotation_reminder_days", 90))
+    hub_rot = snap["hub"].get("keys_rotated_at") or snap.get("updated_at")
+    spoke_rows = []
+    overdue_count = 0
+    for sp in snap.get("spokes", []):
+        rot_at = sp.get("keys_rotated_at") or sp.get("created_at")
+        age = compute_key_age_days(rot_at)
+        overdue = reminder_days > 0 and age >= reminder_days
+        if overdue:
+            overdue_count += 1
+        spoke_rows.append(
+            {
+                "id": sp["id"],
+                "name": sp["name"],
+                "tunnel_ip_v4": sp.get("tunnel_ip_v4"),
+                "keys_rotated_at": rot_at,
+                "age_days": age,
+                "overdue": overdue,
+            }
+        )
+    return {
+        "reminder_days": reminder_days,
+        "hub_keys_rotated_at": hub_rot,
+        "hub_age_days": compute_key_age_days(hub_rot),
+        "overdue_count": overdue_count,
+        "spokes": spoke_rows,
+    }
+
+
+async def _rotate_single_spoke(
+    spoke_id: str,
+    rotate_psk: bool,
+    rotate_keypair: bool,
+    push_live: bool,
+    actor: str,
+) -> dict[str, Any]:
+    snap_before = store.snapshot()
+    spoke_before = next((s for s in snap_before["spokes"] if s["id"] == spoke_id), None)
+    if not spoke_before:
+        raise StateError(f"Spoke '{spoke_id}' not found.")
+    new_psk = generate_psk() if rotate_psk else None
+    new_kp = generate_keypair() if rotate_keypair else None
+
+    # Build a preview snapshot with the new credentials so we can push over the EXISTING wg0 tunnel first!
+    push_result: dict[str, Any] | None = None
+    if push_live:
+        preview_snap = json.loads(json.dumps(snap_before))
+        for sp in preview_snap["spokes"]:
+            if sp["id"] == spoke_id:
+                if new_psk:
+                    sp["preshared_key"] = new_psk
+                if new_kp:
+                    sp["private_key"], sp["public_key"] = new_kp
+                break
+        preview_bundle = wg_mgr.render_spoke_bundle(preview_snap, spoke_id)
+        push_result = await push_config_to_spoke(
+            spoke_id, bundle_override=preview_bundle, apply_delay_ms=500
+        )
+
+    # Commit new keys to Hub state and immediately reconcile wg0 + HA sync
+    updated = store.rotate_spoke_keys(
+        spoke_id,
+        rotate_psk=rotate_psk,
+        rotate_keypair=rotate_keypair,
+        new_psk=new_psk,
+        new_keypair=new_kp,
+    )
+    _sync_wireguard()
+    _audit_event(
+        actor=actor,
+        action="WG_SPOKE_KEYS_ROTATED",
+        target=updated["name"],
+        severity="warn",
+        detail={
+            "spoke_id": spoke_id,
+            "rotate_psk": rotate_psk,
+            "rotate_keypair": rotate_keypair,
+            "push_ok": bool(push_result and push_result.get("ok")),
+        },
+        alert_event="rotation",
+        alert_title=f"WireGuard Keys Rotated: {updated['name']}",
+    )
+    return {
+        "ok": True,
+        "spoke_id": spoke_id,
+        "spoke_name": updated["name"],
+        "rotate_psk": rotate_psk,
+        "rotate_keypair": rotate_keypair,
+        "keys_rotated_at": updated["keys_rotated_at"],
+        "push": push_result,
+    }
+
+
+@app.post("/api/spokes/{spoke_id}/rotate-keys")
+async def rotate_spoke_keys_endpoint(
+    spoke_id: str,
+    body: KeyRotateRequest,
+    session: dict[str, str] = Depends(_require_admin),
+) -> dict[str, Any]:
+    _require_quorum_write()
+    try:
+        return await _rotate_single_spoke(
+            spoke_id,
+            rotate_psk=body.rotate_psk,
+            rotate_keypair=body.rotate_keypair,
+            push_live=body.push_live,
+            actor=session["user"],
+        )
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/spokes/rotate-all-keys")
+async def rotate_all_spoke_keys_endpoint(
+    body: KeyRotateRequest,
+    session: dict[str, str] = Depends(_require_admin),
+) -> dict[str, Any]:
+    _require_quorum_write()
+    results = []
+    for sp in store.list_spokes():
+        if not sp.get("enabled", True):
+            continue
+        res = await _rotate_single_spoke(
+            sp["id"],
+            rotate_psk=body.rotate_psk,
+            rotate_keypair=body.rotate_keypair,
+            push_live=body.push_live,
+            actor=session["user"],
+        )
+        results.append(res)
+    return {"ok": True, "rotated": len(results), "results": results}
 
 
 # ---------------------------------------------------------------------------

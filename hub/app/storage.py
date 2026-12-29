@@ -103,6 +103,7 @@ class StateStore:
                     "base_domain": os.getenv("VARDNET_BASE_DOMAIN", ""),
                     "acme_email": os.getenv("VARDNET_ACME_EMAIL", ""),
                     "npm_enabled": os.getenv("VARDNET_NPM_ENABLED", "false").lower() == "true",
+                    "keys_rotated_at": datetime.now(timezone.utc).isoformat(),
                 },
                 "spokes": [],
                 "spoke_failover_pins": {},
@@ -115,6 +116,7 @@ class StateStore:
                 "direct_links": [],
                 "gateways": self._default_gateways(),
                 "sso": self._default_sso(),
+                "monitoring": self._default_monitoring(),
                 "managed_routes_v4": [],
                 "managed_routes_v6": [],
             }
@@ -142,9 +144,27 @@ class StateStore:
                     "role": "admin",
                     "password_hash": hash_password(admin_pass),
                     "enabled": True,
+                    "mfa_enabled": False,
+                    "mfa_secret": None,
+                    "mfa_pending_secret": None,
+                    "mfa_recovery_hashes": [],
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 }
             ],
+        }
+
+    @staticmethod
+    def _default_monitoring() -> dict[str, Any]:
+        return {
+            "metrics_enabled": os.getenv("METRICS_ENABLED", "true").lower() == "true",
+            "metrics_token": os.getenv("METRICS_BEARER_TOKEN") or secrets.token_hex(24),
+            "metrics_allowlist": [
+                c.strip()
+                for c in os.getenv("METRICS_ALLOWLIST", "").split(",")
+                if c.strip()
+            ],
+            "webhooks": [],
+            "key_rotation_reminder_days": int(os.getenv("KEY_ROTATION_REMINDER_DAYS", "90")),
         }
 
     @staticmethod
@@ -230,6 +250,23 @@ class StateStore:
             hub["base_domain"] = os.getenv("VARDNET_BASE_DOMAIN", "")
             hub["acme_email"] = os.getenv("VARDNET_ACME_EMAIL", "")
             hub["npm_enabled"] = os.getenv("VARDNET_NPM_ENABLED", "false").lower() == "true"
+            changed = True
+        if "keys_rotated_at" not in hub:
+            hub["keys_rotated_at"] = self._state.get("updated_at") or datetime.now(timezone.utc).isoformat()
+            changed = True
+        for spoke in self._state.get("spokes", []):
+            if "keys_rotated_at" not in spoke:
+                spoke["keys_rotated_at"] = spoke.get("created_at") or datetime.now(timezone.utc).isoformat()
+                changed = True
+        for usr in self._state.get("sso", {}).get("users", []):
+            if "mfa_enabled" not in usr:
+                usr["mfa_enabled"] = False
+                usr["mfa_secret"] = None
+                usr["mfa_pending_secret"] = None
+                usr["mfa_recovery_hashes"] = []
+                changed = True
+        if "monitoring" not in self._state:
+            self._state["monitoring"] = self._default_monitoring()
             changed = True
         if changed:
             self._save()
@@ -479,6 +516,7 @@ class StateStore:
                 "failover_group": failover_group,
                 "failover_role": failover_role,
                 "failover_priority": failover_priority,
+                "keys_rotated_at": datetime.now(timezone.utc).isoformat(),
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
             self._state["spokes"].append(spoke)
@@ -1164,12 +1202,213 @@ class StateStore:
                 "role": role_l,
                 "password_hash": hash_password(password),
                 "enabled": True,
+                "mfa_enabled": False,
+                "mfa_secret": None,
+                "mfa_pending_secret": None,
+                "mfa_recovery_hashes": [],
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
             users.append(entry)
             self._bump_revision()
             self._save()
-            return {k: v for k, v in entry.items() if k != "password_hash"}
+            return {k: v for k, v in entry.items() if k not in ("password_hash", "mfa_secret", "mfa_pending_secret", "mfa_recovery_hashes")}
+
+    # -----------------------------------------------------------------------
+    # TOTP-MFA Management (per SSO User)
+    # -----------------------------------------------------------------------
+    def get_user_by_username(self, username: str) -> dict[str, Any] | None:
+        with self._lock:
+            for u in self._state.get("sso", {}).get("users", []):
+                if u.get("username") == username:
+                    return json.loads(json.dumps(u))
+            return None
+
+    def begin_user_mfa_enrollment(self, username: str, pending_secret: str) -> dict[str, Any]:
+        with self._lock:
+            user = next(
+                (u for u in self._state.get("sso", {}).get("users", []) if u["username"] == username),
+                None,
+            )
+            if not user:
+                raise StateError(f"User '{username}' not found.")
+            user["mfa_pending_secret"] = pending_secret
+            self._bump_revision()
+            self._save()
+            return {"username": user["username"], "mfa_enabled": bool(user.get("mfa_enabled", False))}
+
+    def confirm_user_mfa_enrollment(
+        self, username: str, secret: str, recovery_hashes: list[str]
+    ) -> dict[str, Any]:
+        with self._lock:
+            user = next(
+                (u for u in self._state.get("sso", {}).get("users", []) if u["username"] == username),
+                None,
+            )
+            if not user:
+                raise StateError(f"User '{username}' not found.")
+            user["mfa_enabled"] = True
+            user["mfa_secret"] = secret
+            user["mfa_pending_secret"] = None
+            user["mfa_recovery_hashes"] = list(recovery_hashes)
+            self._bump_revision()
+            self._save()
+            return {
+                "username": user["username"],
+                "mfa_enabled": True,
+                "recovery_codes_remaining": len(recovery_hashes),
+            }
+
+    def disable_user_mfa(self, username: str) -> dict[str, Any]:
+        with self._lock:
+            user = next(
+                (u for u in self._state.get("sso", {}).get("users", []) if u["username"] == username),
+                None,
+            )
+            if not user:
+                raise StateError(f"User '{username}' not found.")
+            user["mfa_enabled"] = False
+            user["mfa_secret"] = None
+            user["mfa_pending_secret"] = None
+            user["mfa_recovery_hashes"] = []
+            self._bump_revision()
+            self._save()
+            return {"username": user["username"], "mfa_enabled": False}
+
+    def update_user_recovery_hashes(self, username: str, remaining_hashes: list[str]) -> None:
+        with self._lock:
+            user = next(
+                (u for u in self._state.get("sso", {}).get("users", []) if u["username"] == username),
+                None,
+            )
+            if user:
+                user["mfa_recovery_hashes"] = list(remaining_hashes)
+                self._bump_revision()
+                self._save()
+
+    # -----------------------------------------------------------------------
+    # WireGuard Key / PSK Rotation
+    # -----------------------------------------------------------------------
+    def rotate_spoke_keys(
+        self,
+        spoke_id: str,
+        rotate_psk: bool = True,
+        rotate_keypair: bool = False,
+        new_psk: str | None = None,
+        new_keypair: tuple[str, str] | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            target = next((s for s in self._state["spokes"] if s["id"] == spoke_id), None)
+            if not target:
+                raise StateError(f"Spoke '{spoke_id}' not found.")
+            if not rotate_psk and not rotate_keypair:
+                raise StateError("Select at least one of rotate_psk or rotate_keypair.")
+            if rotate_psk:
+                target["preshared_key"] = new_psk or self.psk_fn()
+            if rotate_keypair:
+                priv, pub = new_keypair or self.keypair_fn()
+                target["private_key"] = priv
+                target["public_key"] = pub
+            target["keys_rotated_at"] = datetime.now(timezone.utc).isoformat()
+            self._bump_revision()
+            self._save()
+            return json.loads(json.dumps(target))
+
+    # -----------------------------------------------------------------------
+    # Monitoring (Prometheus /metrics Token & Allowlist + Webhook Alerting)
+    # -----------------------------------------------------------------------
+    def get_monitoring(self) -> dict[str, Any]:
+        with self._lock:
+            return json.loads(json.dumps(self._state.setdefault("monitoring", self._default_monitoring())))
+
+    def update_monitoring(self, updates: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            mon = self._state.setdefault("monitoring", self._default_monitoring())
+            if "metrics_enabled" in updates and updates["metrics_enabled"] is not None:
+                mon["metrics_enabled"] = bool(updates["metrics_enabled"])
+            if "metrics_allowlist" in updates and updates["metrics_allowlist"] is not None:
+                clean_cidrs: list[str] = []
+                for raw in updates["metrics_allowlist"]:
+                    c = str(raw).strip()
+                    if not c:
+                        continue
+                    try:
+                        net = ipaddress.ip_network(c, strict=False)
+                    except ValueError as exc:
+                        raise StateError(f"Invalid metrics allowlist CIDR: '{c}'") from exc
+                    clean_cidrs.append(str(net))
+                mon["metrics_allowlist"] = clean_cidrs
+            if "key_rotation_reminder_days" in updates and updates["key_rotation_reminder_days"] is not None:
+                days = int(updates["key_rotation_reminder_days"])
+                if not (0 <= days <= 3650):
+                    raise StateError("key_rotation_reminder_days must be between 0 and 3650.")
+                mon["key_rotation_reminder_days"] = days
+            self._bump_revision()
+            self._save()
+            return json.loads(json.dumps(mon))
+
+    def rotate_metrics_token(self) -> str:
+        with self._lock:
+            mon = self._state.setdefault("monitoring", self._default_monitoring())
+            tok = secrets.token_hex(24)
+            mon["metrics_token"] = tok
+            self._bump_revision()
+            self._save()
+            return tok
+
+    def add_webhook(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            from security_ops import SUPPORTED_ALERT_EVENTS, SUPPORTED_WEBHOOK_PROVIDERS
+
+            mon = self._state.setdefault("monitoring", self._default_monitoring())
+            name = str(payload.get("name") or "").strip()
+            if not name:
+                raise StateError("Webhook name cannot be empty.")
+            provider = str(payload.get("provider") or "generic").strip().lower()
+            if provider not in SUPPORTED_WEBHOOK_PROVIDERS:
+                raise StateError(f"Unsupported webhook provider: '{provider}'.")
+            url = str(payload.get("url") or "").strip()
+            bot_token = str(payload.get("bot_token") or "").strip()
+            chat_id = str(payload.get("chat_id") or "").strip()
+            app_token = str(payload.get("app_token") or "").strip()
+            if provider == "telegram":
+                if not (url or (bot_token and chat_id)):
+                    raise StateError("Telegram webhook requires bot_token + chat_id (or custom URL).")
+            elif not url:
+                raise StateError("Webhook URL cannot be empty.")
+            events = [
+                e for e in (payload.get("events") or list(SUPPORTED_ALERT_EVENTS))
+                if e in SUPPORTED_ALERT_EVENTS
+            ]
+            if not events:
+                events = list(SUPPORTED_ALERT_EVENTS)
+            entry = {
+                "id": f"wh-{uuid.uuid4().hex[:8]}",
+                "name": name,
+                "provider": provider,
+                "url": url,
+                "bot_token": bot_token,
+                "chat_id": chat_id,
+                "app_token": app_token,
+                "events": events,
+                "enabled": bool(payload.get("enabled", True)),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            mon.setdefault("webhooks", []).append(entry)
+            self._bump_revision()
+            self._save()
+            return json.loads(json.dumps(entry))
+
+    def delete_webhook(self, webhook_id: str) -> bool:
+        with self._lock:
+            mon = self._state.setdefault("monitoring", self._default_monitoring())
+            hooks = mon.get("webhooks", [])
+            before = len(hooks)
+            mon["webhooks"] = [h for h in hooks if h["id"] != webhook_id]
+            if len(mon["webhooks"]) == before:
+                return False
+            self._bump_revision()
+            self._save()
+            return True
 
     def delete_sso_user(self, user_id: str) -> bool:
         with self._lock:

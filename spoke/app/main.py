@@ -669,7 +669,7 @@ async def lifespan(_app: FastAPI):
     await controller.stop()
 
 
-app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.8.0.0", lifespan=lifespan)
+app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.9.0.0", lifespan=lifespan)
 
 
 def _set_cookie(response: Response, username: str, role: str = "admin") -> None:
@@ -1231,12 +1231,28 @@ async def receive_signed_config_push(
 
     bundle = json.loads(raw_body.decode("utf-8"))
     controller._apply_bundle_metadata(bundle)
+    apply_delay_ms = int(bundle.get("apply_delay_ms") or 0)
     if bundle.get("wg_conf"):
-        controller.apply_wg_conf(bundle["wg_conf"])
+        if apply_delay_ms > 0:
+            delay_sec = min(apply_delay_ms, 5000) / 1000.0
+            conf_text = bundle["wg_conf"]
+
+            async def _deferred_apply() -> None:
+                await asyncio.sleep(delay_sec)
+                controller.apply_wg_conf(conf_text)
+
+            asyncio.create_task(_deferred_apply())
+        else:
+            controller.apply_wg_conf(bundle["wg_conf"])
     else:
         controller.sync_direct_links()
     controller._log("LIVE_CONFIG_PUSH", "Signed live config bundle applied from Hub over wg0")
-    return {"ok": True, "spoke_name": SPOKE_NAME, "direct_links": len(controller.settings.get("direct_links") or [])}
+    return {
+        "ok": True,
+        "spoke_name": SPOKE_NAME,
+        "direct_links": len(controller.settings.get("direct_links") or []),
+        "deferred_apply_ms": apply_delay_ms,
+    }
 
 
 @app.get("/api/obfs")
@@ -1278,7 +1294,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 @app.get("/api/update-check")
 async def spoke_update_check(_u: str = Depends(_verify_session)) -> dict[str, Any]:
     import urllib.request
-    cur = "2026.8.0.0"
+    cur = "2026.9.0.0"
     out = {"current_version": cur, "latest_version": cur, "update_available": False, "release_url": "https://github.com/itmkoeln/vardnet/releases"}
     try:
         req = urllib.request.Request("https://api.github.com/repos/itmkoeln/vardnet/releases/latest", headers={"Accept": "application/vnd.github+json", "User-Agent": "VardNet"})
@@ -1296,7 +1312,7 @@ async def spoke_update_check(_u: str = Depends(_verify_session)) -> dict[str, An
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-spoke", "version": "2026.8.0.0", "spoke_name": SPOKE_NAME, "live": controller.live_mode, "setup_required": env_mgr.is_setup_required()}
+    return {"ok": True, "app": "vardnet-spoke", "version": "2026.9.0.0", "spoke_name": SPOKE_NAME, "live": controller.live_mode, "setup_required": env_mgr.is_setup_required()}
 
 
 @app.get("/")
