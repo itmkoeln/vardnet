@@ -7,6 +7,18 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.20.0.0] — *"Unika Urso"* (2026-12-29)
+*Unique Bear — Live Inter-Protocol Access Tester across All Enabled VPN Protocols*
+
+### Added
+- **Live Inter-Protocol Access Test Engine (`hub/app/protocols_manager.mjs`, `POST /api/inter-protocol/test`):**
+  - Tests every directional pair across **all enabled protocols** (`WireGuard`, `OpenVPN`, `SoftEther`, `strongSwan`, `ocserv`, `Headscale`, `Nebula`, `ZeroTier`, `Tinc`) with 5 real kernel checks: Policy evaluation (`ALLOW`/`DENY`), live `iptables` & `ip6tables` `VARDNET_XPROTO_FWD` rule verification, kernel IPv4/IPv6 `ip_forward` sysctl check, live interface (`ip link show`) & kernel route lookup (`ip route get`), and real ICMP ping probes.
+  - Returns clear verdicts per protocol pair (`PASS`, `READY`, `BLOCKED`, `FAIL`) and summary counts.
+- **Web UI Tester (`05 // OTHER PROTOCOLS` → `CROSS-PROTOCOL INTERACCESS MATRIX`):**
+  - Added 1-click **`TEST ALL ENABLED PROTOCOLS >`** button displaying live kernel forwarding status, firewall rule verification, interface states, route/RTT results, and per-pair verdicts, plus Change Audit Log tracking on matrix updates (`INTER_PROTOCOL_MATRIX_CHANGED`).
+
+---
+
 ## [2026.19.0.0] — *"Tondra Tigro"* (2026-12-29)
 *Thunderous Tiger — Live Spoke-to-Spoke Traffic Tracer via Hub (Hop-by-Hop Path, Kernel Routes, E2E TTL Trace & Live `wg0`/`wg-ha` `tcpdump`)*
 

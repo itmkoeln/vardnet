@@ -1,6 +1,7 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { nthHost, parseCidr } from "./ip_utils.mjs";
 
@@ -391,5 +392,177 @@ export class MultiProtocolManager {
       out[k] = { ...(protos[k] || {}), installed: installed[k], running: st.running, pid: st.pid, interface: PROTOCOL_INTERFACES[k], error: this._errors[k] || null };
     }
     return out;
+  }
+
+  /**
+   * Returns metadata (interface, IPv4/IPv6 subnets, gateway test IP) for every currently enabled protocol.
+   */
+  getEnabledProtocolsInfo(state) {
+    const list = [];
+    const addProto = (key, subnetV4, subnetV6, running = true) => {
+      let gwV4 = "";
+      try { if (subnetV4) gwV4 = nthHost(parseCidr(subnetV4), 1); } catch { /* ignore */ }
+      list.push({
+        protocol: key,
+        interface: PROTOCOL_INTERFACES[key] || key,
+        subnet_v4: subnetV4 || "",
+        subnet_v6: subnetV6 || "",
+        gateway_v4: gwV4,
+        running,
+      });
+    };
+    addProto("wireguard", state.hub?.tunnel_cidr_v4 || "10.100.0.0/24", state.hub?.tunnel_cidr_v6 || "fd10:100::/64", true);
+    if (state.gateways?.openvpn?.enabled) addProto("openvpn", state.gateways.openvpn.subnet_v4, state.gateways.openvpn.subnet_v6, true);
+    if (state.gateways?.softether?.enabled) addProto("softether", state.gateways.softether.subnet_v4, state.gateways.softether.subnet_v6, true);
+    for (const p of ["strongswan", "ocserv", "headscale", "nebula", "zerotier", "tinc"]) {
+      if (state.protocols?.[p]?.enabled) {
+        const st = this._isRunning(p);
+        addProto(p, state.protocols[p].subnet_v4, state.protocols[p].subnet_v6, st.running);
+      }
+    }
+    return list;
+  }
+
+  /**
+   * Tests real Inter-Protocol Access across all enabled protocols (or a specific pair):
+   *  1. Policy evaluation (inter_protocol.enabled, allow_all, allowed_pairs)
+   *  2. Live kernel iptables / ip6tables VARDNET_XPROTO_FWD rule verification
+   *  3. Kernel IPv4 & IPv6 forwarding sysctl check (/proc/sys/net/ipv4/ip_forward)
+   *  4. Live interface existence (`ip link show`) + `ip route get` lookup
+   *  5. Real ICMP ping probe to destination protocol gateway/target IP
+   */
+  async testInterProtocolAccess(state, { sourceProto = null, destProto = null, targetIp = "" } = {}) {
+    const enabled = this.getEnabledProtocolsInfo(state);
+    const byKey = Object.fromEntries(enabled.map((e) => [e.protocol, e]));
+    const ipCfg = state.inter_protocol || { enabled: true, allow_all: true, allowed_pairs: [] };
+    const pairSet = new Set();
+    for (const [a, b] of ipCfg.allowed_pairs || []) {
+      pairSet.add(`${a}:${b}`);
+      pairSet.add(`${b}:${a}`);
+    }
+
+    const readSysctl = (p) => { try { return fs.readFileSync(p, "utf8").trim() === "1"; } catch { return false; } };
+    const ipForwardV4 = readSysctl("/proc/sys/net/ipv4/ip_forward");
+    const ipForwardV6 = readSysctl("/proc/sys/net/ipv6/conf/all/forwarding");
+
+    const rulesV4 = which("iptables") ? runCmd("iptables", ["-S", "VARDNET_XPROTO_FWD"]).stdout : "";
+    const rulesV6 = which("ip6tables") ? runCmd("ip6tables", ["-S", "VARDNET_XPROTO_FWD"]).stdout : "";
+    const linkOut = which("ip") ? runCmd("ip", ["-o", "link", "show"]).stdout : "";
+
+    const hasIface = (iface) => {
+      if (iface === "ipsec") return Boolean(this._findCharon());
+      if (iface.endsWith("+")) {
+        const pref = iface.slice(0, -1);
+        return linkOut.split(/\r?\n/).some((l) => l.includes(`: ${pref}`));
+      }
+      return linkOut.includes(`: ${iface}:`) || linkOut.includes(`: ${iface}@`);
+    };
+
+    const hasRule = (rulesText, srcIface, dstIface) => {
+      const sMatch = srcIface === "ipsec" ? "--pol ipsec" : `-i ${srcIface}`;
+      const dMatch = dstIface === "ipsec" ? "--pol ipsec" : `-o ${dstIface}`;
+      return rulesText.split(/\r?\n/).some((l) => l.includes(sMatch) && l.includes(dMatch) && l.includes("-j ACCEPT"));
+    };
+
+    const pingOnce = (ip) => new Promise((resolve) => {
+      if (!ip || (!net.isIPv4(ip) && !net.isIPv6(ip))) return resolve({ ok: false, rtt_ms: null });
+      const args = ip.includes(":") ? ["-6", "-c", "1", "-W", "1", ip] : ["-c", "1", "-W", "1", ip];
+      execFile("ping", args, { timeout: 2500 }, (err, stdout) => {
+        const m = String(stdout || "").match(/time=([\d.]+)\s*ms/i);
+        resolve({ ok: !err, rtt_ms: m ? Math.round(Number(m[1]) * 100) / 100 : null });
+      });
+    });
+
+    const routeLookup = (ip) => {
+      if (!ip || (!net.isIPv4(ip) && !net.isIPv6(ip))) return { ok: false, raw: "(no target IP)" };
+      const r = runCmd("ip", [ip.includes(":") ? "-6" : "-4", "route", "get", ip]);
+      return { ok: r.ok, raw: (r.stdout || r.stderr || "").trim().split(/\r?\n/)[0] || "(no route)" };
+    };
+
+    const pairs = [];
+    if (sourceProto && destProto) {
+      if (!byKey[sourceProto] || !byKey[destProto]) {
+        throw Object.assign(new Error(`Both '${sourceProto}' and '${destProto}' must be enabled to test.`), { status: 400 });
+      }
+      pairs.push([byKey[sourceProto], byKey[destProto]]);
+    } else {
+      for (const s of enabled) {
+        for (const d of enabled) {
+          if (s.protocol === d.protocol) continue;
+          pairs.push([s, d]);
+        }
+      }
+    }
+
+    // Probe each unique destination gateway IP ONCE in parallel for fast (<1.5s) full-matrix execution
+    const uniqueProbeIps = [...new Set(pairs.map(([, d]) => String(targetIp || "").trim() || d.gateway_v4).filter(Boolean))];
+    const pingMap = {};
+    const routeMap = {};
+    await Promise.all(
+      uniqueProbeIps.map(async (ip) => {
+        routeMap[ip] = routeLookup(ip);
+        pingMap[ip] = await pingOnce(ip);
+      })
+    );
+
+    const results = [];
+    for (const [s, d] of pairs) {
+      const policyAllowed = Boolean(ipCfg.enabled && (ipCfg.allow_all || pairSet.has(`${s.protocol}:${d.protocol}`)));
+      const fwV4Ok = hasRule(rulesV4, s.interface, d.interface);
+      const fwV6Ok = hasRule(rulesV6, s.interface, d.interface);
+      const srcUp = hasIface(s.interface);
+      const dstUp = hasIface(d.interface);
+      const probeIp = String(targetIp || "").trim() || d.gateway_v4;
+      const route = probeIp ? routeMap[probeIp] || { ok: false, raw: "(no route)" } : { ok: false, raw: "(no target IP)" };
+      const ping = policyAllowed && probeIp ? pingMap[probeIp] || { ok: false, rtt_ms: null } : { ok: false, rtt_ms: null };
+
+      let verdict = "READY";
+      if (!policyAllowed) {
+        verdict = !fwV4Ok && !fwV6Ok ? "BLOCKED" : "FAIL";
+      } else if (ping.ok && (fwV4Ok || !which("iptables"))) {
+        verdict = "PASS";
+      } else if (fwV4Ok && (ipForwardV4 || ipForwardV6)) {
+        verdict = "READY";
+      } else if (!which("iptables")) {
+        verdict = "READY";
+      } else {
+        verdict = "FAIL";
+      }
+
+      results.push({
+        source: s.protocol,
+        dest: d.protocol,
+        source_interface: s.interface,
+        dest_interface: d.interface,
+        target_ip: probeIp || null,
+        policy_allowed: policyAllowed,
+        firewall_v4_rule: fwV4Ok,
+        firewall_v6_rule: fwV6Ok,
+        source_iface_up: srcUp,
+        dest_iface_up: dstUp,
+        kernel_route: route.raw,
+        ping_ok: ping.ok,
+        rtt_ms: ping.rtt_ms,
+        verdict,
+      });
+    }
+
+    return {
+      ok: true,
+      tested_at: new Date().toISOString(),
+      inter_protocol_enabled: Boolean(ipCfg.enabled),
+      allow_all: Boolean(ipCfg.allow_all),
+      ip_forward_v4: ipForwardV4,
+      ip_forward_v6: ipForwardV6,
+      enabled_protocols: enabled,
+      summary: {
+        total_pairs: results.length,
+        pass: results.filter((r) => r.verdict === "PASS").length,
+        ready: results.filter((r) => r.verdict === "READY").length,
+        blocked: results.filter((r) => r.verdict === "BLOCKED").length,
+        fail: results.filter((r) => r.verdict === "FAIL").length,
+      },
+      results,
+    };
   }
 }

@@ -3657,4 +3657,45 @@ document.getElementById("traffic-trace-form")?.addEventListener("submit", async 
   }
 });
 
+// ============================================================================
+// INTER-PROTOCOL ACCESS TESTER (ALL ENABLED PROTOCOLS)
+// ============================================================================
+document.getElementById("btn-xproto-test-all")?.addEventListener("click", async () => {
+  const msg = document.getElementById("xp-msg");
+  const box = document.getElementById("xproto-test-box");
+  const sumEl = document.getElementById("xproto-test-summary");
+  const tbody = document.getElementById("xproto-test-tbody");
+  if (msg) msg.textContent = "TESTE INTER-PROTOKOLL-ZUGRIFF FÜR ALLE AKTIVIERTEN PROTOKOLLE...";
+  try {
+    const res = await api("/api/inter-protocol/test", { method: "POST", body: JSON.stringify({}) });
+    box.classList.remove("hidden");
+    const s = res.summary || {};
+    const names = (res.enabled_protocols || []).map((p) => p.protocol.toUpperCase()).join(", ");
+    sumEl.innerHTML =
+      `<strong>AKTIVIERTE PROTOKOLLE (${(res.enabled_protocols || []).length}):</strong> ${escapeHtml(names)}<br/>` +
+      `<strong>KERNEL IP_FORWARD:</strong> V4=${res.ip_forward_v4 ? "ON" : "OFF"} · V6=${res.ip_forward_v6 ? "ON" : "OFF"} · ` +
+      `<strong>ERGEBNIS:</strong> ${s.pass || 0} PASS · ${s.ready || 0} READY · ${s.blocked || 0} BLOCKED · ${s.fail || 0} FAIL (${s.total_pairs || 0} PAARE)`;
+
+    const vCol = { PASS: "cyan", READY: "cyan", BLOCKED: "amber", FAIL: "alarm" };
+    tbody.innerHTML = (res.results || []).length
+      ? res.results
+          .map(
+            (r) => `
+          <tr>
+            <td class="mono"><strong>${escapeHtml(r.source.toUpperCase())} &rarr; ${escapeHtml(r.dest.toUpperCase())}</strong></td>
+            <td class="mono" style="font-size:10px">${escapeHtml(r.source_interface)} (${r.source_iface_up ? "UP" : "DOWN"}) &rarr; ${escapeHtml(r.dest_interface)} (${r.dest_iface_up ? "UP" : "DOWN"})</td>
+            <td><span class="hud-tag ${r.policy_allowed ? "cyan" : "amber"}">${r.policy_allowed ? "ALLOW" : "DENY"}</span></td>
+            <td class="mono" style="font-size:10px">V4:${r.firewall_v4_rule ? "OK" : "—"} · V6:${r.firewall_v6_rule ? "OK" : "—"}</td>
+            <td class="mono" style="font-size:10px">${r.ping_ok ? `PING OK (${r.rtt_ms ?? "—"}ms)` : escapeHtml(r.kernel_route || "—")}</td>
+            <td><span class="hud-tag ${vCol[r.verdict] || "muted"}">${escapeHtml(r.verdict)}</span></td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="6" class="empty-cell">MINDESTENS 2 PROTOKOLLE AKTIVIEREN, UM INTER-PROTOKOLL-PAARE ZU TESTEN.</td></tr>`;
+    if (msg) msg.textContent = `INTER-PROTOKOLL-TEST ABGESCHLOSSEN (${s.total_pairs || 0} PAARE GEPRÜFT).`;
+  } catch (err) {
+    if (msg) msg.textContent = `FEHLER: ${err.message}`;
+  }
+});
+
 initAuth();

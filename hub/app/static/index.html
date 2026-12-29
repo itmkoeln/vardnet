@@ -1350,9 +1350,30 @@
             </label>
             <div class="full-width form-actions">
               <button type="submit" class="hud-btn primary sm">APPLY INTER-PROTOCOL MATRIX</button>
+              <button type="button" id="btn-xproto-test-all" class="hud-btn ghost sm">TEST ALL ENABLED PROTOCOLS &gt;</button>
               <span id="xp-msg" class="panel-note"></span>
             </div>
           </form>
+
+          <!-- Real Inter-Protocol Access Test Results -->
+          <div id="xproto-test-box" class="hidden" style="margin-top:12px">
+            <div id="xproto-test-summary" class="info-box" style="margin-bottom:8px;font-size:11px"></div>
+            <div class="table-wrap">
+              <table class="hud-table">
+                <thead>
+                  <tr>
+                    <th>PAIR (SRC &rarr; DST)</th>
+                    <th>INTERFACES</th>
+                    <th>POLICY</th>
+                    <th>KERNEL FW (V4 / V6)</th>
+                    <th>KERNEL ROUTE / ICMP</th>
+                    <th>VERDICT</th>
+                  </tr>
+                </thead>
+                <tbody id="xproto-test-tbody"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
 
         <div class="grid-2">
@@ -1504,7 +1525,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.19.0.0 "TONDRA TIGRO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.20.0.0 "UNIKA URSO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

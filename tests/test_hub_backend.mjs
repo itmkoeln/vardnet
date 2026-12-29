@@ -478,3 +478,35 @@ test("15. Spoke-to-Spoke Traffic Tracer via Hub (Same-Hub wg0, Cross-Hub wg-ha, 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("16. Inter-Protocol Access Tester across all enabled protocols (Full Mesh & Selective Pairs)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-xproto-"));
+  try {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    store.updateOpenvpn({ enabled: true });
+    store.updateSoftether({ enabled: true });
+    store.updateProtocol("strongswan", { enabled: true });
+    store.updateProtocol("ocserv", { enabled: true });
+
+    const pm = new MultiProtocolManager(path.join(dir, "proto"), path.join(dir, "logs"));
+    const enabled = pm.getEnabledProtocolsInfo(store.snapshot());
+    assert.equal(enabled.length, 5); // wireguard + openvpn + softether + strongswan + ocserv
+
+    // Full mesh test across all 5 enabled protocols (5 * 4 = 20 directional pairs)
+    const fullRes = await pm.testInterProtocolAccess(store.snapshot());
+    assert.equal(fullRes.ok, true);
+    assert.equal(fullRes.summary.total_pairs, 20);
+    assert.equal(fullRes.results.every((r) => r.policy_allowed === true), true);
+
+    // Selective pairs: allow only wireguard <-> strongswan, block everything else
+    store.updateInterProtocol({ enabled: true, allow_all: false, allowed_pairs: [["wireguard", "strongswan"]] });
+    const selRes = await pm.testInterProtocolAccess(store.snapshot());
+    const wgToSs = selRes.results.find((r) => r.source === "wireguard" && r.dest === "strongswan");
+    const ovToOc = selRes.results.find((r) => r.source === "openvpn" && r.dest === "ocserv");
+    assert.equal(wgToSs.policy_allowed, true);
+    assert.equal(ovToOc.policy_allowed, false);
+    assert.equal(ovToOc.verdict, "BLOCKED");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

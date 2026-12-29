@@ -57,7 +57,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.19.0.0";
+export const CURRENT_VERSION = "2026.20.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -1154,8 +1154,25 @@ async function handleRequest(req, res) {
 
     // Multi-Protocol Engine, Inter-Protocol Matrix & Process Supervisor
     if (m === "GET" && p === "/api/protocols") return sendJson(res, 200, { protocols: protoMgr.status(store.snapshot()), inter_protocol: store.getInterProtocol(), all_protocol_keys: ALL_PROTOCOLS });
-    if (m === "GET" && p === "/api/inter-protocol") return sendJson(res, 200, { config: store.getInterProtocol(), protocols: ALL_PROTOCOLS });
-    if (m === "PUT" && p === "/api/inter-protocol") { requireOp(); const c = store.updateInterProtocol(await readJsonBody(req)); syncWireguard(); return sendJson(res, 200, { config: c, protocols: ALL_PROTOCOLS }); }
+    if (m === "GET" && p === "/api/inter-protocol") return sendJson(res, 200, { config: store.getInterProtocol(), protocols: ALL_PROTOCOLS, enabled_protocols: protoMgr.getEnabledProtocolsInfo(store.snapshot()) });
+    if (m === "PUT" && p === "/api/inter-protocol") {
+      requireOp();
+      const before = store.getInterProtocol();
+      const c = store.updateInterProtocol(await readJsonBody(req));
+      syncWireguard();
+      const changed = diffSettings(before, c);
+      if (Object.keys(changed).length) auditEvent({ actor: session.user, category: "routing", action: "INTER_PROTOCOL_MATRIX_CHANGED", target: "VARDNET_XPROTO_FWD", settings_changed: changed });
+      return sendJson(res, 200, { config: c, protocols: ALL_PROTOCOLS, enabled_protocols: protoMgr.getEnabledProtocolsInfo(store.snapshot()) });
+    }
+    if (m === "POST" && p === "/api/inter-protocol/test") {
+      const b = await readJsonBody(req);
+      const out = await protoMgr.testInterProtocolAccess(store.snapshot(), {
+        sourceProto: b.source_protocol || null,
+        destProto: b.dest_protocol || null,
+        targetIp: b.target_ip || "",
+      });
+      return sendJson(res, 200, out);
+    }
     if (m === "POST" && p === "/api/protocols/headscale/preauth") {
       requireOp();
       const b = await readJsonBody(req);
