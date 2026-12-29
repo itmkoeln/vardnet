@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { runCli } from "../hub/app/cli.mjs";
 import { buildHubExpansionArtifacts, buildSpokeExpansionArtifacts, generateOneTimeSetupKey } from "../hub/app/deploy_generator.mjs";
+import { DnsManager, parseBlocklistText } from "../hub/app/dns_manager.mjs";
 import { LanDeviceManager, expandIpv4CidrHosts, parseIpNeighOutput, parseProcNetArp, probeTcpPort } from "../spoke/app/lan_discovery.mjs";
 import { GatewayManager } from "../hub/app/gateway_manager.mjs";
 import { InstallAndEnvManager, HUB_EDITABLE_ENV_KEYS } from "../hub/app/install_env.mjs";
@@ -509,4 +510,40 @@ test("16. Inter-Protocol Access Tester across all enabled protocols (Full Mesh &
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("17. Split-DNS (dnsmasq) Engine, Auto-MAC Records, Direct IP Host Records, Split-Forwarding & Blocklists", () => {
+  withTmpDir((dir) => {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    const sp = store.createSpoke({ name: "berlin", lan_subnets: ["172.30.10.0/24", "fd00:10::/64"] });
+    const dnsCfg = store.updateDns({
+      enabled: true,
+      local_domain: "vardnet.intern",
+      upstream_servers: ["9.9.9.9", "2606:4700:4700::1111"],
+      push_hub_dns_to_clients: true,
+      split_domains: [{ domain: "berlin.corp", server_ip: "172.30.10.53" }],
+      host_records: [{ hostname: "nas.vardnet.intern", ip: "172.30.10.20" }, { hostname: "erp", ip: "fd00:10::20" }],
+      custom_blocklist: ["ads.tracker.test"],
+      custom_allowlist: ["safe.tracker.test"],
+    });
+    assert.equal(dnsCfg.enabled, true);
+    assert.match(store.getHub().dns, /10\.100\.0\.1/);
+
+    const dm = new DnsManager(path.join(dir, "dns"), path.join(dir, "logs"));
+    const fakeLanCache = { [sp.id]: { devices: [{ mac: "aa:bb:cc:dd:ee:01", label: "Synology NAS", ipv4: ["172.30.10.50"], ipv6: ["fd00:10::50"] }] } };
+    const { conf, records } = dm.renderDnsmasqConf(store.snapshot(), fakeLanCache);
+
+    assert.match(conf, /server=\/berlin\.corp\/172\.30\.10\.53/);
+    assert.match(conf, /server=\/safe\.tracker\.test\/#/);
+    assert.match(conf, /address=\/ads\.tracker\.test\/0\.0\.0\.0/);
+    assert.ok(records.some((r) => r.hostname === "berlin.vardnet.intern" && r.ip === sp.tunnel_ip_v4));
+    assert.ok(records.some((r) => r.hostname === "synology-nas.berlin.vardnet.intern" && r.ip === "172.30.10.50"));
+    assert.ok(records.some((r) => r.hostname === "nas.vardnet.intern" && r.ip === "172.30.10.20"));
+    assert.ok(records.some((r) => r.hostname === "erp.vardnet.intern" && r.ip === "fd00:10::20"));
+
+    const parsed = parseBlocklistText("# comment\n0.0.0.0 doubleclick.net\n127.0.0.1 localhost\n*.malware.bad\n");
+    assert.equal(parsed.has("doubleclick.net"), true);
+    assert.equal(parsed.has("malware.bad"), true);
+    assert.equal(parsed.has("localhost"), false);
+  });
 });

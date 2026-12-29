@@ -7,6 +7,18 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.21.0.0] — *"Vigla Vulpo"* (2026-12-29)
+*Alert Fox — Native Split-DNS (`dnsmasq`), Auto `*.vardnet.intern` Records (Hubs, Spokes & MAC Devices), Direct IP Host Records & Opt-In Ad/Threat Blocklists*
+
+### Added
+- **Native Split-DNS & Ad/Threat-Filter Engine (`hub/app/dns_manager.mjs`, `dnsmasq-base` + `dnsutils` in `hub/Dockerfile`):**
+  - Runs real `dnsmasq` listening on `wg0` and local loopback (never public WAN), synchronized automatically across all HA Hubs via `wg-ha`.
+  - Automatically publishes Dual-Stack `A`/`AAAA` records under `*.vardnet.intern` for Hubs, Spokes, and labeled Spoke LAN MAC devices, plus **direct IPv4/IPv6 custom host records** and **Split-DNS domain forwarding** (`domain=server_ip`).
+  - Opt-in **Ad & Threat Blocklist Presets** (**StevenBlack Unified Hosts**, **OISD Small**, **abuse.ch URLHaus Malware**) with 1-click refresh (`POST /api/dns/blocklists/refresh`), custom blocklist & allowlist overrides, optional 1-click Hub-DNS push to all VPN protocols, and a **Live DNS Query Tester** (`POST /api/dns/query`, supporting hostnames & direct IP reverse `PTR` lookups).
+- **Dedicated Web UI Page (`11 // SPLIT-DNS & FILTER`):** Complete management, blocklist refresh, active records table, and live query tester.
+
+---
+
 ## [2026.20.0.0] — *"Unika Urso"* (2026-12-29)
 *Unique Bear — Live Inter-Protocol Access Tester across All Enabled VPN Protocols*
 

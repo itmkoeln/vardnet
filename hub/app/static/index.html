@@ -110,6 +110,7 @@
         <button class="hud-tab" data-tab="sso">08 // SSO &amp; ACCESS</button>
         <button class="hud-tab" data-tab="security">09 // SECURITY &amp; OPS</button>
         <button class="hud-tab" data-tab="runbook">10 // RUNBOOK</button>
+        <button class="hud-tab" data-tab="dns">11 // SPLIT-DNS &amp; FILTER</button>
       </nav>
 
       <!-- TAB 00: ONE-CLICK-FITS-ALL ASSISTANT -->
@@ -1523,9 +1524,95 @@
           </div>
         </div>
       </section>
+
+      <!-- TAB 11: SPLIT-DNS (DNSMASQ) & AD/THREAT-FILTERING -->
+      <section id="tab-dns" class="tab-panel hidden">
+        <div class="grid-2">
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">NATIVE DNSMASQ // HA-SYNCED VIA WG-HA // IPV4 &amp; IPV6 DUAL-STACK</div>
+                <h2>SPLIT-DNS &amp; AD/THREAT-FILTERING</h2>
+              </div>
+              <span id="dns-status-tag" class="hud-tag muted">DISABLED</span>
+            </div>
+            <form id="dns-form" class="form-grid">
+              <label class="checkbox-row full-width"><input type="checkbox" id="dns-enabled" /><span>ENABLE HUB SPLIT-DNS SERVER (DNSMASQ ON WG0 &amp; GATEWAYS)</span></label>
+              <label class="hud-field"><span>LOCAL DOMAIN</span><input type="text" id="dns-local-domain" value="vardnet.intern" /></label>
+              <label class="hud-field"><span>UPSTREAM DNS (CSV IPV4/IPV6)</span><input type="text" id="dns-upstreams" value="9.9.9.9, 1.1.1.1, 2606:4700:4700::1111" /></label>
+              <label class="checkbox-row"><input type="checkbox" id="dns-auto-spokes" checked /><span>AUTO *.VARDNET.INTERN FÜR HUBS &amp; SPOKES</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="dns-auto-macs" checked /><span>AUTO RECORDS FÜR BENANNTE SPOKE-LAN-MACS</span></label>
+              <label class="checkbox-row full-width"><input type="checkbox" id="dns-push-clients" /><span>HUB-DNS AUTOMATISCH AN ALLE VPN-PROTOKOLLE PUSHEN (WG / OPENVPN / IKEV2 / OCSERV / SOFTETHER)</span></label>
+
+              <div class="full-width" style="border-top:1px solid #1E3557;padding-top:10px">
+                <div class="kpi-label" style="margin-bottom:6px">OPT-IN AD / THREAT BLOCKLIST PRESETS</div>
+                <label class="checkbox-row"><input type="checkbox" class="dns-preset-cb" value="stevenblack" /><span>StevenBlack Unified Hosts (Ads + Malware)</span></label>
+                <label class="checkbox-row"><input type="checkbox" class="dns-preset-cb" value="oisd_small" /><span>OISD Small (Ads &amp; Trackers)</span></label>
+                <label class="checkbox-row"><input type="checkbox" class="dns-preset-cb" value="urlhaus_malware" /><span>abuse.ch URLHaus Malware Domains</span></label>
+              </div>
+
+              <label class="hud-field full-width">
+                <span>SPLIT-DNS FORWARDING (EIN PRO ZEILE: domain=server_ip — Z.B. berlin.corp=172.30.10.53)</span>
+                <textarea id="dns-split-domains" class="code-box" style="min-height:60px" placeholder="berlin.corp=172.30.10.53&#10;fritz.box=192.168.178.1"></textarea>
+              </label>
+              <label class="hud-field full-width">
+                <span>DIREKTE HOST / IP RECORDS (EIN PRO ZEILE: hostname=ip — IPV4 ODER IPV6)</span>
+                <textarea id="dns-host-records" class="code-box" style="min-height:60px" placeholder="nas.vardnet.intern=172.30.10.20&#10;erp.vardnet.intern=fd00:10::20"></textarea>
+              </label>
+              <label class="hud-field">
+                <span>CUSTOM BLOCKLIST (KOMMA-GETRENNT)</span>
+                <input type="text" id="dns-custom-block" placeholder="ads.example.com, tracker.test" />
+              </label>
+              <label class="hud-field">
+                <span>CUSTOM ALLOWLIST (ÜBERSCHREIBT BLOCKLIST)</span>
+                <input type="text" id="dns-custom-allow" placeholder="safe.example.com" />
+              </label>
+              <div class="full-width form-actions">
+                <button type="submit" class="hud-btn primary sm">SAVE &amp; APPLY SPLIT-DNS</button>
+                <button type="button" id="btn-dns-refresh-lists" class="hud-btn ghost sm">UPDATE BLOCKLISTS NOW</button>
+                <span id="dns-msg" class="panel-note"></span>
+              </div>
+            </form>
+          </div>
+
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">LIVE RESOLVER PROBE // HOSTNAMES &amp; DIRECT IP REVERSE PTR</div>
+                <h2>LIVE DNS QUERY TESTER</h2>
+              </div>
+              <span id="dns-blocked-tag" class="hud-tag cyan">0 BLOCKED</span>
+            </div>
+            <form id="dns-query-form" class="form-grid" style="margin-bottom:10px">
+              <label class="hud-field"><span>HOSTNAME ODER DIREKTE IP</span><input type="text" id="dns-q-name" placeholder="hub.vardnet.intern oder 10.100.0.1" required /></label>
+              <label class="hud-field">
+                <span>RECORD TYPE</span>
+                <select id="dns-q-type"><option value="A">A (IPv4)</option><option value="AAAA">AAAA (IPv6)</option><option value="PTR">PTR (Reverse IP)</option><option value="MX">MX</option><option value="TXT">TXT</option></select>
+              </label>
+              <label class="hud-field full-width"><span>CUSTOM DNS SERVER IP (OPTIONAL, LEER = HUB DNSMASQ)</span><input type="text" id="dns-q-server" placeholder="z.B. 172.30.10.53 oder 127.0.0.1" /></label>
+              <div class="full-width form-actions">
+                <button type="submit" class="hud-btn primary sm">EXECUTE DNS QUERY &gt;</button>
+              </div>
+            </form>
+            <pre id="dns-query-out" class="code-box" style="min-height:70px;margin-bottom:12px">READY FOR LIVE DNS / IP LOOKUP.</pre>
+
+            <div class="panel-eyebrow" style="margin-bottom:6px">AKTIVE INTERNE HOST-RECORDS (HUBS · SPOKES · BENANNTE MACS · CUSTOM IPS)</div>
+            <div class="table-wrap" style="max-height:260px;overflow-y:auto">
+              <table class="hud-table">
+                <thead><tr><th>HOSTNAME</th><th>TYPE</th><th>IP ADDRESS</th><th>SOURCE</th></tr></thead>
+                <tbody id="dns-records-tbody"><tr><td colspan="4" class="empty-cell">LOADING DNS RECORDS...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.20.0.0 "UNIKA URSO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.21.0.0 "VIGLA VULPO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

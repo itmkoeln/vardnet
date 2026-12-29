@@ -153,6 +153,7 @@ VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.15.0.0`). 
 | `2026.18.0.0` | ***Saĝa Strigo*** | 2026-12-29 | Wise Owl — Hardware-Realistic Enterprise 1U Switches in Both 2D Radar & 3D Isometric Rack Views |
 | `2026.19.0.0` | ***Tondra Tigro*** | 2026-12-29 | Thunderous Tiger — Live Spoke-to-Spoke Traffic Tracer via Hub (Hop-by-Hop Path, Kernel Routes, E2E TTL Trace & Live `wg0`/`wg-ha` `tcpdump`) |
 | `2026.20.0.0` | ***Unika Urso*** | 2026-12-29 | Unique Bear — Live Inter-Protocol Access Tester across All Enabled VPN Protocols |
+| `2026.21.0.0` | ***Vigla Vulpo*** | 2026-12-29 |  |
 <!-- MILESTONES:END -->
 
 ---

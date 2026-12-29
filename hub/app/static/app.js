@@ -3698,4 +3698,115 @@ document.getElementById("btn-xproto-test-all")?.addEventListener("click", async 
   }
 });
 
+// ============================================================================
+// TAB 11: SPLIT-DNS (DNSMASQ) & AD/THREAT-FILTERING
+// ============================================================================
+async function loadDnsPanel() {
+  try {
+    const d = await api("/api/dns");
+    const tag = document.getElementById("dns-status-tag");
+    if (tag) {
+      tag.textContent = !d.enabled ? "DISABLED" : d.running ? `LIVE (PID ${d.pid})` : d.installed ? "ENABLED" : "NOT INSTALLED";
+      tag.className = `hud-tag ${d.running ? "cyan" : d.enabled ? "amber" : "muted"}`;
+    }
+    const bTag = document.getElementById("dns-blocked-tag");
+    if (bTag) bTag.textContent = `${(d.blocked_domain_count || 0).toLocaleString()} BLOCKED`;
+
+    if (document.activeElement?.closest("#dns-form") === null) {
+      document.getElementById("dns-enabled").checked = Boolean(d.enabled);
+      document.getElementById("dns-local-domain").value = d.local_domain || "vardnet.intern";
+      document.getElementById("dns-upstreams").value = (d.upstream_servers || []).join(", ");
+      document.getElementById("dns-auto-spokes").checked = d.auto_spoke_records !== false;
+      document.getElementById("dns-auto-macs").checked = d.auto_mac_records !== false;
+      document.getElementById("dns-push-clients").checked = Boolean(d.push_hub_dns_to_clients);
+      const pSet = new Set(d.blocklist_presets || []);
+      document.querySelectorAll(".dns-preset-cb").forEach((cb) => { cb.checked = pSet.has(cb.value); });
+      document.getElementById("dns-split-domains").value = (d.split_domains || []).map((r) => `${r.domain}=${r.server_ip}`).join("\n");
+      document.getElementById("dns-host-records").value = (d.host_records || []).map((r) => `${r.hostname}=${r.ip}`).join("\n");
+      document.getElementById("dns-custom-block").value = (d.custom_blocklist || []).join(", ");
+      document.getElementById("dns-custom-allow").value = (d.custom_allowlist || []).join(", ");
+    }
+
+    const tb = document.getElementById("dns-records-tbody");
+    if (tb) {
+      const recs = d.generated_records || [];
+      tb.innerHTML = recs.length
+        ? recs.map((r) => `<tr><td class="mono"><strong>${escapeHtml(r.hostname)}</strong></td><td><span class="hud-tag cyan">${escapeHtml(r.family)}</span></td><td class="mono">${escapeHtml(r.ip)}</td><td class="mono" style="font-size:10px">${escapeHtml(r.source)}</td></tr>`).join("")
+        : `<tr><td colspan="4" class="empty-cell">NO INTERNAL DNS RECORDS YET.</td></tr>`;
+    }
+  } catch (err) {
+    console.warn("DNS panel load error:", err);
+  }
+}
+
+document.querySelector('.hud-tab[data-tab="dns"]')?.addEventListener("click", loadDnsPanel);
+
+document.getElementById("dns-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("dns-msg");
+  msg.textContent = "SPEICHERE & STARTE DNSMASQ...";
+  try {
+    const parsePairs = (txt, k1, k2) =>
+      txt.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
+        const [a, b] = l.split("=").map((x) => (x || "").trim());
+        return a && b ? { [k1]: a, [k2]: b } : null;
+      }).filter(Boolean);
+    const presets = [...document.querySelectorAll(".dns-preset-cb:checked")].map((cb) => cb.value);
+    await api("/api/dns", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: document.getElementById("dns-enabled").checked,
+        local_domain: document.getElementById("dns-local-domain").value.trim() || "vardnet.intern",
+        upstream_servers: document.getElementById("dns-upstreams").value.split(",").map((s) => s.trim()).filter(Boolean),
+        auto_spoke_records: document.getElementById("dns-auto-spokes").checked,
+        auto_mac_records: document.getElementById("dns-auto-macs").checked,
+        push_hub_dns_to_clients: document.getElementById("dns-push-clients").checked,
+        blocklist_presets: presets,
+        split_domains: parsePairs(document.getElementById("dns-split-domains").value, "domain", "server_ip"),
+        host_records: parsePairs(document.getElementById("dns-host-records").value, "hostname", "ip"),
+        custom_blocklist: document.getElementById("dns-custom-block").value.split(",").map((s) => s.trim()).filter(Boolean),
+        custom_allowlist: document.getElementById("dns-custom-allow").value.split(",").map((s) => s.trim()).filter(Boolean),
+      }),
+    });
+    msg.textContent = "SPLIT-DNS KONFIGURATION AKTIV & VIA WG-HA SYNCHRONISIERT.";
+    await loadDnsPanel();
+  } catch (err) {
+    msg.textContent = `FEHLER: ${err.message}`;
+  }
+});
+
+document.getElementById("btn-dns-refresh-lists")?.addEventListener("click", async () => {
+  const msg = document.getElementById("dns-msg");
+  msg.textContent = "LADE BLOCKLIST-PRESETS HERUNTER...";
+  try {
+    const r = await api("/api/dns/blocklists/refresh", { method: "POST", body: JSON.stringify({}) });
+    msg.textContent = `BLOCKLISTS AKTUALISIERT: ${(r.blocked_domain_count || 0).toLocaleString()} DOMAINS GESPERRT.`;
+    await loadDnsPanel();
+  } catch (err) {
+    msg.textContent = `FEHLER: ${err.message}`;
+  }
+});
+
+document.getElementById("dns-query-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const out = document.getElementById("dns-query-out");
+  out.textContent = "QUERYING DNS...";
+  try {
+    const r = await api("/api/dns/query", {
+      method: "POST",
+      body: JSON.stringify({
+        query: document.getElementById("dns-q-name").value.trim(),
+        record_type: document.getElementById("dns-q-type").value,
+        server_ip: document.getElementById("dns-q-server").value.trim() || undefined,
+      }),
+    });
+    out.textContent =
+      `QUERY  : ${r.query} (${r.type}) @ ${r.server}\n` +
+      `STATUS : ${r.blocked ? "BLOCKED (AD/THREAT FILTER)" : r.ok ? "RESOLVED" : "NO ANSWER / ERROR"} · RTT: ${r.rtt_ms} ms\n` +
+      `ANSWERS: ${(r.answers || []).join(", ") || r.error || "(none)"}`;
+  } catch (err) {
+    out.textContent = `ERR: ${err.message}`;
+  }
+});
+
 initAuth();

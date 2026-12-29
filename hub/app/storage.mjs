@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { defaultDnsConfig } from "./dns_manager.mjs";
 import { cidrContainsIp, cidrsOverlap, classifyCidr, normalizeCidrs, nthHost, parseCidr } from "./ip_utils.mjs";
 import { hashPassword, safeEqual } from "./sso_manager.mjs";
 
@@ -178,6 +179,7 @@ export class StateStore {
       sso: this._defaultSso(),
       monitoring: this._defaultMonitoring(),
       speedtest: this._defaultSpeedtest(),
+      dns: defaultDnsConfig(),
       managed_routes_v4: [],
       managed_routes_v6: [],
     };
@@ -203,6 +205,7 @@ export class StateStore {
     ensure("sso", () => this._defaultSso());
     ensure("monitoring", () => this._defaultMonitoring());
     ensure("speedtest", () => this._defaultSpeedtest());
+    ensure("dns", () => defaultDnsConfig());
     ensure("managed_routes_v4", () => []);
     ensure("managed_routes_v6", () => []);
     for (const u of this._state.sso.users || []) {
@@ -952,6 +955,47 @@ export class StateStore {
     this._bumpRevision();
     this._save();
     return clone(s);
+  }
+
+  getDns() {
+    return clone(this._state.dns || defaultDnsConfig());
+  }
+
+  updateDns(u = {}) {
+    const cur = (this._state.dns ||= defaultDnsConfig());
+    if (u.enabled !== undefined) cur.enabled = Boolean(u.enabled);
+    if (u.listen_port !== undefined) cur.listen_port = Math.max(1, Math.min(Number(u.listen_port) || 53, 65535));
+    if (u.local_domain !== undefined) cur.local_domain = String(u.local_domain || "vardnet.intern").trim().toLowerCase() || "vardnet.intern";
+    if (Array.isArray(u.upstream_servers)) cur.upstream_servers = u.upstream_servers.map((s) => String(s).trim()).filter(Boolean);
+    if (u.auto_spoke_records !== undefined) cur.auto_spoke_records = Boolean(u.auto_spoke_records);
+    if (u.auto_mac_records !== undefined) cur.auto_mac_records = Boolean(u.auto_mac_records);
+    if (u.push_hub_dns_to_clients !== undefined) cur.push_hub_dns_to_clients = Boolean(u.push_hub_dns_to_clients);
+    if (Array.isArray(u.split_domains)) {
+      cur.split_domains = u.split_domains
+        .map((r) => ({ domain: String(r.domain || "").trim().toLowerCase(), server_ip: String(r.server_ip || "").trim() }))
+        .filter((r) => r.domain && r.server_ip);
+    }
+    if (Array.isArray(u.host_records)) {
+      cur.host_records = u.host_records
+        .map((r) => ({ hostname: String(r.hostname || "").trim().toLowerCase(), ip: String(r.ip || "").trim() }))
+        .filter((r) => r.hostname && r.ip);
+    }
+    if (Array.isArray(u.blocklist_presets)) cur.blocklist_presets = u.blocklist_presets.map((p) => String(p).trim()).filter(Boolean);
+    if (Array.isArray(u.custom_blocklist)) cur.custom_blocklist = u.custom_blocklist.map((d) => String(d).trim().toLowerCase()).filter(Boolean);
+    if (Array.isArray(u.custom_allowlist)) cur.custom_allowlist = u.custom_allowlist.map((d) => String(d).trim().toLowerCase()).filter(Boolean);
+    if (u.auto_refresh_daily !== undefined) cur.auto_refresh_daily = Boolean(u.auto_refresh_daily);
+    if (u.last_blocklist_refresh !== undefined) cur.last_blocklist_refresh = u.last_blocklist_refresh;
+    if (u.blocked_domain_count !== undefined) cur.blocked_domain_count = Number(u.blocked_domain_count) || 0;
+    if (cur.push_hub_dns_to_clients && cur.enabled) {
+      const hubDns = [this._state.hub?.tunnel_ip_v4, this._state.hub?.tunnel_ip_v6].filter(Boolean).join(", ");
+      if (hubDns) {
+        this._state.hub.dns = hubDns;
+        this._state.roaming_defaults.default_dns = hubDns;
+      }
+    }
+    this._bumpRevision();
+    this._save();
+    return clone(cur);
   }
 
   importBundle(bundle, opts = {}) {

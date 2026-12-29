@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { buildHubExpansionArtifacts, buildSpokeExpansionArtifacts } from "./deploy_generator.mjs";
+import { DnsManager } from "./dns_manager.mjs";
 import { GatewayManager } from "./gateway_manager.mjs";
 import { HAManager } from "./ha_manager.mjs";
 import { HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager } from "./install_env.mjs";
@@ -57,7 +58,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.20.0.0";
+export const CURRENT_VERSION = "2026.21.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -72,6 +73,7 @@ const store = new StateStore(DATA_PATH, generateKeypair, generatePsk);
 const wgMgr = new WireGuardManager(WG_CONFIG_DIR);
 const gwMgr = new GatewayManager(path.join(DATA_DIR, "gateways"));
 const protoMgr = new MultiProtocolManager(path.join(DATA_DIR, "protocols"), path.join(DATA_DIR, "logs"));
+const dnsMgr = new DnsManager(path.join(DATA_DIR, "dns"), path.join(DATA_DIR, "logs"));
 const ssoMgr = new SSOTokenManager();
 const tcpRelay = new HubTCPObfuscationServer();
 const auditMgr = new AuditLogManager(path.join(DATA_DIR, "audit.jsonl"), process.env.HA_NODE_ID || "hub-1");
@@ -170,6 +172,7 @@ function syncWireguard(activate = null) {
   store.setManagedRoutes(actV4, actV6);
   gwMgr.applyGateways(snap, shouldActivate, haMgr.status());
   protoMgr.applyAll(snap, shouldActivate);
+  dnsMgr.apply(snap, shouldActivate, readSpokeLanCache());
 }
 
 function fireWebhooksBg(eventType, title, message, severity = "info", metadata = {}) {
@@ -1172,6 +1175,49 @@ async function handleRequest(req, res) {
         targetIp: b.target_ip || "",
       });
       return sendJson(res, 200, out);
+    }
+
+    // Split-DNS (dnsmasq) & Ad/Threat-Filtering (HA-synced via wg-ha)
+    if (m === "GET" && p === "/api/dns") {
+      const snap = store.snapshot();
+      const cache = readSpokeLanCache();
+      return sendJson(res, 200, {
+        ...dnsMgr.status(snap),
+        generated_records: dnsMgr.buildHostRecords(snap, cache),
+      });
+    }
+    if (m === "PUT" && p === "/api/dns") {
+      requireOp(); requireQuorum();
+      const before = store.getDns();
+      const updated = store.updateDns(await readJsonBody(req));
+      const snap = store.snapshot();
+      const cache = readSpokeLanCache();
+      dnsMgr.apply(snap, haMgr.isActive, cache);
+      if (updated.push_hub_dns_to_clients) syncWireguard();
+      const changed = diffSettings(before, updated);
+      if (Object.keys(changed).length) {
+        auditEvent({ actor: session.user, category: "config", action: "DNS_SETTINGS_CHANGED", target: "dnsmasq", settings_changed: changed });
+      }
+      return sendJson(res, 200, { ...dnsMgr.status(store.snapshot()), generated_records: dnsMgr.buildHostRecords(store.snapshot(), cache) });
+    }
+    if (m === "POST" && p === "/api/dns/blocklists/refresh") {
+      requireOp(); requireQuorum();
+      const resRef = await dnsMgr.refreshBlocklists(store.snapshot());
+      store.updateDns({ last_blocklist_refresh: resRef.refreshed_at, blocked_domain_count: resRef.blocked_domain_count });
+      dnsMgr.apply(store.snapshot(), haMgr.isActive, readSpokeLanCache());
+      auditEvent({ actor: session.user, category: "security", action: "DNS_BLOCKLISTS_REFRESHED", target: "dnsmasq", detail: { blocked_domain_count: resRef.blocked_domain_count, fetched: resRef.fetched } });
+      return sendJson(res, 200, resRef);
+    }
+    if (m === "POST" && p === "/api/dns/query") {
+      const b = await readJsonBody(req);
+      const cfg = store.getDns();
+      const resQ = await dnsMgr.testQuery({
+        query: b.query,
+        recordType: b.record_type || "A",
+        serverIp: b.server_ip || (dnsMgr.isRunning() ? "127.0.0.1" : (cfg.upstream_servers?.[0] || "9.9.9.9")),
+        port: dnsMgr.isRunning() && !b.server_ip ? Number(cfg.listen_port || 53) : 53,
+      });
+      return sendJson(res, 200, resQ);
     }
     if (m === "POST" && p === "/api/protocols/headscale/preauth") {
       requireOp();
