@@ -40,9 +40,16 @@ http {
         ssl_protocols TLSv1.3;
         ssl_prefer_server_ciphers off;
         ssl_ecdh_curve ${PQC_TLS_GROUPS};
+        ssl_session_timeout 10m;
+        ssl_session_cache shared:SSL:10m;
+        ssl_session_tickets off;
 
         add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
         add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=()" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self'" always;
         add_header X-PQC-Policy "${PQC_MODE}" always;
         add_header X-PQC-Cert-Algo "${PQC_CERT_ALGO}" always;
         add_header X-TLS-Negotiated-Group "$ssl_curve" always;

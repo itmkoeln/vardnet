@@ -7,6 +7,23 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.24.0.0] — *"Blua Baleno"* (2026-12-29)
+*Blue Whale — Production Hardening, Full Audit Remediation (All 9 Findings Closed), Spoke UI/Backend Parity & Automated E2E Verification*
+
+### Security & Hardening (All 9 Code-Audit Findings Closed)
+- **H1 — Complete Spoke Backend ↔ Spoke UI API Parity (`spoke/app/server.mjs`):** Restored full `/api/status` shape and all Spoke UI endpoints (`PUT /api/settings`, `GET/PUT /api/env`, `GET/POST/PUT/DELETE /api/direct-links`, `PUT /api/obfs`, `PUT /api/sso`, `GET/POST /api/config/export|import`, Spoke OpenVPN & SoftEther gateways).
+- **H2 — Strict Request Body Limits (`HTTP 413`):** Enforced 2 MiB max JSON body cap in `hub/app/server.mjs` & `spoke/app/server.mjs` to prevent memory exhaustion DoS.
+- **H3 — Configurable Sliding-Window Login/Setup Rate-Limiter (`AuthRateLimiter`, `HTTP 429`):** Default `10 attempts / 15 min` per client IP (`AUTH_RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_WINDOW_MIN`) with `Retry-After`, Change Audit Log `AUTH_RATE_LIMITED`, and `"auth"` Webhook alerts.
+- **H4 — Spoke Web UI XSS Escaping (`spoke/app/static/app.js`):** Added `escapeHtml()` across Spoke UI rendering.
+- **M1 — `Secure` Session Cookie Attribute:** Added conditional `; Secure` flag over HTTPS (`X-Forwarded-Proto: https`) on Hub & Spoke session cookies.
+- **M2 — Strict Nginx Security Headers:** Added `Content-Security-Policy` & `Permissions-Policy` to Hub & Spoke Nginx templates plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `ssl_session_tickets off` on Spoke Nginx.
+- **M3 — Atomic Custom PEM Cert/Key Cryptographic Validation (`hub/app/pqc_manager.mjs`):** Verifies `openssl x509 -pubkey` == `openssl pkey -pubout` in temp files before atomically replacing live certs.
+- **M4 — Clean `.dockerignore` & Legacy `__pycache__` Cleanup:** Removed all stale Python `.pyc` artifacts and added `.dockerignore`.
+- **M5 — Cryptographic Random Fallback for `HA_SYNC_TOKEN` (`hub/app/ha_manager.mjs`):** Replaced static fallback with 192-bit random hex token.
+- **Automated Production E2E Verification (`scripts/test-e2e-full.sh` & `scripts/test-e2e-full.ps1`):** Verifies PQC TLS 1.3 `/healthz`, all Security Headers, Auth enforcement, and installed native VPN/DNS/FRR/QoS binaries with Markdown report output.
+
+---
+
 ## [2026.23.0.0] — *"Arda Alko"* (2026-12-29)
 *Fiery Elk — Complete Dual-Stack FRRouting (`zebra`, `bgpd`, `ospfd`, `ospf6d`, `bfdd`) on Hub & Spoke, Prefix-List Leak Guard, Live `vtysh` & Router Peer Export*
 

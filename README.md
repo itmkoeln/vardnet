@@ -156,6 +156,7 @@ VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.15.0.0`). 
 | `2026.21.0.0` | ***Vigla Vulpo*** | 2026-12-29 |  |
 | `2026.22.0.0` | ***Zorga Zebro*** | 2026-12-29 | Careful Zebra — Live Traffic SVG Graphs, Time-Series History Collector & Linux Kernel `tc`/HTB QoS Bandwidth Shaping |
 | `2026.23.0.0` | ***Arda Alko*** | 2026-12-29 | Fiery Elk — Complete Dual-Stack FRRouting (`zebra`, `bgpd`, `ospfd`, `ospf6d`, `bfdd`) on Hub & Spoke, Prefix-List Leak Guard, Live `vtysh` & Router Peer Export |
+| `2026.24.0.0` | ***Blua Baleno*** | 2026-12-29 | Blue Whale — Production Hardening, Full Audit Remediation (All 9 Findings Closed), Spoke UI/Backend Parity & Automated E2E Verification |
 <!-- MILESTONES:END -->
 
 ---

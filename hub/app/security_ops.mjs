@@ -584,3 +584,41 @@ export async function sendWebhookAlert(webhook, opts) {
     return { id: webhook.id, name: webhook.name, provider: webhook.provider, ok: false, error: String(err?.message || err) };
   }
 }
+
+// =============================================================================
+// 6. Configurable Sliding-Window Auth Rate-Limiter (Login & Setup Brute-Force Protection)
+// =============================================================================
+export class AuthRateLimiter {
+  constructor({ maxAttempts = 10, windowMs = 15 * 60 * 1000 } = {}) {
+    this.maxAttempts = Math.max(1, Number(maxAttempts) || 10);
+    this.windowMs = Math.max(1000, Number(windowMs) || 15 * 60 * 1000);
+    this._buckets = new Map();
+  }
+
+  _prune(key, now = Date.now()) {
+    const arr = (this._buckets.get(key) || []).filter((t) => now - t < this.windowMs);
+    if (arr.length) this._buckets.set(key, arr);
+    else this._buckets.delete(key);
+    return arr;
+  }
+
+  check(key, now = Date.now()) {
+    const arr = this._prune(key, now);
+    if (arr.length >= this.maxAttempts) {
+      const retryAfterSec = Math.max(1, Math.ceil((arr[0] + this.windowMs - now) / 1000));
+      return { allowed: false, remaining: 0, retryAfterSec };
+    }
+    return { allowed: true, remaining: this.maxAttempts - arr.length, retryAfterSec: 0 };
+  }
+
+  recordFailure(key, now = Date.now()) {
+    const arr = this._prune(key, now);
+    arr.push(now);
+    this._buckets.set(key, arr);
+    return this.check(key, now);
+  }
+
+  reset(key) {
+    this._buckets.delete(key);
+  }
+}

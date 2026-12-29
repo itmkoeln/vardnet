@@ -81,7 +81,7 @@ export function applyPqcSettings({ mode = null, certAlgo = null } = {}) {
   return getCurrentPqcConfig();
 }
 
-export function installCustomCert(certPem, keyPem, caChainPem = "") {
+export function installCustomCert(certPem, keyPem, caChainPem = "", certDir = "/data/certs") {
   const c = String(certPem || "").trim();
   const k = String(keyPem || "").trim();
   if (!c.includes("BEGIN CERTIFICATE") || !c.includes("END CERTIFICATE")) {
@@ -90,11 +90,25 @@ export function installCustomCert(certPem, keyPem, caChainPem = "") {
   if (!k.includes("PRIVATE KEY")) {
     throw new Error("Invalid private key PEM: missing PRIVATE KEY block.");
   }
-  const certDir = "/data/certs";
   fs.mkdirSync(certDir, { recursive: true });
+  const tmpCert = path.join(certDir, `.server.crt.tmp.${process.pid}`);
+  const tmpKey = path.join(certDir, `.server.key.tmp.${process.pid}`);
   const fullCert = caChainPem && caChainPem.trim() ? `${c}\n${caChainPem.trim()}\n` : `${c}\n`;
-  fs.writeFileSync(path.join(certDir, "server.crt"), fullCert, "utf8");
-  fs.writeFileSync(path.join(certDir, "server.key"), `${k}\n`, { mode: 0o600 });
+  try {
+    fs.writeFileSync(tmpCert, fullCert, "utf8");
+    fs.writeFileSync(tmpKey, `${k}\n`, { mode: 0o600 });
+    const openssl = findOpenssl();
+    const pubFromCert = runCmd(openssl, ["x509", "-in", tmpCert, "-pubkey", "-noout"]);
+    const pubFromKey = runCmd(openssl, ["pkey", "-in", tmpKey, "-pubout"]);
+    if (!pubFromCert.ok || !pubFromKey.ok || pubFromCert.stdout.trim() !== pubFromKey.stdout.trim()) {
+      throw new Error("Certificate and Private Key do not match cryptographically.");
+    }
+    fs.renameSync(tmpCert, path.join(certDir, "server.crt"));
+    fs.renameSync(tmpKey, path.join(certDir, "server.key"));
+  } finally {
+    try { if (fs.existsSync(tmpCert)) fs.unlinkSync(tmpCert); } catch { /* ignore */ }
+    try { if (fs.existsSync(tmpKey)) fs.unlinkSync(tmpKey); } catch { /* ignore */ }
+  }
   process.env.PQC_CERT_ALGO = "custom-pem";
   renderAndReloadNginx(process.env.PQC_MODE || "pqc-full", "custom-pem", process.env.PQC_TLS_GROUPS || KEM_PROFILES["pqc-full"]);
   return getCurrentPqcConfig();

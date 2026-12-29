@@ -11,12 +11,15 @@ import { DnsManager, parseBlocklistText } from "../hub/app/dns_manager.mjs";
 import { FrrManager } from "../hub/app/frr_manager.mjs";
 import { LanDeviceManager, expandIpv4CidrHosts, parseIpNeighOutput, parseProcNetArp, probeTcpPort } from "../spoke/app/lan_discovery.mjs";
 import { GatewayManager } from "../hub/app/gateway_manager.mjs";
+import { HAManager } from "../hub/app/ha_manager.mjs";
 import { InstallAndEnvManager, HUB_EDITABLE_ENV_KEYS } from "../hub/app/install_env.mjs";
 import { classifyCidr } from "../hub/app/ip_utils.mjs";
+import { installCustomCert } from "../hub/app/pqc_manager.mjs";
 import { MultiProtocolManager } from "../hub/app/protocols_manager.mjs";
 import { QosTrafficManager } from "../hub/app/qos_traffic_manager.mjs";
 import {
   AuditLogManager,
+  AuthRateLimiter,
   buildOtpAuthUri,
   computeKeyAgeDays,
   consumeRecoveryCode,
@@ -621,4 +624,28 @@ test("19. FRRouting Dual-Stack (BGP + OSPF + OSPF6 + BFD), Prefix-List Leak Guar
       assert.ok(exp.content.includes("65100"));
     }
   });
+});
+
+test("20. Production Hardening (AuthRateLimiter, Atomic Custom Cert Validation & Cryptographic HA_SYNC_TOKEN)", () => {
+  const rl = new AuthRateLimiter({ maxAttempts: 3, windowMs: 60000 });
+  assert.equal(rl.check("198.51.100.10").allowed, true);
+  rl.recordFailure("198.51.100.10");
+  rl.recordFailure("198.51.100.10");
+  const blocked = rl.recordFailure("198.51.100.10");
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.retryAfterSec >= 1);
+  rl.reset("198.51.100.10");
+  assert.equal(rl.check("198.51.100.10").allowed, true);
+
+  withTmpDir((dir) => {
+    assert.throws(() =>
+      installCustomCert("-----BEGIN CERTIFICATE-----\nINVALID\n-----END CERTIFICATE-----", "-----BEGIN PRIVATE KEY-----\nINVALID\n-----END PRIVATE KEY-----", "", dir)
+    );
+    assert.equal(fs.existsSync(path.join(dir, "server.crt")), false);
+  });
+
+  delete process.env.HA_SYNC_TOKEN;
+  const ha = new HAManager({ getStateFn: () => ({}), applySyncFn: () => {} });
+  assert.ok(ha.sharedToken.length >= 48);
+  assert.notEqual(ha.sharedToken, "change-me-ha-token");
 });

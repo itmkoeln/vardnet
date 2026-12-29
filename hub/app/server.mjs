@@ -19,6 +19,7 @@ import { ALL_PROTOCOLS, MultiProtocolManager } from "./protocols_manager.mjs";
 import { QosTrafficManager } from "./qos_traffic_manager.mjs";
 import {
   AuditLogManager,
+  AuthRateLimiter,
   buildOtpAuthUri,
   computeKeyAgeDays,
   consumeRecoveryCode,
@@ -60,7 +61,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.23.0.0";
+export const CURRENT_VERSION = "2026.24.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -85,6 +86,10 @@ const qosMgr = new QosTrafficManager({
 const ssoMgr = new SSOTokenManager();
 const tcpRelay = new HubTCPObfuscationServer();
 const auditMgr = new AuditLogManager(path.join(DATA_DIR, "audit.jsonl"), process.env.HA_NODE_ID || "hub-1");
+const authLimiter = new AuthRateLimiter({
+  maxAttempts: Number(process.env.AUTH_RATE_LIMIT_MAX || "10"),
+  windowMs: Number(process.env.AUTH_RATE_LIMIT_WINDOW_MIN || "15") * 60 * 1000,
+});
 
 let QRCode = null;
 try {
@@ -269,9 +274,15 @@ function parseCookies(req) {
   return out;
 }
 
-function setSessionCookie(res, user, role) {
+function setSessionCookie(res, user, role, req = null) {
   const tok = signSessionCookie(SESSION_SECRET, { user, role });
-  res.setHeader("Set-Cookie", `${SESSION_COOKIE}=${encodeURIComponent(tok)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_MAX_AGE}`);
+  const isHttps = String(req?.headers?.["x-forwarded-proto"] || "").toLowerCase() === "https";
+  const secureFlag = isHttps ? "; Secure" : "";
+  res.setHeader("Set-Cookie", `${SESSION_COOKIE}=${encodeURIComponent(tok)}; HttpOnly; Path=/; SameSite=Lax${secureFlag}; Max-Age=${SESSION_MAX_AGE}`);
+}
+
+function getClientIp(req) {
+  return String(req.headers["x-real-ip"] || req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
 }
 
 function getSession(req) {
@@ -285,9 +296,16 @@ function getSession(req) {
   }
 }
 
-async function readJsonBody(req) {
+async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   const chunks = [];
-  for await (const c of req) chunks.push(c);
+  let total = 0;
+  for await (const c of req) {
+    total += c.length;
+    if (total > maxBytes) {
+      throw Object.assign(new Error(`Request body exceeds ${maxBytes} bytes limit.`), { status: 413 });
+    }
+    chunks.push(c);
+  }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   return raw ? JSON.parse(raw) : {};
 }
@@ -540,8 +558,21 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, { authenticated: Boolean(sess), setup_required: envMgr.isSetupRequired(), user: sess?.user || null, role: sess?.role || null, tls });
     }
     if (m === "POST" && p === "/api/setup/complete") {
+      const clientIp = getClientIp(req);
+      const rl = authLimiter.check(clientIp);
+      if (!rl.allowed) {
+        res.setHeader("Retry-After", String(rl.retryAfterSec));
+        auditEvent({ actor: clientIp, category: "security", action: "AUTH_RATE_LIMITED", target: "setup", severity: "warn", alertEvent: "auth", alertTitle: `Setup Rate-Limited: ${clientIp}` });
+        return sendJson(res, 429, { detail: `Too many failed attempts. Try again in ${rl.retryAfterSec}s.` });
+      }
       const body = await readJsonBody(req);
-      envMgr.verifyAndBurnInstallKey(body.install_key);
+      try {
+        envMgr.verifyAndBurnInstallKey(body.install_key);
+      } catch (e) {
+        authLimiter.recordFailure(clientIp);
+        throw Object.assign(e, { status: 403 });
+      }
+      authLimiter.reset(clientIp);
       ADMIN_USER = String(body.username || "admin").trim();
       ADMIN_PASSWORD = String(body.password || "");
       envMgr.updateEnvValues({ ADMIN_USER, ADMIN_PASSWORD });
@@ -552,10 +583,17 @@ async function handleRequest(req, res) {
       store.replaceFromSync({ ...snap, revision: snap.revision + 1 });
       if (body.public_endpoint || body.base_domain) store.updateHub({ public_endpoint: body.public_endpoint || undefined, base_domain: body.base_domain || undefined });
       if (body.client_isolation !== undefined) store.updateRoamingDefaults({ client_isolation: Boolean(body.client_isolation) });
-      setSessionCookie(res, ADMIN_USER, "admin");
+      setSessionCookie(res, ADMIN_USER, "admin", req);
       return sendJson(res, 200, { ok: true, user: ADMIN_USER, role: "admin" });
     }
     if (m === "POST" && p === "/api/auth/login") {
+      const clientIp = getClientIp(req);
+      const rl = authLimiter.check(clientIp);
+      if (!rl.allowed) {
+        res.setHeader("Retry-After", String(rl.retryAfterSec));
+        auditEvent({ actor: clientIp, category: "security", action: "AUTH_RATE_LIMITED", target: "hub-webui", severity: "warn", alertEvent: "auth", alertTitle: `Login Rate-Limited: ${clientIp}` });
+        return sendJson(res, 429, { detail: `Too many failed login attempts. Try again in ${rl.retryAfterSec}s.` });
+      }
       const body = await readJsonBody(req);
       const sso = store.getSso();
       let matched = (sso.users || []).find((u) => u.enabled !== false && safeEqual(body.username, u.username) && verifyPassword(body.password, u.password_hash));
@@ -563,7 +601,8 @@ async function handleRequest(req, res) {
         matched = { username: ADMIN_USER, role: "admin", mfa_enabled: false };
       }
       if (!matched) {
-        auditEvent({ actor: body.username || "unknown", action: "AUTH_LOGIN_FAILED", target: "hub-webui", severity: "warn", alertEvent: "auth", alertTitle: "Failed Hub Login" });
+        authLimiter.recordFailure(clientIp);
+        auditEvent({ actor: body.username || "unknown", action: "AUTH_LOGIN_FAILED", target: "hub-webui", severity: "warn", detail: { ip: clientIp }, alertEvent: "auth", alertTitle: "Failed Hub Login" });
         return sendJson(res, 401, { detail: "Invalid credentials." });
       }
       if (matched.mfa_enabled && matched.mfa_secret) {
@@ -577,12 +616,14 @@ async function handleRequest(req, res) {
           if (r.ok) { ok = true; store.updateUserRecoveryHashes(matched.username, r.remaining); }
         }
         if (!ok) {
-          auditEvent({ actor: matched.username, action: "AUTH_MFA_FAILED", target: matched.username, severity: "warn", alertEvent: "auth", alertTitle: "Failed MFA Challenge" });
+          authLimiter.recordFailure(clientIp);
+          auditEvent({ actor: matched.username, action: "AUTH_MFA_FAILED", target: matched.username, severity: "warn", detail: { ip: clientIp }, alertEvent: "auth", alertTitle: "Failed MFA Challenge" });
           return sendJson(res, 401, { detail: "Invalid TOTP or Recovery Code." });
         }
       }
-      auditEvent({ actor: matched.username, action: "AUTH_LOGIN_OK", target: "hub-webui" });
-      setSessionCookie(res, matched.username, matched.role || "admin");
+      authLimiter.reset(clientIp);
+      auditEvent({ actor: matched.username, action: "AUTH_LOGIN_OK", target: "hub-webui", detail: { ip: clientIp } });
+      setSessionCookie(res, matched.username, matched.role || "admin", req);
       return sendJson(res, 200, { ok: true, mfa_required: false, user: matched.username, role: matched.role || "admin" });
     }
     if (m === "POST" && p === "/api/auth/logout") {

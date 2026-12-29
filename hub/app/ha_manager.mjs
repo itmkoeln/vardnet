@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -57,7 +58,7 @@ export class HAManager {
     this.configuredRole = (process.env.HA_ROLE || "standalone").toLowerCase();
     this.haMode = (process.env.HA_MODE || "active-active").toLowerCase();
     this.priority = Number(process.env.HA_PRIORITY || (this.configuredRole === "primary" ? "100" : "80"));
-    this.sharedToken = process.env.HA_SYNC_TOKEN || "change-me-ha-token";
+    this.sharedToken = (process.env.HA_SYNC_TOKEN || "").trim() || crypto.randomBytes(24).toString("hex");
     this.wgHaInterface = "wg-ha";
     this.wgHaLocalV4 = process.env.HA_WG_LOCAL_V4 || "10.250.0.1/24";
     this.wgHaLocalV6 = process.env.HA_WG_LOCAL_V6 || "fd10:250::1/64";

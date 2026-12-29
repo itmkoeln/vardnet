@@ -1,0 +1,11 @@
+.git
+.github
+__pycache__
+*.pyc
+*.pyo
+node_modules
+.env
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
