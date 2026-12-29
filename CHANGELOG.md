@@ -7,6 +7,17 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.26.0.1] — *"Dura Delfeno"* (2026-12-29)
+*Re-Audit Pass #2 Hardening Fixes (R1–R4)*
+
+### Fixed & Hardened
+- **R1 — Spoke UI Encrypted Backup Export/Import (`spoke/app/static/app.js`):** Updated Spoke UI export/import handlers to prompt for a `>= 12`-char passphrase and call AES-256-GCM `POST /api/config/export-encrypted` & `/api/config/import-encrypted`.
+- **R2 — Portainer Stacks & Deploy Generator Hardening (`portainer/*.yml`, `hub/app/deploy_generator.mjs`, `scripts/vardnet-deploy.{sh,ps1}`):** Removed `CAP_SYS_MODULE` everywhere, added `no-new-privileges:true`, bound NPM Admin `:81` in `vardnet-combined-stack.yml` to `127.0.0.1:81:81/tcp`, and added `TRUSTED_PROXY_CIDR=172.16.0.0/12`.
+- **R3 — TCP Obfuscation Relay DoS & Secret Hardening (`hub/app/tcp_relay.mjs`):** Added `MAX_RELAY_CLIENTS = 128`, `MAX_RELAY_RECV_BUF = 256 KiB` (OOM-DoS guard), `60s` idle socket timeout, and replaced hardcoded default key with a cryptographic 256-bit random fallback.
+- **R4 — FRRouting Config Newline Injection Guard (`hub/app/frr_manager.mjs`):** Stripped control/newline characters from `ospf_area`, `description`, and `password_md5` and enforced valid OSPF area format.
+
+---
+
 ## [2026.26.0.0] — *"Dura Delfeno"* (2026-12-29)
 *Resilient Dolphin — Complete Internet-Facing Production Security Hardening (All 5 CRITICAL, 7 HIGH, 7 MEDIUM & 5 LOW/OPS Audit Findings Closed)*
 

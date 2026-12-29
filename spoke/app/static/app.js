@@ -409,12 +409,25 @@ document.getElementById("sp-sso-form").addEventListener("submit", async (e) => {
 });
 
 document.getElementById("btn-export-spoke").addEventListener("click", async () => {
-  const data = await api("/api/config/export");
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `vardnet-spoke-${data.spoke_name || "backup"}.json`;
-  a.click();
+  const passphrase = prompt("Enter backup encryption passphrase (min. 12 characters, AES-256-GCM):");
+  if (!passphrase) return;
+  if (passphrase.length < 12) {
+    alert("Passphrase must be at least 12 characters long.");
+    return;
+  }
+  try {
+    const data = await api("/api/config/export-encrypted", {
+      method: "POST",
+      body: JSON.stringify({ passphrase }),
+    });
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `vardnet-spoke-encrypted-backup.json`;
+    a.click();
+  } catch (err) {
+    alert(`Export failed: ${err.message}`);
+  }
 });
 
 document.getElementById("spoke-import-file").addEventListener("change", async (e) => {
@@ -425,7 +438,14 @@ document.getElementById("spoke-import-file").addEventListener("change", async (e
   msg.textContent = "IMPORTING...";
   try {
     if (text.trim().startsWith("{")) {
-      await api("/api/config/import", { method: "POST", body: JSON.stringify({ bundle: JSON.parse(text) }) });
+      const parsed = JSON.parse(text);
+      if (parsed?.format === "vardnet-spoke-backup-v1") {
+        const passphrase = prompt("Enter passphrase to decrypt Spoke AES-256-GCM backup:");
+        if (!passphrase) { msg.textContent = "IMPORT CANCELLED."; e.target.value = ""; return; }
+        await api("/api/config/import-encrypted", { method: "POST", body: JSON.stringify({ envelope: parsed, passphrase }) });
+      } else {
+        await api("/api/config/import", { method: "POST", body: JSON.stringify(parsed) });
+      }
     } else {
       await api("/api/config/import", { method: "POST", body: JSON.stringify({ wg_conf: text }) });
     }

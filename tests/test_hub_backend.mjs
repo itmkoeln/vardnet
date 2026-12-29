@@ -39,6 +39,7 @@ import {
 import { computeSpeedMetric, signSpeedtestRequest, verifySpeedtestSignature } from "../hub/app/speedtest_manager.mjs";
 import { SSOTokenManager, deriveSpokeSsoKey, hashPassword, hashPasswordAsync, loadOrCreateSessionSecret, verifyCsrfRequest, verifyPassword, verifyPasswordAsync } from "../hub/app/sso_manager.mjs";
 import { StateStore } from "../hub/app/storage.mjs";
+import { HubTCPObfuscationServer, MAX_RELAY_CLIENTS, MAX_RELAY_RECV_BUF } from "../hub/app/tcp_relay.mjs";
 import { computeSpokeToSpokePath, runKernelRouteGet, runTracePing } from "../hub/app/traffic_tracer.mjs";
 import { WireGuardManager, electSpokeFailoverWinners, generateKeypair, generatePsk } from "../hub/app/wg_manager.mjs";
 
@@ -747,6 +748,20 @@ test("22. Internet-Facing Security Hardening (Random SESSION_SECRET, CSRF, SSRF,
     const spokeJs = fs.readFileSync(path.resolve("spoke/app/static/app.js"), "utf8");
     assert.equal(/onclick=/i.test(hubJs), false);
     assert.equal(/onclick=/i.test(spokeJs), false);
+
+    // R1-R4: Spoke UI uses encrypted export, no SYS_MODULE in Portainer/Deploy, TCP relay caps & FRR newline strip
+    assert.match(spokeJs, /\/api\/config\/export-encrypted/);
+    assert.equal(/SYS_MODULE/.test(fs.readFileSync(path.resolve("portainer/vardnet-hub-stack.yml"), "utf8")), false);
+    assert.equal(/SYS_MODULE/.test(fs.readFileSync(path.resolve("hub/app/deploy_generator.mjs"), "utf8")), false);
+    const relay = new HubTCPObfuscationServer();
+    assert.notEqual(relay.secret, "vardnet-obfs-default-key");
+    assert.equal(MAX_RELAY_CLIENTS, 128);
+    assert.equal(MAX_RELAY_RECV_BUF, 256 * 1024);
+    const frr = new FrrManager(path.join(dir, "frr"));
+    const fcfg = frr.updateConfig({ ospf_area: "0.0.0.0\nrouter bgp 99999", bgp_neighbors: [{ ip: "10.100.0.2", remote_asn: 65102, description: "peer\nmalicious", password_md5: "sec\nret" }] });
+    assert.equal(fcfg.ospf_area, "0.0.0.0");
+    assert.equal(fcfg.bgp_neighbors[0].description.includes("\n"), false);
+    assert.equal(fcfg.bgp_neighbors[0].password_md5.includes("\n"), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

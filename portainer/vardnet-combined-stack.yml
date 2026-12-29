@@ -17,7 +17,7 @@ services:
     ports:
       - "80:80/tcp"
       - "443:443/tcp"
-      - "81:81/tcp"
+      - "127.0.0.1:81:81/tcp"
     volumes:
       - npm-data:/data
       - npm-letsencrypt:/etc/letsencrypt
@@ -31,7 +31,8 @@ services:
     restart: unless-stopped
     labels:
       - "com.centurylinklabs.watchtower.enable=false"
-    cap_add: [NET_ADMIN, SYS_MODULE]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
     devices: [/dev/net/tun:/dev/net/tun]
     sysctls:
       - net.ipv4.ip_forward=1
@@ -44,6 +45,7 @@ services:
       - VARDNET_BASE_DOMAIN=${VARDNET_BASE_DOMAIN:-vpn.meinedomain.hamburg}
       - VARDNET_ACME_EMAIL=${VARDNET_ACME_EMAIL:-admin@meinedomain.hamburg}
       - VARDNET_NPM_ENABLED=true
+      - TRUSTED_PROXY_CIDR=172.16.0.0/12
       - WG_HUB_ENDPOINT=${WG_HUB_ENDPOINT:-hub-1.vpn.meinedomain.hamburg}
     ports:
       - "8080:80/tcp"
@@ -66,7 +68,8 @@ services:
     restart: unless-stopped
     labels:
       - "com.centurylinklabs.watchtower.enable=false"
-    cap_add: [NET_ADMIN, SYS_MODULE]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
     devices: [/dev/net/tun:/dev/net/tun]
     sysctls:
       - net.ipv4.ip_forward=1

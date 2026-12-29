@@ -76,17 +76,21 @@ export class FrrManager {
     for (const bf of ["bgp_enabled", "ospf_enabled", "ospf6_enabled", "bfd_enabled", "allow_default_route", "redistribute_connected", "redistribute_static"]) {
       if (u[bf] !== undefined) cur[bf] = Boolean(u[bf]);
     }
-    if (u.ospf_area) cur.ospf_area = String(u.ospf_area).trim();
+    if (u.ospf_area) {
+      const area = String(u.ospf_area).replace(/[\r\n]/g, "").trim();
+      if (net.isIPv4(area) || /^\d{1,10}$/.test(area)) cur.ospf_area = area;
+    }
     if (Array.isArray(u.ospf_interfaces)) {
       cur.ospf_interfaces = u.ospf_interfaces.map((i) => String(i).trim()).filter((i) => /^[a-zA-Z0-9_.-]{1,15}$/.test(i));
     }
     if (Array.isArray(u.bgp_neighbors)) {
+      const cleanLine = (v, maxLen = 64) => String(v || "").replace(/[\r\n\t\x00-\x1f]/g, " ").trim().slice(0, maxLen);
       cur.bgp_neighbors = u.bgp_neighbors
         .map((n) => ({
           ip: String(n.ip || "").trim(),
           remote_asn: Math.max(1, Math.min(Number(n.remote_asn || 65101), 4294967294)),
-          password_md5: String(n.password_md5 || "").trim(),
-          description: String(n.description || "").trim().slice(0, 64),
+          password_md5: cleanLine(n.password_md5, 80).replace(/\s+/g, ""),
+          description: cleanLine(n.description, 64),
           bfd: n.bfd !== false,
         }))
         .filter((n) => net.isIPv4(n.ip) || net.isIPv6(n.ip));
