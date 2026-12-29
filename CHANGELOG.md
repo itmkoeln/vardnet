@@ -7,6 +7,20 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.15.0.0] — *"Ora Oceloto"* (2026-12-29)
+*Golden Ocelot — +Hub / +Spoke Cluster Expansion & Deployment Script Generator (Web UI + Standalone Linux/macOS & Windows CLI)*
+
+### Added
+- **+Hub / +Spoke Deployment Script Generator (`hub/app/deploy_generator.mjs`, `POST /api/deploy/generate`, `00 // ONE-CLICK WIZARD`):**
+  - Expands an existing VardNet installation with a new HA Hub (`+ HUB`) or Site Spoke (`+ SPOKE`) directly from the Web UI.
+  - Generates real **Curve25519 WireGuard keypairs**, **256-bit PSK**, and a cryptographic **One-Time Setup Key (`VARD-XXXX-XXXX-XXXX-XXXX`)**.
+  - Supports **configurable local LAN subnets (IPv4 + IPv6 ULA/GUA)** routed through the container (`HUB_LOCAL_ROUTED_SUBNETS` / `SPOKE_LAN_SUBNETS`) and **Mode selection (`active-active` vs `active-standby` Failover)**.
+  - Outputs ready-to-run **`1-Click Installer (.sh)`**, **`docker-compose.yml`**, and **`portainer-stack.yml`** with Copy & Download buttons and automatic Primary Hub `HA_PEERS` entry.
+- **Standalone CLI Expansion Scripts (`scripts/vardnet-deploy.sh` & `scripts/vardnet-deploy.ps1`):**
+  - Interactive and flag-driven Linux/macOS Bash and Windows PowerShell scripts for offline/CLI `+hub` and `+spoke` deployment generation with optional `--up` / `-Up` immediate `docker compose up -d`.
+
+---
+
 ## [2026.14.0.0] — *"Nobla Narvalo"* (2026-12-29)
 *Noble Narwhal — Decluttered Domain-Separated Web UI, Speedtest-Enriched Routing Tables & SoftEther External Management Lockout*
 

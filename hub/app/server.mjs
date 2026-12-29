@@ -5,6 +5,7 @@ import https from "node:https";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { buildHubExpansionArtifacts, buildSpokeExpansionArtifacts } from "./deploy_generator.mjs";
 import { GatewayManager } from "./gateway_manager.mjs";
 import { HAManager } from "./ha_manager.mjs";
 import { HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager } from "./install_env.mjs";
@@ -52,7 +53,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.14.0.0";
+export const CURRENT_VERSION = "2026.15.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -1111,6 +1112,68 @@ async function handleRequest(req, res) {
 
       auditEvent({ actor: session.user, action: "WIZARD_PROVISIONED", target: `${scenario}:${clientType}:${name}`, severity: "info" });
       return sendJson(res, 200, result);
+    }
+
+    // + HUB / + SPOKE Cluster Expansion & Deployment Script Generator
+    if (m === "POST" && p === "/api/deploy/generate") {
+      requireOp(); requireQuorum();
+      const b = await readJsonBody(req);
+      const nodeType = String(b.type || "spoke").toLowerCase(); // hub | spoke
+      const haMode = String(b.mode || "active-active").toLowerCase(); // active-active | active-standby
+      const routedSubnets = String(b.routed_subnets || "").split(",").map((s) => s.trim()).filter(Boolean);
+
+      if (nodeType === "hub") {
+        const resObj = buildHubExpansionArtifacts({
+          state: store.snapshot(),
+          haStatus: haMgr.status(),
+          nodeName: b.name || "hub-2",
+          publicEndpoint: b.public_endpoint || "",
+          haMode,
+          haRole: b.ha_role || "standby",
+          priority: Number(b.priority || 90),
+          routedSubnets,
+          baseDomain: b.base_domain || "",
+          webuiPort: Number(b.webui_port || 8445),
+          wgPort: Number(b.wg_port || 51820),
+          wgHaPort: Number(b.wg_ha_port || 51821),
+        });
+        auditEvent({ actor: session.user, action: "DEPLOY_HUB_SCRIPT_GENERATED", target: resObj.name, severity: "info", detail: { mode: resObj.mode, subnets: resObj.routed_subnets } });
+        return sendJson(res, 200, resObj);
+      }
+
+      if (nodeType === "spoke") {
+        const spName = String(b.name || `spoke-${crypto.randomBytes(2).toString("hex")}`).trim();
+        let spoke = store.listSpokes().find((s) => s.name.toLowerCase() === spName.toLowerCase());
+        if (!spoke) {
+          spoke = store.createSpoke({
+            name: spName,
+            lan_subnets: routedSubnets.length ? routedSubnets : ["192.168.60.0/24"],
+            description: `Deployed via +Spoke Generator (${haMode.toUpperCase()})`,
+            lan_interface: b.lan_interface || "eth0",
+            failover_group: b.failover_group || "",
+            failover_role: b.failover_role || "",
+            nat_masquerade: Boolean(b.nat_masquerade),
+          });
+          syncWireguard();
+        }
+        const snap = store.snapshot();
+        const wgConf = wgMgr.renderSpokeConfig(snap, spoke.id);
+        const resObj = buildSpokeExpansionArtifacts({
+          state: snap,
+          spoke,
+          wgConf,
+          haMode,
+          failoverGroup: b.failover_group || spoke.failover_group || "",
+          failoverRole: b.failover_role || spoke.failover_role || "",
+          lanInterface: b.lan_interface || spoke.lan_interface || "eth0",
+          webuiPort: Number(b.webui_port || 8444),
+          directPort: Number(b.direct_port || 51822),
+        });
+        auditEvent({ actor: session.user, action: "DEPLOY_SPOKE_SCRIPT_GENERATED", target: resObj.name, severity: "info", detail: { mode: resObj.mode, subnets: resObj.routed_subnets } });
+        return sendJson(res, 200, resObj);
+      }
+
+      return sendJson(res, 400, { detail: "type must be 'hub' or 'spoke'." });
     }
 
     // Periodic & On-Demand Speedtests

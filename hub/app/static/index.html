@@ -190,6 +190,56 @@
             <pre id="wiz-res-code" class="code-box" style="max-height:220px;overflow:auto"></pre>
           </div>
         </div>
+
+        <!-- +HUB / +SPOKE CLUSTER EXPANSION & DEPLOYMENT SCRIPT GENERATOR -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">CLUSTER EXPANSION // AUTO PSK + ONE-TIME SETUP KEY + DOCKER COMPOSE / PORTAINER / .SH</div>
+              <h2>+ HUB / + SPOKE DEPLOYMENT SCRIPT GENERATOR</h2>
+            </div>
+            <span class="hud-tag cyan">ZERO-TOUCH EXPAND</span>
+          </div>
+          <form id="deploy-gen-form" class="form-grid">
+            <label class="hud-field">
+              <span>ERWEITERUNGS-TYP</span>
+              <select id="dg-type">
+                <option value="spoke">+ SPOKE (NEUEN STANDORT / CONTAINER HINZUFÜGEN)</option>
+                <option value="hub">+ HUB (NEUEN HA HUB-NODE HINZUFÜGEN)</option>
+              </select>
+            </label>
+            <label class="hud-field">
+              <span>CLUSTER-MODUS</span>
+              <select id="dg-mode">
+                <option value="active-active">ACTIVE / ACTIVE (FULL-MESH + PARALLEL)</option>
+                <option value="active-standby">FAILOVER / ACTIVE-STANDBY (AUTO-PROMOTE)</option>
+              </select>
+            </label>
+            <label class="hud-field"><span>NODE NAME *</span><input type="text" id="dg-name" placeholder="z.B. spoke-hamburg oder hub-2" required /></label>
+            <label class="hud-field"><span>PUBLIC ENDPOINT (NUR FÜR +HUB, OPTIONAL)</span><input type="text" id="dg-endpoint" placeholder="z.B. hub-2.vpn.meinedomain.hamburg" /></label>
+            <label class="hud-field full-width"><span>LOKALE NETZE ÜBER DIESEN CONTAINER ROUTEN (IPV4 + IPV6 ULA/GUA, KOMMA-GETRENNT)</span><input type="text" id="dg-subnets" placeholder="192.168.40.0/24, fd00:40::/64, 2001:db8:40::/64" /></label>
+            <label class="hud-field"><span>WEB-UI PORT (HOST)</span><input type="number" id="dg-webui-port" value="8444" /></label>
+            <label class="hud-field"><span>LAN INTERFACE / HA PRIORITY</span><input type="text" id="dg-iface" value="eth0" placeholder="eth0" /></label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary">GENERATE PSK, SETUP KEY &amp; DEPLOYMENT SCRIPTS &gt;</button>
+              <span id="dg-msg" class="panel-note"></span>
+            </div>
+          </form>
+
+          <div id="dg-result-box" class="hidden" style="margin-top:14px;border:1px solid var(--cyan);padding:14px;border-radius:4px">
+            <div id="dg-meta" class="info-box" style="margin-bottom:10px;font-size:11px;line-height:1.6"></div>
+            <div class="form-actions" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
+              <button type="button" class="hud-btn primary sm dg-fmt-btn" data-fmt="sh">1-CLICK INSTALLER (.SH)</button>
+              <button type="button" class="hud-btn ghost sm dg-fmt-btn" data-fmt="compose">DOCKER-COMPOSE.YML</button>
+              <button type="button" class="hud-btn ghost sm dg-fmt-btn" data-fmt="portainer">PORTAINER STACK</button>
+              <button type="button" id="btn-dg-copy" class="hud-btn ghost sm">KOPIEREN</button>
+              <button type="button" id="btn-dg-download" class="hud-btn primary sm">DATEI HERUNTERLADEN</button>
+            </div>
+            <pre id="dg-code" class="code-box" style="max-height:280px;overflow:auto"></pre>
+          </div>
+        </div>
       </section>
 
       <!-- TAB 01: WIREGUARD HUB <-> SPOKE -->
@@ -1334,7 +1384,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.14.0.0 "NOBLA NARVALO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.15.0.0 "ORA OCELOTO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

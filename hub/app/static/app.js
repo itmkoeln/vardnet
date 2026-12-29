@@ -3113,6 +3113,87 @@ document.getElementById("btn-se-ha-active")?.addEventListener("click", () => swi
 document.getElementById("btn-se-ha-standby")?.addEventListener("click", () => switchSoftetherFailover("auto", "active-standby"));
 document.getElementById("btn-se-ha-auto")?.addEventListener("click", () => switchSoftetherFailover("auto", null));
 
+// ---------------------------------------------------------------------------
+// +HUB / +SPOKE DEPLOYMENT & EXPANSION SCRIPT GENERATOR
+// ---------------------------------------------------------------------------
+let _dgLast = null;
+let _dgFmt = "sh";
+
+function _renderDgCode() {
+  if (!_dgLast) return;
+  const codeEl = document.getElementById("dg-code");
+  if (!codeEl) return;
+  if (_dgFmt === "compose") codeEl.textContent = _dgLast.docker_compose_yml || "";
+  else if (_dgFmt === "portainer") codeEl.textContent = _dgLast.portainer_stack_yml || "";
+  else codeEl.textContent = _dgLast.deploy_script_sh || "";
+}
+
+document.getElementById("dg-type")?.addEventListener("change", (e) => {
+  const portEl = document.getElementById("dg-webui-port");
+  if (portEl) portEl.value = e.target.value === "hub" ? "8445" : "8444";
+});
+
+document.querySelectorAll(".dg-fmt-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    _dgFmt = btn.dataset.fmt;
+    document.querySelectorAll(".dg-fmt-btn").forEach((b) => {
+      b.classList.toggle("primary", b === btn);
+      b.classList.toggle("ghost", b !== btn);
+    });
+    _renderDgCode();
+  });
+});
+
+document.getElementById("deploy-gen-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("dg-msg");
+  msg.textContent = "GENERIERE KEYS, PSK & DEPLOYMENT-SKRIPTE...";
+  try {
+    const res = await api("/api/deploy/generate", {
+      method: "POST",
+      body: JSON.stringify({
+        type: document.getElementById("dg-type").value,
+        mode: document.getElementById("dg-mode").value,
+        name: document.getElementById("dg-name").value.trim(),
+        public_endpoint: document.getElementById("dg-endpoint").value.trim(),
+        routed_subnets: document.getElementById("dg-subnets").value.trim(),
+        webui_port: parseInt(document.getElementById("dg-webui-port").value, 10) || 8444,
+        lan_interface: document.getElementById("dg-iface").value.trim() || "eth0",
+      }),
+    });
+    _dgLast = res;
+    _dgFmt = "sh";
+    document.getElementById("dg-meta").innerHTML =
+      `<strong>TYP:</strong> +${escapeHtml(res.type.toUpperCase())} (${escapeHtml(res.name)}) · <strong>MODE:</strong> ${escapeHtml(res.mode.toUpperCase())}<br/>` +
+      `<strong>ONE-TIME SETUP KEY:</strong> <code>${escapeHtml(res.setup_key)}</code><br/>` +
+      `<strong>256-BIT PSK:</strong> <code>${escapeHtml(res.psk)}</code><br/>` +
+      `<strong>ROUTED LANS:</strong> <code>${escapeHtml((res.routed_subnets || []).join(", ") || "none")}</code>` +
+      (res.primary_ha_peer_entry ? `<br/><strong>PRIMARY HUB HA_PEERS ENTRY:</strong> <code>${escapeHtml(res.primary_ha_peer_entry)}</code>` : "");
+    document.getElementById("dg-result-box").classList.remove("hidden");
+    _renderDgCode();
+    msg.textContent = "DEPLOYMENT-SKRIPTE & KEYS BEREIT!";
+    refreshAll();
+  } catch (err) {
+    msg.textContent = `FEHLER: ${err.message}`;
+  }
+});
+
+document.getElementById("btn-dg-copy")?.addEventListener("click", () => {
+  const txt = document.getElementById("dg-code")?.textContent || "";
+  if (txt) navigator.clipboard?.writeText(txt);
+});
+
+document.getElementById("btn-dg-download")?.addEventListener("click", () => {
+  if (!_dgLast) return;
+  const txt = document.getElementById("dg-code")?.textContent || "";
+  const fname = _dgFmt === "compose" ? `docker-compose-${_dgLast.name}.yml` : _dgFmt === "portainer" ? `portainer-${_dgLast.name}.yml` : `deploy-${_dgLast.name}.sh`;
+  const blob = new Blob([txt], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = fname;
+  a.click();
+});
+
 (function setDynamicCopyright() {
   const el = document.getElementById("vardnet-copyright");
   if (!el) return;

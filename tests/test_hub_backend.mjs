@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { runCli } from "../hub/app/cli.mjs";
+import { buildHubExpansionArtifacts, buildSpokeExpansionArtifacts, generateOneTimeSetupKey } from "../hub/app/deploy_generator.mjs";
 import { GatewayManager } from "../hub/app/gateway_manager.mjs";
 import { InstallAndEnvManager, HUB_EDITABLE_ENV_KEYS } from "../hub/app/install_env.mjs";
 import { classifyCidr } from "../hub/app/ip_utils.mjs";
@@ -272,5 +273,58 @@ test("11. SoftEther External Access Hardening (adminip.txt loopback/wg-ha lock &
     const sec2 = gw._ensureSoftetherAdminSecret();
     assert.ok(sec1.length >= 24);
     assert.equal(sec1, sec2);
+  });
+});
+
+test("12. +Hub / +Spoke Deployment Script Generator (PSK, Setup Key, Routed Subnets, Active/Active & Failover)", () => {
+  withTmpDir((dir) => {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    store.updateHub({ public_endpoint: "hub1.vpn.example.com", failover_endpoints: ["hub2.vpn.example.com"], base_domain: "vpn.example.com" });
+
+    const key = generateOneTimeSetupKey();
+    assert.match(key, /^VARD-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
+
+    // + HUB (active-standby failover with routed local LAN subnets)
+    const hubOut = buildHubExpansionArtifacts({
+      state: store.snapshot(),
+      haStatus: { node_id: "hub-1", priority: 100, wg_ha_local_v4: "10.250.0.1/24", wg_ha_local_v6: "fd10:250::1/64", peers: [] },
+      nodeName: "hub-frankfurt",
+      publicEndpoint: "hub-fra.vpn.example.com",
+      haMode: "active-standby",
+      haRole: "standby",
+      priority: 85,
+      routedSubnets: ["10.50.0.0/24", "fd00:50::/64"],
+    });
+    assert.equal(hubOut.ok, true);
+    assert.equal(hubOut.mode, "active-standby");
+    assert.match(hubOut.setup_key, /^VARD-/);
+    assert.ok(hubOut.psk.length >= 40);
+    assert.match(hubOut.docker_compose_yml, /HA_MODE=active-standby/);
+    assert.match(hubOut.docker_compose_yml, /HUB_LOCAL_ROUTED_SUBNETS=10\.50\.0\.0\/24,fd00:50::\/64/);
+    assert.match(hubOut.docker_compose_yml, /VARDNET_INSTALL_KEY=VARD-/);
+    assert.match(hubOut.portainer_stack_yml, /version: "3\.9"/);
+    assert.match(hubOut.deploy_script_sh, /docker compose up -d/);
+
+    // + SPOKE (active-active with dual-stack routed subnets)
+    const spoke = store.createSpoke({ name: "hamburg-branch", lan_subnets: ["192.168.40.0/24", "fd00:40::/64"] });
+    const wg = new WireGuardManager(path.join(dir, "wg"));
+    const wgConf = wg.renderSpokeConfig(store.snapshot(), spoke.id);
+    const spOut = buildSpokeExpansionArtifacts({
+      state: store.snapshot(),
+      spoke,
+      wgConf,
+      haMode: "active-active",
+      failoverGroup: "hh-site",
+      failoverRole: "A",
+    });
+    assert.equal(spOut.ok, true);
+    assert.equal(spOut.mode, "active-active");
+    assert.equal(spOut.psk, spoke.preshared_key);
+    assert.match(spOut.setup_key, /^VARD-/);
+    assert.match(spOut.docker_compose_yml, /SPOKE_LAN_SUBNETS=192\.168\.40\.0\/24,fd00:40::\/64/);
+    assert.match(spOut.docker_compose_yml, /HUB_FAILOVER_MODE=active-active/);
+    assert.match(spOut.docker_compose_yml, /SPOKE_FAILOVER_GROUP=hh-site/);
+    assert.match(spOut.portainer_stack_yml, /Portainer Stack — VardNet Site Spoke/);
+    assert.match(spOut.deploy_script_sh, /chmod 600 "\$\{DEPLOY_DIR\}\/wg0\.conf"/);
   });
 });
