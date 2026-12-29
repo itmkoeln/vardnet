@@ -51,7 +51,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.12.0.0";
+export const CURRENT_VERSION = "2026.13.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -115,7 +115,7 @@ function syncWireguard(activate = null) {
     activeFailoverWinners: winners,
   });
   store.setManagedRoutes(actV4, actV6);
-  gwMgr.applyGateways(snap, shouldActivate);
+  gwMgr.applyGateways(snap, shouldActivate, haMgr.status());
   protoMgr.applyAll(snap, shouldActivate);
 }
 
@@ -827,6 +827,222 @@ async function handleRequest(req, res) {
       else if (name === "tcp-obfs") { if (action === "stop") await tcpRelay.stop(); else await tcpRelay.apply({ enabled: true, wgPort: snap.hub.listen_port }); out = { name, action, running: tcpRelay.running }; }
       else return sendJson(res, 404, { detail: `Unknown process '${name}'.` });
       return sendJson(res, 200, out);
+    }
+
+    // SoftEther Multi-Hub Failover APIs & One-Click-Fits-All Wizard
+    if (m === "GET" && p === "/api/softether/failover") {
+      const snap = store.snapshot();
+      const se = snap.gateways.softether;
+      const ha = haMgr.status();
+      const hub = snap.hub;
+      const hosts = [hub.public_endpoint.split(":")[0], ...(hub.failover_endpoints || []).map((x) => x.split(":")[0])];
+      const nodes = [
+        {
+          node_id: ha.node_id,
+          role: ha.configured_role,
+          priority: ha.priority,
+          reachable: true,
+          wg_ip_v4: ha.wg_ha_local_v4.split("/")[0],
+          softether_active: gwMgr.seRunning,
+          sstp_enabled: Boolean(se.enable_sstp),
+          is_local: true,
+        },
+        ...(ha.peers || []).map((peer) => ({
+          node_id: peer.node_id,
+          role: "peer",
+          priority: peer.priority,
+          reachable: Boolean(peer.reachable),
+          wg_ip_v4: peer.wg_ip_v4,
+          softether_active: se.ha_failover_mode === "active-active" ? Boolean(peer.reachable && se.enabled) : Boolean(se.failover_pinned_hub === peer.node_id),
+          sstp_enabled: Boolean(se.enable_sstp),
+          is_local: false,
+        })),
+      ];
+      return sendJson(res, 200, {
+        enabled: Boolean(se.enabled),
+        ha_failover_mode: se.ha_failover_mode || "active-standby",
+        failover_pinned_hub: se.failover_pinned_hub || "",
+        virtual_hub: se.virtual_hub,
+        port: se.port,
+        sstp_enabled: Boolean(se.enable_sstp),
+        sstp_hostname: se.sstp_hostname || hosts[0],
+        failover_endpoints: hosts.map((h) => `${h}:${se.port}`),
+        nodes,
+      });
+    }
+    if (m === "POST" && p === "/api/softether/failover/switch") {
+      requireOp(); requireQuorum();
+      const b = await readJsonBody(req);
+      const updates = {};
+      if (b.ha_failover_mode) updates.ha_failover_mode = b.ha_failover_mode;
+      if (b.target_hub !== undefined) updates.failover_pinned_hub = b.target_hub === "auto" ? "" : String(b.target_hub);
+      if (b.enabled !== undefined) updates.enabled = Boolean(b.enabled);
+      store.updateSoftether(updates);
+      syncWireguard();
+      auditEvent({ actor: session.user, action: "SOFTETHER_FAILOVER_SWITCH", target: b.target_hub || b.ha_failover_mode || "auto", severity: "warn", alertEvent: "failover", alertTitle: "SoftEther Multi-Hub Failover Switched" });
+      return sendJson(res, 200, { ok: true, softether: gwMgr.status(store.snapshot()).softether });
+    }
+
+    if (m === "POST" && p === "/api/wizard/provision") {
+      requireOp(); requireQuorum();
+      const b = await readJsonBody(req);
+      const scenario = String(b.scenario || "rw-lan").toLowerCase(); // lan-lan | hub-hub | rw-lan | rw-wan
+      const clientType = String(b.client || "wireguard").toLowerCase(); // windows-sstp | softether | wireguard | openvpn | openconnect | headscale
+      const name = String(b.name || `${scenario}-${clientType}-${crypto.randomBytes(2).toString("hex")}`).trim();
+      const password = String(b.password || `VN-${crypto.randomBytes(6).toString("hex")}!`).trim();
+      const lanSubnets = String(b.lan_subnets || "").split(",").map((s) => s.trim()).filter(Boolean);
+      const fullTunnel = scenario === "rw-wan";
+      const snap0 = store.snapshot();
+      const hub = snap0.hub;
+      let result = {
+        ok: true,
+        scenario,
+        client: clientType,
+        name,
+        username: name,
+        password: null,
+        filename: null,
+        download_content: "",
+        qr_profiles: [],
+        steps: [],
+      };
+
+      if (scenario === "hub-hub") {
+        // Enable SoftEther Multi-Hub Failover & HA Mesh between Hubs
+        if (clientType === "windows-sstp" || clientType === "softether") {
+          store.updateSoftether({ enabled: true, enable_sstp: true, ha_failover_mode: b.ha_failover_mode || "active-active" });
+          syncWireguard();
+          const snap = store.snapshot();
+          const se = snap.gateways.softether;
+          const ha = haMgr.status();
+          const hosts = [hub.public_endpoint, ...(hub.failover_endpoints || [])];
+          result.filename = `vardnet-hub-hub-softether-ha.txt`;
+          result.download_content =
+            `# VardNet Hub-to-Hub SoftEther Multi-Hub Failover Summary\n` +
+            `Local Hub       : ${ha.node_id} (${ha.ha_mode})\n` +
+            `SoftEther Mode  : ${se.ha_failover_mode.toUpperCase()} (Cascade over wg-ha)\n` +
+            `Virtual Hub     : ${se.virtual_hub} | Port TCP ${se.port}\n` +
+            `SSTP Enabled    : YES | Cipher: ${se.cipher}\n` +
+            `Failover Hosts  : ${hosts.join(", ")}\n` +
+            `Peer Hubs       : ${(ha.peers || []).map((x) => `${x.node_id} (${x.wg_ip_v4})`).join(", ") || "Configure HA_PEERS in docker-compose"}\n`;
+          result.steps = [
+            "SoftEther Multi-Hub Failover & SSTP wurden live auf dem Hub aktiviert.",
+            "Alle HA-Peer-Hubs synchronisieren User, Virtual Hub & Cipher automatisch über wg-ha.",
+            "Clients verbinden sich mit Primary Hub und schwenken bei Ausfall automatisch auf Backup Hub #1/#2 um.",
+          ];
+        } else if (clientType === "wireguard") {
+          const ha = haMgr.status();
+          result.filename = `vardnet-hub-ha-mesh.txt`;
+          result.download_content = `# VardNet Hub-to-Hub WireGuard HA Mesh (${ha.node_id})\nHA_MODE=${ha.ha_mode}\nWG_HA_LOCAL_V4=${ha.wg_ha_local_v4}\nWG_HA_LOCAL_V6=${ha.wg_ha_local_v6}\nQUORUM=${ha.reachable_nodes}/${ha.cluster_size}\n`;
+          result.steps = [
+            "WireGuard Hub-to-Hub Full-Mesh (wg-ha, UDP 51821) ist aktiv.",
+            "Nutze Tab 02 // HUB FAILOVER (WG-HA) für Live-Quorum, Promote/Demote & Peer-Telemetrie.",
+          ];
+        } else {
+          store.updateProtocol(clientType === "openconnect" ? "ocserv" : clientType === "headscale" ? "headscale" : "strongswan", { enabled: true });
+          syncWireguard();
+          result.filename = `vardnet-hub-hub-${clientType}.txt`;
+          result.download_content = `# Hub-to-Hub ${clientType.toUpperCase()} enabled on ${haMgr.nodeId}\nEndpoints: ${[hub.public_endpoint, ...(hub.failover_endpoints || [])].join(", ")}\n`;
+          result.steps = [`${clientType.toUpperCase()} wurde auf dem Hub aktiviert und in das Inter-Protocol-Routing eingebunden.`];
+        }
+      } else if (clientType === "windows-sstp") {
+        store.updateSoftether({ enabled: true, enable_sstp: true });
+        const u = store.addSoftetherUser(name, password);
+        syncWireguard();
+        const sstp = gwMgr.renderSstpClientScript(store.snapshot(), u.username, "windows", { fullTunnel });
+        result.password = password;
+        result.filename = sstp.filename;
+        result.download_content = sstp.content;
+        result.steps = [
+          "SoftEther & Windows-natives MS-SSTP wurden automatisch aktiviert (AEAD/PFS TLS only).",
+          `Lade '${sstp.filename}' herunter und führe es in PowerShell (als Admin) aus.`,
+          `Verbinde dich in den Windows VPN-Einstellungen mit Benutzer '${u.username}' und dem generierten Passwort (inkl. automatischer Failover-Hub-Profile!).`,
+        ];
+      } else if (clientType === "softether") {
+        store.updateSoftether({ enabled: true, enable_sstp: true });
+        const u = store.addSoftetherUser(name, password);
+        syncWireguard();
+        const guide = gwMgr.renderSoftetherClientGuide(store.snapshot(), u.username, u.password);
+        result.password = password;
+        result.filename = `vardnet-softether-${u.username}.txt`;
+        result.download_content = guide;
+        result.steps = [
+          "SoftEther VPN Server & Multi-Hub Failover-Profil wurden erstellt.",
+          "Öffne den SoftEther VPN Client und trage Virtual Hub, Host(s) & Zugangsdaten aus der Datei ein.",
+          "Bei Ausfall des Primary Hubs kannst du direkt auf den gelisteten Failover-Hub umschwenken.",
+        ];
+      } else if (clientType === "wireguard") {
+        if (scenario === "lan-lan") {
+          const sp = store.createSpoke({ name, lan_subnets: lanSubnets.length ? lanSubnets : ["192.168.50.0/24"], description: "Created via One-Click Wizard (LAN-LAN)" });
+          syncWireguard();
+          const wgConf = wgMgr.renderSpokeConfig(store.snapshot(), sp.id);
+          result.filename = `wg0-${sp.name}.conf`;
+          result.download_content = wgConf;
+          result.qr_profiles = [{ label: `Site Spoke: ${sp.name}`, endpoint: `${hub.public_endpoint}:${hub.listen_port}`, wg_conf: wgConf, qr_svg: await makeQrSvg(wgConf) }];
+          result.steps = [
+            `Site-to-Site Spoke '${sp.name}' (${sp.tunnel_ip_v4} / ${sp.tunnel_ip_v6}) wurde live auf wg0 angelegt.`,
+            "Importiere wg0.conf auf deinem Site-Spoke-Container oder Router (OPNsense/pfSense/FRITZ!Box/UDM).",
+            "Statische Rückrouten findest du automatisch berechnet im Tab 06 // ROUTER RUNBOOK.",
+          ];
+        } else {
+          const cli = store.createRoamingClient({ name, tunnel_mode: fullTunnel ? "full" : "split", exit_mode: "hub-wan", description: `One-Click Wizard (${scenario.toUpperCase()})` });
+          syncWireguard();
+          const cfgs = wgMgr.renderRoamingClientConfigs(store.snapshot(), cli);
+          for (const prof of cfgs.profiles) prof.qr_svg = await makeQrSvg(prof.wg_conf);
+          result.filename = `wg-${cli.name}.conf`;
+          result.download_content = cfgs.profiles[0].wg_conf;
+          result.qr_profiles = cfgs.profiles;
+          result.steps = [
+            `WireGuard Roaming Client '${cli.name}' (${fullTunnel ? "Full-Tunnel / WAN" : "Split-Tunnel / LAN"}) wurde live aktiviert.`,
+            "Scanne den Primary-QR-Code (und optional die Backup-Hub-QR-Codes) in der WireGuard App oder lade die .conf herunter.",
+          ];
+        }
+      } else if (clientType === "openvpn") {
+        store.updateOpenvpn({ enabled: true });
+        const c = store.addOpenvpnClient(name);
+        syncWireguard();
+        const ovpn = gwMgr.renderOvpnClientProfile(store.snapshot(), c.name, { fullTunnel });
+        result.filename = `${c.name}.ovpn`;
+        result.download_content = ovpn;
+        result.steps = [
+          "OpenVPN Server (ECDSA P-384 + TLS 1.3 + tls-crypt) wurde automatisch aktiviert.",
+          `Importiere '${c.name}.ovpn' in OpenVPN Connect / Tunnelblick / NetworkManager (enthält Primary + alle Failover-Hubs!).`,
+        ];
+      } else if (clientType === "openconnect") {
+        store.updateProtocol("ocserv", { enabled: true });
+        const u = store.addProtocolUser("ocserv", name, password);
+        syncWireguard();
+        const prof = protoMgr.renderOcservClientProfile(store.snapshot(), u.username);
+        result.password = password;
+        result.filename = prof.filename;
+        result.download_content = prof.content;
+        result.steps = [
+          "ocserv (OpenConnect / AnyConnect SSL-VPN) wurde automatisch aktiviert und User angelegt.",
+          `Verbinde dich mit OpenConnect GUI oder: sudo openconnect --config=${prof.filename} ${hub.public_endpoint.split(":")[0]}:${store.getProtocols().ocserv.port}`,
+        ];
+      } else if (clientType === "headscale") {
+        store.updateProtocol("headscale", { enabled: true });
+        syncWireguard();
+        let authKey = "<PREAUTH_KEY>";
+        try {
+          try { protoMgr.headscaleCli(["users", "create", "vardnet"]); } catch { /* exists */ }
+          const k = protoMgr.headscaleCli(["preauthkeys", "create", "--user", "vardnet", "--expiration", "24h", "--reusable", "-o", "json"]);
+          if (k.data?.key) authKey = k.data.key;
+        } catch { /* headscale still starting */ }
+        const hs = protoMgr.renderHeadscaleClientScript(store.snapshot(), authKey);
+        result.filename = hs.filename;
+        result.download_content = hs.content;
+        result.steps = [
+          "Headscale Control Plane wurde automatisch aktiviert.",
+          `Führe '${hs.filename}' auf deinem Client aus (tailscale up --login-server=... --accept-routes).`,
+          ...(fullTunnel ? ["Für Roadwarrior-WAN ergänze --exit-node=<hub-node> nach der Registrierung."] : []),
+        ];
+      } else {
+        return sendJson(res, 400, { detail: `Unsupported wizard client '${clientType}'.` });
+      }
+
+      auditEvent({ actor: session.user, action: "WIZARD_PROVISIONED", target: `${scenario}:${clientType}:${name}`, severity: "info" });
+      return sendJson(res, 200, result);
     }
 
     // Periodic & On-Demand Speedtests

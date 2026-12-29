@@ -10,7 +10,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_DIR = process.env.DATA_DIR || "/data";
 const SETTINGS_FILE = path.join(DATA_DIR, "spoke-settings.json");
 const WG_CONF_PATH = process.env.WG_CONF_PATH || "/etc/wireguard/wg0.conf";
-const CURRENT_VERSION = "2026.12.0.0";
+const CURRENT_VERSION = "2026.13.0.0";
 const SPOKE_NAME = process.env.SPOKE_NAME || "spoke";
 
 let ADMIN_USER = process.env.ADMIN_USER || "admin";

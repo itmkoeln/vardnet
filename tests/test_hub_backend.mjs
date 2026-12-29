@@ -233,3 +233,24 @@ test("9. SSO replay protection, One-Time Install Key, Speedtest HMAC & Prometheu
     assert.ok(computeKeyAgeDays("2020-01-01T00:00:00Z") > 90);
   });
 });
+
+test("10. One-Click Wizard (LAN-LAN, RW-LAN, RW-WAN) & SoftEther Multi-Hub Failover", () => {
+  withTmpDir((dir) => {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    store.updateHub({ public_endpoint: "hub1.vpn.example.com", failover_endpoints: ["hub2.vpn.example.com", "hub3.vpn.example.com"] });
+    const se = store.updateSoftether({ enabled: true, enable_sstp: true, ha_failover_mode: "active-active", failover_pinned_hub: "hub-2" });
+    assert.equal(se.failover_pinned_hub, "hub-2");
+    const u = store.addSoftetherUser("win-user", "Pass2026!");
+    const gw = new GatewayManager(path.join(dir, "gw"));
+
+    // Roadwarrior -> LAN (Split Tunnel) vs Roadwarrior -> WAN (Full Tunnel)
+    const sstpSplit = gw.renderSstpClientScript(store.snapshot(), u.username, "windows", { fullTunnel: false });
+    const sstpFull = gw.renderSstpClientScript(store.snapshot(), u.username, "windows", { fullTunnel: true });
+    assert.match(sstpSplit.content, /-SplitTunneling/);
+    assert.ok(!sstpFull.content.includes("-SplitTunneling"));
+    assert.match(sstpFull.content, /VardNet-SSTP-Failover-2/);
+
+    const ovpnFull = gw.renderOvpnClientProfile(store.snapshot(), "rw-wan-user", { fullTunnel: true });
+    assert.match(ovpnFull, /redirect-gateway def1 ipv6/);
+  });
+});

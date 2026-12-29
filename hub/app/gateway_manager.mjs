@@ -95,7 +95,7 @@ export class GatewayManager {
     return `${lines.join("\n")}\n`;
   }
 
-  renderOvpnClientProfile(state, clientName) {
+  renderOvpnClientProfile(state, clientName, { fullTunnel = false } = {}) {
     const hub = state.hub;
     const ovpn = state.gateways.openvpn;
     const pki = this._ensureOvpnPki();
@@ -111,8 +111,9 @@ export class GatewayManager {
     const remotes = [`remote ${hub.public_endpoint.split(":")[0]} ${ovpn.port}`, ...(hub.failover_endpoints || []).map((f) => `remote ${f.split(":")[0]} ${ovpn.port}`)];
     const readIf = (p) => (fs.existsSync(p) ? fs.readFileSync(p, "utf8").trim() : "");
     return [
-      `# VardNet OpenVPN Dual-Stack Client Profile (${clientName})`,
+      `# VardNet OpenVPN Dual-Stack Client Profile (${clientName}${fullTunnel ? " — FULL TUNNEL / WAN" : " — SPLIT TUNNEL / LAN"})`,
       "client", "dev tun", `proto ${ovpn.protocol || "udp"}`, ...remotes,
+      ...(fullTunnel ? ["redirect-gateway def1 ipv6"] : []),
       "resolv-retry infinite", "nobind", "persist-key", "persist-tun", "remote-cert-tls server",
       "data-ciphers AES-256-GCM:CHACHA20-POLY1305", "tls-version-min 1.3",
       "<ca>", readIf(path.join(pki, "ca.crt")), "</ca>",
@@ -142,28 +143,30 @@ export class GatewayManager {
     ].join("\n");
   }
 
-  renderSstpClientScript(state, username, fmt = "windows") {
+  renderSstpClientScript(state, username, fmt = "windows", { fullTunnel = false } = {}) {
     const hub = state.hub;
     const se = state.gateways.softether;
     const hosts = [hub.public_endpoint.split(":")[0], ...(hub.failover_endpoints || []).map((x) => x.split(":")[0])];
     const sstpHost = (se.sstp_hostname || hosts[0]).trim();
     const port = se.port;
+    const splitFlag = fullTunnel ? "" : " -SplitTunneling";
     if (fmt === "linux") {
       return {
         filename: `vardnet-sstp-${username}.sh`,
-        content: `#!/usr/bin/env bash\n# VardNet SSTP Client via SoftEther (Linux sstpc)\nset -euo pipefail\nsudo sstpc --log-stderr --user "${username}" --password "<YOUR_PASSWORD>" "${sstpHost}:${port}" usepeerdns require-mschap-v2 noauth noipdefault defaultroute\n`,
+        content: `#!/usr/bin/env bash\n# VardNet SSTP Client via SoftEther (Linux sstpc — ${fullTunnel ? "FULL TUNNEL / WAN" : "SPLIT TUNNEL / LAN"})\nset -euo pipefail\nsudo sstpc --log-stderr --user "${username}" --password "<YOUR_PASSWORD>" "${sstpHost}:${port}" usepeerdns require-mschap-v2 noauth noipdefault ${fullTunnel ? "defaultroute" : "nodefaultroute"}\n`,
       };
     }
     const lines = [
-      "# VardNet SSTP VPN Client Setup (Windows PowerShell — SoftEther Multi-Hub HA)",
-      `Add-VpnConnection -Name "VardNet-SSTP-Primary" -ServerAddress "${sstpHost}:${port}" -TunnelType Sstp -AuthenticationMethod MSChapv2 -EncryptionLevel Required -SplitTunneling -PassThru`,
-      ...hosts.slice(1).map((fh, i) => `Add-VpnConnection -Name "VardNet-SSTP-Failover-${i + 1}" -ServerAddress "${fh}:${port}" -TunnelType Sstp -AuthenticationMethod MSChapv2 -EncryptionLevel Required -SplitTunneling -PassThru`),
-      `# Connect with Username: ${username}`, "",
+      `# VardNet SSTP VPN Client Setup (Windows Native PowerShell — ${fullTunnel ? "FULL TUNNEL / WAN" : "SPLIT TUNNEL / LAN"})`,
+      `# SoftEther Multi-Hub Failover: Primary ${sstpHost}:${port} + ${hosts.slice(1).length} Failover Hub(s)`,
+      `Add-VpnConnection -Name "VardNet-SSTP-Primary" -ServerAddress "${sstpHost}:${port}" -TunnelType Sstp -AuthenticationMethod MSChapv2 -EncryptionLevel Required${splitFlag} -PassThru`,
+      ...hosts.slice(1).map((fh, i) => `Add-VpnConnection -Name "VardNet-SSTP-Failover-${i + 1}" -ServerAddress "${fh}:${port}" -TunnelType Sstp -AuthenticationMethod MSChapv2 -EncryptionLevel Required${splitFlag} -PassThru`),
+      `# Connect via Windows Settings -> VPN using Username: ${username}`, "",
     ];
     return { filename: `vardnet-sstp-${username}.ps1`, content: lines.join("\n") };
   }
 
-  applyGateways(state, isHubActive = true) {
+  applyGateways(state, isHubActive = true, haStatus = null) {
     fs.mkdirSync(this.ovpnDir, { recursive: true });
     fs.mkdirSync(this.seDir, { recursive: true });
     const ovpn = state.gateways.openvpn;
@@ -174,9 +177,17 @@ export class GatewayManager {
     if (!isHubActive || !ovpn.enabled) this.stopOpenvpn();
     else this._startOpenvpn(confPath);
 
-    const seRun = Boolean(se.enabled) && (isHubActive || se.ha_failover_mode === "active-active");
+    const pinnedHub = se.failover_pinned_hub || "";
+    const localNodeId = haStatus?.node_id || process.env.HA_NODE_ID || "hub-1";
+    const seRun =
+      Boolean(se.enabled) &&
+      (se.ha_failover_mode === "active-active"
+        ? true
+        : pinnedHub
+        ? pinnedHub === localNodeId
+        : isHubActive);
     if (!seRun) this.stopSoftether();
-    else this._syncSoftether(se);
+    else this._syncSoftether(se, { ...state, _ha_peers: haStatus?.peers || [] });
   }
 
   _startOpenvpn(confPath) {
@@ -196,7 +207,7 @@ export class GatewayManager {
     this.ovpnRunning = false;
   }
 
-  _syncSoftether(se) {
+  _syncSoftether(se, state = {}) {
     const srv = which("vpnserver") || which("softether-vpnserver");
     if (!srv) { this.seRunning = false; this.seError = "SoftEther binary not installed."; return; }
     runCmd(srv, ["start"]);
@@ -217,6 +228,19 @@ export class GatewayManager {
       runCmd(vpncmd, ["localhost", "/SERVER", `/HUB:${vhub}`, "/CMD", "UserCreate", u.username, "/GROUP:none", "/REALNAME:none", "/NOTE:managed"]);
       runCmd(vpncmd, ["localhost", "/SERVER", `/HUB:${vhub}`, "/CMD", "UserPasswordSet", u.username, `/PASSWORD:${u.password}`]);
     }
+    // SoftEther Multi-Hub Failover: Cascade links to HA peer Hubs over wg-ha + deterministic tap_se routing
+    const haPeers = state._ha_peers || [];
+    for (const peer of haPeers) {
+      if (!peer.wg_ip_v4 || !peer.node_id) continue;
+      const cascName = `HA_${String(peer.node_id).replace(/[^a-zA-Z0-9_]/g, "_")}`;
+      if (se.ha_failover_mode === "active-active") {
+        runCmd(vpncmd, ["localhost", "/SERVER", `/HUB:${vhub}`, "/CMD", "CascadeCreate", cascName, `/SERVER:${peer.wg_ip_v4}:${se.port}`, `/HUB:${vhub}`, "/USERNAME:ha_cascade"]);
+        runCmd(vpncmd, ["localhost", "/SERVER", `/HUB:${vhub}`, "/CMD", "CascadeOnline", cascName]);
+      } else {
+        runCmd(vpncmd, ["localhost", "/SERVER", `/HUB:${vhub}`, "/CMD", "CascadeOffline", cascName]);
+      }
+    }
+
     if (which("ip") && runCmd("ip", ["link", "show", "dev", "tap_se"]).ok) {
       const n4 = parseCidr(se.subnet_v4);
       const n6 = parseCidr(se.subnet_v6);

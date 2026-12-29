@@ -99,6 +99,7 @@
 
       <!-- Navigation Rail Tabs -->
       <nav class="hud-tabs">
+        <button class="hud-tab" data-tab="wizard">00 // ONE-CLICK WIZARD</button>
         <button class="hud-tab active" data-tab="spokes">01 // TOPOLOGY, 3D RACK &amp; ROUTING</button>
         <button class="hud-tab" data-tab="ha">02 // HUB FAILOVER (WG-HA)</button>
         <button class="hud-tab" data-tab="hub">03 // HUB &amp; PQC CRYPTO</button>
@@ -110,6 +111,111 @@
         <button class="hud-tab" data-tab="security">09 // SECURITY &amp; OPS</button>
         <button class="hud-tab" data-tab="protocols">10 // MULTI-PROTOCOL &amp; PROCESSES</button>
       </nav>
+
+      <!-- TAB 00: ONE-CLICK-FITS-ALL ASSISTANT & SOFTETHER MULTI-HUB FAILOVER -->
+      <section id="tab-wizard" class="tab-panel">
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">ONE-CLICK-FITS-ALL ASSISTANT // EINFACH &amp; ANWENDERFREUNDLICH · ZERO MANUAL CLI</div>
+              <h2>SCHNELL-ASSISTENT: VERBINDUNG IN 1 KLICK EINRICHTEN</h2>
+            </div>
+            <span class="hud-tag cyan">AUTO-PROVISIONING</span>
+          </div>
+
+          <div style="margin-bottom:14px">
+            <div class="kpi-label" style="margin-bottom:8px">1 // WAS MÖCHTEST DU VERBINDEN?</div>
+            <div id="wiz-scenarios" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px">
+              <button type="button" class="hud-btn ghost wiz-sc-btn" data-sc="lan-lan" style="text-align:left;padding:12px;height:auto;white-space:normal">
+                <strong>LAN &harr; LAN</strong><br/><span style="font-size:10px;opacity:0.8">Standort-zu-Standort (Site-to-Site Netzwerke verbinden)</span>
+              </button>
+              <button type="button" class="hud-btn ghost wiz-sc-btn" data-sc="hub-hub" style="text-align:left;padding:12px;height:auto;white-space:normal">
+                <strong>HUB &harr; HUB</strong><br/><span style="font-size:10px;opacity:0.8">Multi-Hub HA &amp; SoftEther Failover zwischen Hubs</span>
+              </button>
+              <button type="button" class="hud-btn primary wiz-sc-btn active" data-sc="rw-lan" style="text-align:left;padding:12px;height:auto;white-space:normal">
+                <strong>ROADWARRIOR &rarr; LAN</strong><br/><span style="font-size:10px;opacity:0.8">Zugriff auf interne LANs, Internet bleibt lokal (Split)</span>
+              </button>
+              <button type="button" class="hud-btn ghost wiz-sc-btn" data-sc="rw-wan" style="text-align:left;padding:12px;height:auto;white-space:normal">
+                <strong>ROADWARRIOR &rarr; WAN</strong><br/><span style="font-size:10px;opacity:0.8">Gesamter Internet-Traffic über Hub geschützt (Full)</span>
+              </button>
+            </div>
+          </div>
+
+          <div style="margin-bottom:14px">
+            <div class="kpi-label" style="margin-bottom:8px">2 // ICH VERBINDE MICH MIT:</div>
+            <div id="wiz-clients" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px">
+              <button type="button" class="hud-btn primary wiz-cl-btn active" data-cl="windows-sstp" style="text-align:left;padding:10px;height:auto;white-space:normal">
+                <strong>Windows Nativ</strong><br/><span style="font-size:10px;opacity:0.8">SSTP via SoftEther (.ps1)</span>
+              </button>
+              <button type="button" class="hud-btn ghost wiz-cl-btn" data-cl="softether" style="text-align:left;padding:10px;height:auto;white-space:normal">
+                <strong>SoftEther Client</strong><br/><span style="font-size:10px;opacity:0.8">SSL-VPN + Hub-Failover</span>
+              </button>
+              <button type="button" class="hud-btn ghost wiz-cl-btn" data-cl="wireguard" style="text-align:left;padding:10px;height:auto;white-space:normal">
+                <strong>WireGuard</strong><br/><span style="font-size:10px;opacity:0.8">Multi-Hub QR &amp; .conf</span>
+              </button>
+              <button type="button" class="hud-btn ghost wiz-cl-btn" data-cl="openvpn" style="text-align:left;padding:10px;height:auto;white-space:normal">
+                <strong>OpenVPN</strong><br/><span style="font-size:10px;opacity:0.8">.ovpn (ECDSA P-384)</span>
+              </button>
+              <button type="button" class="hud-btn ghost wiz-cl-btn" data-cl="openconnect" style="text-align:left;padding:10px;height:auto;white-space:normal">
+                <strong>OpenConnect</strong><br/><span style="font-size:10px;opacity:0.8">ocserv / AnyConnect</span>
+              </button>
+              <button type="button" class="hud-btn ghost wiz-cl-btn" data-cl="headscale" style="text-align:left;padding:10px;height:auto;white-space:normal">
+                <strong>Headscale</strong><br/><span style="font-size:10px;opacity:0.8">Tailscale Onboarding</span>
+              </button>
+            </div>
+          </div>
+
+          <form id="wizard-form" class="form-grid">
+            <label class="hud-field"><span>3 // NAME (GERÄT / BENUTZER / STANDORT)</span><input type="text" id="wiz-name" placeholder="z.B. laptop-thomas oder buero-hamburg" required /></label>
+            <label class="hud-field" id="wiz-lan-wrap"><span>ZIEL-LAN SUBNETZE (NUR FÜR LAN &harr; LAN, OPTIONAL)</span><input type="text" id="wiz-lans" placeholder="192.168.50.0/24, fd00:50::/64" /></label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary">JETZT IN 1 KLICK EINRICHTEN &amp; CONFIG ERZEUGEN &gt;</button>
+              <span id="wiz-msg" class="panel-note"></span>
+            </div>
+          </form>
+
+          <div id="wiz-result-box" class="hidden" style="margin-top:14px;border:1px solid var(--cyan);padding:14px;border-radius:4px">
+            <div class="panel-head" style="margin-bottom:8px">
+              <h3 id="wiz-res-title" style="margin:0">FERTIG KONFIGURIERT</h3>
+              <div class="head-actions">
+                <button id="btn-wiz-copy" class="hud-btn ghost sm" type="button">KOPIEREN</button>
+                <button id="btn-wiz-download" class="hud-btn primary sm" type="button">KONFIGURATION HERUNTERLADEN</button>
+              </div>
+            </div>
+            <div id="wiz-res-creds" class="info-box hidden" style="margin-bottom:8px;font-size:12px"></div>
+            <ol id="wiz-res-steps" style="margin:0 0 10px 18px;font-size:12px;line-height:1.6"></ol>
+            <div id="wiz-res-qrs" style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:10px"></div>
+            <pre id="wiz-res-code" class="code-box" style="max-height:220px;overflow:auto"></pre>
+          </div>
+        </div>
+
+        <!-- SoftEther Multi-Hub Failover Control Panel -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">SOFTETHER &amp; SSTP MULTI-HUB HA // CASCADE ÜBER WG-HA · AUTOMATISCHES FAILOVER</div>
+              <h2>SOFTETHER VPN FAILOVER ZWISCHEN HUB NODES</h2>
+            </div>
+            <div class="head-actions">
+              <span id="se-ha-badge" class="hud-tag cyan">SOFTETHER HA: READY</span>
+              <button id="btn-se-ha-active" class="hud-btn primary sm" type="button">ACTIVE / ACTIVE</button>
+              <button id="btn-se-ha-standby" class="hud-btn ghost sm" type="button">ACTIVE / STANDBY</button>
+              <button id="btn-se-ha-auto" class="hud-btn ghost sm" type="button">AUTO ELECTION</button>
+            </div>
+          </div>
+          <div id="se-ha-endpoints" class="info-box" style="margin-bottom:10px;font-size:11px">FAILOVER ENDPOINTS: —</div>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead><tr><th>HUB NODE</th><th>WG-HA IP</th><th>ERICHBAR</th><th>SOFTETHER / SSTP</th><th>FAILOVER-AKTION</th></tr></thead>
+              <tbody id="se-ha-tbody"><tr><td colspan="5" class="empty-cell">LOADING SOFTETHER HA NODES...</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
 
       <!-- TAB 01: TOPOLOGY, 3D RACK, SPOKES & LIVE ROUTING MATRIX -->
       <section id="tab-spokes" class="tab-panel active">
@@ -1211,7 +1317,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.12.0.0 "LUMA LEONO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.13.0.0 "MAGIA MEDUZO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

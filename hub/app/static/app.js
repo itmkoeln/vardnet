@@ -122,6 +122,7 @@ async function refreshAll() {
     renderSecurityOps();
     renderMultiProtocolPanel();
     renderSpeedtestPanel();
+    renderSoftetherFailoverPanel();
     checkHubUpdates();
   } catch (err) {
     console.error("Telemetry sync error:", err);
@@ -2971,6 +2972,139 @@ window.runSingleSpeedtest = async function (targetType, targetId) {
     msg.textContent = `ERR: ${err.message}`;
   }
 };
+
+// ---------------------------------------------------------------------------
+// 00 // ONE-CLICK-FITS-ALL ASSISTANT & SOFTETHER MULTI-HUB FAILOVER
+// ---------------------------------------------------------------------------
+let _wizScenario = "rw-lan";
+let _wizClient = "windows-sstp";
+let _wizLastResult = null;
+
+document.querySelectorAll(".wiz-sc-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    _wizScenario = btn.dataset.sc;
+    document.querySelectorAll(".wiz-sc-btn").forEach((b) => {
+      b.classList.toggle("primary", b === btn);
+      b.classList.toggle("ghost", b !== btn);
+    });
+    const lanWrap = document.getElementById("wiz-lan-wrap");
+    if (lanWrap) lanWrap.style.opacity = _wizScenario === "lan-lan" ? "1" : "0.45";
+  });
+});
+
+document.querySelectorAll(".wiz-cl-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    _wizClient = btn.dataset.cl;
+    document.querySelectorAll(".wiz-cl-btn").forEach((b) => {
+      b.classList.toggle("primary", b === btn);
+      b.classList.toggle("ghost", b !== btn);
+    });
+  });
+});
+
+document.getElementById("wizard-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("wiz-msg");
+  msg.textContent = "KONFIGURIERE LIVE...";
+  try {
+    const res = await api("/api/wizard/provision", {
+      method: "POST",
+      body: JSON.stringify({
+        scenario: _wizScenario,
+        client: _wizClient,
+        name: document.getElementById("wiz-name").value.trim(),
+        lan_subnets: document.getElementById("wiz-lans").value.trim(),
+      }),
+    });
+    _wizLastResult = res;
+    document.getElementById("wiz-res-title").textContent = `BEREIT: ${res.scenario.toUpperCase()} VIA ${res.client.toUpperCase()} (${res.name})`;
+    const creds = document.getElementById("wiz-res-creds");
+    if (res.password) {
+      creds.innerHTML = `<strong>ZUGANGSDATEN:</strong> Benutzer: <code>${escapeHtml(res.username)}</code> &nbsp;|&nbsp; Passwort: <code>${escapeHtml(res.password)}</code>`;
+      creds.classList.remove("hidden");
+    } else {
+      creds.classList.add("hidden");
+    }
+    document.getElementById("wiz-res-steps").innerHTML = (res.steps || []).map((s) => `<li>${escapeHtml(s)}</li>`).join("");
+    document.getElementById("wiz-res-qrs").innerHTML = (res.qr_profiles || [])
+      .map(
+        (p) => `<div style="background:#fff;color:#0b1220;padding:8px;border-radius:4px;text-align:center;max-width:210px">
+          <div style="font-size:10px;font-weight:700;margin-bottom:4px">${escapeHtml(p.label)}</div>
+          <div>${p.qr_svg || ""}</div>
+          <div style="font-size:9px;word-break:break-all">${escapeHtml(p.endpoint || "")}</div>
+        </div>`
+      )
+      .join("");
+    document.getElementById("wiz-res-code").textContent = res.download_content || "";
+    document.getElementById("wiz-result-box").classList.remove("hidden");
+    msg.textContent = "ERFOLGREICH PROVISIONIERT!";
+    refreshAll();
+  } catch (err) {
+    msg.textContent = `FEHLER: ${err.message}`;
+  }
+});
+
+document.getElementById("btn-wiz-download")?.addEventListener("click", () => {
+  if (!_wizLastResult?.download_content) return;
+  const blob = new Blob([_wizLastResult.download_content], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = _wizLastResult.filename || "vardnet-config.txt";
+  a.click();
+});
+
+document.getElementById("btn-wiz-copy")?.addEventListener("click", () => {
+  if (_wizLastResult?.download_content) navigator.clipboard?.writeText(_wizLastResult.download_content);
+});
+
+async function renderSoftetherFailoverPanel() {
+  try {
+    const data = await api("/api/softether/failover").catch(() => null);
+    if (!data) return;
+    const badge = document.getElementById("se-ha-badge");
+    if (badge) {
+      badge.textContent = data.enabled
+        ? `SOFTETHER ${(data.ha_failover_mode || "active-standby").toUpperCase()}${data.failover_pinned_hub ? ` (PIN: ${data.failover_pinned_hub})` : ""}`
+        : "SOFTETHER: DISABLED";
+      badge.className = `hud-tag ${data.enabled ? "cyan" : "muted"}`;
+    }
+    const epEl = document.getElementById("se-ha-endpoints");
+    if (epEl) {
+      epEl.textContent = `VIRTUAL HUB: ${data.virtual_hub} · SSTP: ${data.sstp_enabled ? "ON" : "OFF"} (${data.sstp_hostname}) · FAILOVER ENDPOINTS: ${(data.failover_endpoints || []).join(" -> ")}`;
+    }
+    const tb = document.getElementById("se-ha-tbody");
+    if (tb) {
+      tb.innerHTML = (data.nodes || []).length
+        ? data.nodes
+            .map(
+              (n) => `<tr>
+                <td class="mono"><strong>${escapeHtml(n.node_id)}</strong> ${n.is_local ? '<span class="hud-tag cyan">LOCAL</span>' : ""}</td>
+                <td class="mono">${escapeHtml(n.wg_ip_v4 || "-")}</td>
+                <td><span class="hud-tag ${n.reachable ? "cyan" : "alarm"}">${n.reachable ? "ONLINE" : "OFFLINE"}</span></td>
+                <td><span class="hud-tag ${n.softether_active ? "cyan" : "muted"}">${n.softether_active ? "ACTIVE" : "STANDBY"}</span></td>
+                <td><button class="hud-btn ghost sm" onclick="switchSoftetherFailover('${escapeHtml(n.node_id)}', null)">PIN HUB</button></td>
+              </tr>`
+            )
+            .join("")
+        : `<tr><td colspan="5" class="empty-cell">NO HA HUB NODES.</td></tr>`;
+    }
+  } catch (err) {
+    console.warn("SoftEther HA panel error:", err);
+  }
+}
+
+window.switchSoftetherFailover = async function (targetHub, mode) {
+  const payload = { enabled: true };
+  if (targetHub !== null) payload.target_hub = targetHub;
+  if (mode) payload.ha_failover_mode = mode;
+  await api("/api/softether/failover/switch", { method: "POST", body: JSON.stringify(payload) });
+  renderSoftetherFailoverPanel();
+  refreshAll();
+};
+
+document.getElementById("btn-se-ha-active")?.addEventListener("click", () => switchSoftetherFailover("auto", "active-active"));
+document.getElementById("btn-se-ha-standby")?.addEventListener("click", () => switchSoftetherFailover("auto", "active-standby"));
+document.getElementById("btn-se-ha-auto")?.addEventListener("click", () => switchSoftetherFailover("auto", null));
 
 (function setDynamicCopyright() {
   const el = document.getElementById("vardnet-copyright");

@@ -89,6 +89,7 @@ export class StateStore {
         subnet_v6: process.env.SOFTETHER_SUBNET_V6 || "fd10:120::/64",
         cipher: process.env.SOFTETHER_CIPHER || "TLS_AES_256_GCM_SHA384",
         ha_failover_mode: process.env.SOFTETHER_HA_MODE || "active-standby",
+        failover_pinned_hub: "",
         sstp_hostname: process.env.SOFTETHER_SSTP_HOSTNAME || "",
         enable_openvpn_clone: true,
         enable_sstp: true,
@@ -700,6 +701,7 @@ export class StateStore {
       s.ha_failover_mode = m;
     }
     if (u.sstp_hostname !== undefined) s.sstp_hostname = String(u.sstp_hostname).trim();
+    if (u.failover_pinned_hub !== undefined) s.failover_pinned_hub = String(u.failover_pinned_hub || "").trim();
     this._bumpRevision();
     this._save();
     return clone(s);

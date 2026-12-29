@@ -7,6 +7,18 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.13.0.0] — *"Magia Meduzo"* (2026-12-29)
+*Magic Jellyfish — One-Click-Fits-All Connection Assistant (`LAN↔LAN`, `Hub↔Hub`, `Roadwarrior→LAN`, `Roadwarrior→WAN`) & SoftEther Multi-Hub Failover*
+
+### Added
+- **One-Click-Fits-All Assistant (`00 // ONE-CLICK WIZARD`, `POST /api/wizard/provision`):**
+  - User-friendly 3-step guided provisioning for **LAN ↔ LAN**, **Hub ↔ Hub**, **Roadwarrior → LAN (Split-Tunnel)**, and **Roadwarrior → WAN (Full-Tunnel)**.
+  - Direct **"Ich verbinde mich mit:"** client selector supporting **Windows Native (SSTP via SoftEther)**, **SoftEther Client**, **WireGuard** (with instant Multi-Hub SVG QR codes), **OpenVPN** (with automatic `redirect-gateway` for WAN), **OpenConnect (`ocserv`)**, and **Headscale (Tailscale)** — auto-enabling the backend daemon, creating credentials/peers, and generating ready-to-download client configs & step-by-step instructions.
+- **SoftEther VPN Multi-Hub Failover (`GET /api/softether/failover`, `POST /api/softether/failover/switch`):**
+  - Real `CascadeCreate` / `CascadeOnline` HA bridging over `wg-ha` in `active-active` mode and automatic Hub leader failover + manual Hub pinning (`active-standby` / `active-active` / `auto`) in the Web UI, with all downloadable SoftEther & Windows SSTP client scripts containing Primary + all Failover Hub endpoints.
+
+---
+
 ## [2026.12.0.0] — *"Luma Leono"* (2026-12-29)
 *Luminous Lion — Full Backend Port to Node.js 24 LTS (ESM, Native `node:crypto`, `node:http`, `node:test`) with 100% Feature Parity*
 
