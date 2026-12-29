@@ -961,7 +961,14 @@ function renderRoutingOverview() {
             <span style="color:#C9E3F0">${escapeHtml(r.via)}</span>
           </td>
           <td class="mono" style="font-size:10.5px;color:#8FAAC2">${escapeHtml(r.protocol)}</td>
-          <td class="mono"><strong>M:${escapeHtml(r.metric)}</strong></td>
+          <td class="mono">
+            <strong>M:${escapeHtml(r.metric)}</strong>
+            ${
+              r.speedtest_dl_mbps != null
+                ? `<div class="panel-note" style="color:var(--cyan)">&darr; ${r.speedtest_dl_mbps} / &uarr; ${r.speedtest_ul_mbps ?? 0} Mbps · ${r.speedtest_rtt_ms ?? "-"} ms</div>`
+                : `<div class="panel-note">NO SPEEDTEST YET</div>`
+            }
+          </td>
         </tr>`;
     })
     .join("");

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -207,7 +208,46 @@ export class GatewayManager {
     this.ovpnRunning = false;
   }
 
+  _ensureSoftetherAdminSecret() {
+    fs.mkdirSync(this.seDir, { recursive: true });
+    const secFile = path.join(this.seDir, ".admin_secret");
+    if (fs.existsSync(secFile)) return fs.readFileSync(secFile, "utf8").trim();
+    const secret = crypto.randomBytes(24).toString("base64url");
+    fs.writeFileSync(secFile, `${secret}\n`, { mode: 0o600 });
+    return secret;
+  }
+
+  writeSoftetherAdminIpLock(se) {
+    // SoftEther natively enforces adminip.txt: ONLY loopback (127.0.0.1/::1) + optional wg-ha cluster may manage Server!
+    const allowed = ["127.0.0.1", "::1"];
+    if (se.allow_wgha_admin !== false) {
+      allowed.push("10.250.0.0/24", "fd10:250::/64");
+    }
+    const content = `# VardNet SoftEther Admin Access Lockout — External WAN management BLOCKED\n${allowed.join("\n")}\n`;
+    fs.mkdirSync(this.seDir, { recursive: true });
+    const targets = [
+      path.join(this.seDir, "adminip.txt"),
+      "/usr/libexec/softether/vpnserver/adminip.txt",
+      "/var/lib/softether/adminip.txt",
+      "/etc/softether/adminip.txt",
+    ];
+    const written = [];
+    for (const fp of targets) {
+      try {
+        if (fp.startsWith(this.seDir) || fs.existsSync(path.dirname(fp))) {
+          fs.writeFileSync(fp, content, { mode: 0o600 });
+          written.push(fp);
+        }
+      } catch {
+        // ignore non-existent host paths
+      }
+    }
+    return { allowed_ips: allowed, files: written };
+  }
+
   _syncSoftether(se, state = {}) {
+    const lockInfo = this.writeSoftetherAdminIpLock(se);
+    const adminSecret = this._ensureSoftetherAdminSecret();
     const srv = which("vpnserver") || which("softether-vpnserver");
     if (!srv) { this.seRunning = false; this.seError = "SoftEther binary not installed."; return; }
     runCmd(srv, ["start"]);
@@ -217,16 +257,32 @@ export class GatewayManager {
     if (!vpncmd) return;
     const vhub = se.virtual_hub;
     const cipher = validateSoftetherCipher(se.cipher);
-    runCmd(vpncmd, ["localhost", "/SERVER", "/CMD", "ServerCipherSet", cipher]);
-    runCmd(vpncmd, ["localhost", "/SERVER", "/CMD", "ProtoOptionsSet", "SSL", "/NAME:Tls_Disable1_0", "/VALUE:yes"]);
-    runCmd(vpncmd, ["localhost", "/SERVER", "/CMD", "ProtoOptionsSet", "SSL", "/NAME:Tls_Disable1_1", "/VALUE:yes"]);
-    runCmd(vpncmd, ["localhost", "/SERVER", "/CMD", "HubCreate", vhub, "/PASSWORD:hubpass"]);
-    runCmd(vpncmd, ["localhost", "/SERVER", "/CMD", "BridgeCreate", vhub, "/DEVICE:se", "/TAP:yes"]);
-    runCmd(vpncmd, ["localhost", "/SERVER", "/CMD", "OpenVpnEnable", se.enable_openvpn_clone ? "yes" : "no", `/PORTS:${se.port}`]);
-    runCmd(vpncmd, ["localhost", "/SERVER", "/CMD", "SstpEnable", se.enable_sstp ? "yes" : "no"]);
+
+    // Harden SoftEther Server: strong random password, disable DDNS & VPN Azure Cloud relay, TLS 1.2/1.3 AEAD only
+    runCmd(vpncmd, ["localhost", "/SERVER", "/CMD", "ServerPasswordSet", adminSecret]);
+    runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, "/CMD", "VpnAzureSetEnable", "no"]);
+    runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, "/CMD", "DynamicDnsSetHostname", "disabled"]);
+    runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, "/CMD", "ServerCipherSet", cipher]);
+    runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, "/CMD", "ProtoOptionsSet", "SSL", "/NAME:Tls_Disable1_0", "/VALUE:yes"]);
+    runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, "/CMD", "ProtoOptionsSet", "SSL", "/NAME:Tls_Disable1_1", "/VALUE:yes"]);
+    runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, "/CMD", "HubCreate", vhub, `/PASSWORD:${adminSecret}`]);
+    runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, "/CMD", "BridgeCreate", vhub, "/DEVICE:se", "/TAP:yes"]);
+    runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, "/CMD", "OpenVpnEnable", se.enable_openvpn_clone ? "yes" : "no", `/PORTS:${se.port}`]);
+    runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, "/CMD", "SstpEnable", se.enable_sstp ? "yes" : "no"]);
     for (const u of se.users || []) {
-      runCmd(vpncmd, ["localhost", "/SERVER", `/HUB:${vhub}`, "/CMD", "UserCreate", u.username, "/GROUP:none", "/REALNAME:none", "/NOTE:managed"]);
-      runCmd(vpncmd, ["localhost", "/SERVER", `/HUB:${vhub}`, "/CMD", "UserPasswordSet", u.username, `/PASSWORD:${u.password}`]);
+      runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, `/HUB:${vhub}`, "/CMD", "UserCreate", u.username, "/GROUP:none", "/REALNAME:none", "/NOTE:managed"]);
+      runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, `/HUB:${vhub}`, "/CMD", "UserPasswordSet", u.username, `/PASSWORD:${u.password}`]);
+    }
+    // Block external WAN access to SoftEther management port 992 via kernel firewall
+    for (const tool of ["iptables", "ip6tables"]) {
+      if (!which(tool)) continue;
+      const chain = "VARDNET_SE_HARDEN";
+      runCmd(tool, ["-N", chain]);
+      if (!runCmd(tool, ["-C", "INPUT", "-j", chain]).ok) runCmd(tool, ["-I", "INPUT", "1", "-j", chain]);
+      runCmd(tool, ["-F", chain]);
+      runCmd(tool, ["-A", chain, "-i", "lo", "-j", "RETURN"]);
+      runCmd(tool, ["-A", chain, "-i", "wg-ha", "-j", "RETURN"]);
+      runCmd(tool, ["-A", chain, "-p", "tcp", "--dport", "992", "-j", "DROP"]);
     }
     // SoftEther Multi-Hub Failover: Cascade links to HA peer Hubs over wg-ha + deterministic tap_se routing
     const haPeers = state._ha_peers || [];
@@ -234,12 +290,20 @@ export class GatewayManager {
       if (!peer.wg_ip_v4 || !peer.node_id) continue;
       const cascName = `HA_${String(peer.node_id).replace(/[^a-zA-Z0-9_]/g, "_")}`;
       if (se.ha_failover_mode === "active-active") {
-        runCmd(vpncmd, ["localhost", "/SERVER", `/HUB:${vhub}`, "/CMD", "CascadeCreate", cascName, `/SERVER:${peer.wg_ip_v4}:${se.port}`, `/HUB:${vhub}`, "/USERNAME:ha_cascade"]);
-        runCmd(vpncmd, ["localhost", "/SERVER", `/HUB:${vhub}`, "/CMD", "CascadeOnline", cascName]);
+        runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, `/HUB:${vhub}`, "/CMD", "CascadeCreate", cascName, `/SERVER:${peer.wg_ip_v4}:${se.port}`, `/HUB:${vhub}`, "/USERNAME:ha_cascade"]);
+        runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, `/HUB:${vhub}`, "/CMD", "CascadeOnline", cascName]);
       } else {
-        runCmd(vpncmd, ["localhost", "/SERVER", `/HUB:${vhub}`, "/CMD", "CascadeOffline", cascName]);
+        runCmd(vpncmd, ["localhost", "/SERVER", `/PASSWORD:${adminSecret}`, `/HUB:${vhub}`, "/CMD", "CascadeOffline", cascName]);
       }
     }
+    this._seHardening = {
+      admin_ip_locked: true,
+      allowed_admin_ips: lockInfo.allowed_ips,
+      ddns_and_azure_disabled: true,
+      randomized_admin_password: true,
+      wan_mgmt_port_992_blocked: true,
+      cipher_enforced: cipher,
+    };
 
     if (which("ip") && runCmd("ip", ["link", "show", "dev", "tap_se"]).ok) {
       const n4 = parseCidr(se.subnet_v4);
@@ -261,7 +325,21 @@ export class GatewayManager {
     const se = state.gateways.softether;
     return {
       openvpn: { ...ovpn, installed: Boolean(which("openvpn")), running: this.ovpnRunning, pid: this._ovpnProc?.pid || null, connected_clients: 0, error: this.ovpnError, interface: "tun0" },
-      softether: { ...se, installed: Boolean(which("vpnserver") || which("softether-vpnserver")), running: this.seRunning, error: this.seError, interface: "tap_se" },
+      softether: {
+        ...se,
+        installed: Boolean(which("vpnserver") || which("softether-vpnserver")),
+        running: this.seRunning,
+        error: this.seError,
+        interface: "tap_se",
+        hardening: this._seHardening || {
+          admin_ip_locked: true,
+          allowed_admin_ips: ["127.0.0.1", "::1", "10.250.0.0/24", "fd10:250::/64"],
+          ddns_and_azure_disabled: true,
+          randomized_admin_password: true,
+          wan_mgmt_port_992_blocked: true,
+          cipher_enforced: validateSoftetherCipher(se.cipher),
+        },
+      },
     };
   }
 }

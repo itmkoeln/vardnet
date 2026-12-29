@@ -39,6 +39,7 @@ import { StateStore } from "./storage.mjs";
 import { HubTCPObfuscationServer } from "./tcp_relay.mjs";
 import {
   WireGuardManager,
+  computeLinkMetric,
   electSpokeFailoverWinners,
   generateKeypair,
   generatePsk,
@@ -51,7 +52,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.13.0.0";
+export const CURRENT_VERSION = "2026.14.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -571,16 +572,83 @@ async function handleRequest(req, res) {
     if (m === "POST" && sfMatch) { requireOp(); const b = await readJsonBody(req); store.setSpokeFailoverPin(sfMatch[1], b.spoke_id || null); syncWireguard(); return sendJson(res, 200, { ok: true }); }
     if (m === "GET" && p === "/api/routing-overview") {
       const snap = store.snapshot();
+      const tel = wgMgr.getPeerTelemetry(snap.hub.interface);
+      const latestSt = speedtestMgr.latestByTarget();
+      const ha = haMgr.status();
       const routes = [];
+
+      const metricFor = (targetType, targetId, pubKey = null) => {
+        const st = latestSt[`${targetType}:${targetId}`];
+        const peerTel = pubKey ? tel[pubKey] : null;
+        if (st && st.ok) {
+          const m = computeLinkMetric({
+            status: "online",
+            rttMs: st.rtt_ms,
+            rxMbps: st.download_mbps,
+            txMbps: st.upload_mbps,
+          });
+          return {
+            metric: m.metric,
+            quality: m.quality,
+            tier: m.tier,
+            speedtest_dl_mbps: st.download_mbps,
+            speedtest_ul_mbps: st.upload_mbps,
+            speedtest_rtt_ms: st.rtt_ms,
+            speedtest_jitter_ms: st.jitter_ms,
+            speedtest_ts: st.ts,
+          };
+        }
+        return {
+          metric: peerTel?.metric ?? 20,
+          quality: peerTel?.quality ?? 100,
+          tier: peerTel?.tier ?? "OK",
+          speedtest_dl_mbps: null,
+          speedtest_ul_mbps: null,
+          speedtest_rtt_ms: peerTel?.rtt_ms ?? null,
+          speedtest_jitter_ms: null,
+          speedtest_ts: null,
+        };
+      };
+
+      // 1. Hub <-> Hub HA Mesh routes (wg-ha)
+      for (const peer of ha.peers || []) {
+        const mInfo = metricFor("hub", peer.node_id);
+        routes.push({
+          source: ha.node_id,
+          source_nets: ha.wg_ha_local_v4,
+          destination: peer.node_id,
+          target_cidr: `${peer.wg_ip_v4}/32`,
+          cidr_kind: "ipv4",
+          via: `wg-ha (${peer.endpoint || peer.wg_ip_v4})`,
+          hop_type: "HUB-HA",
+          protocol: "WG-HA MESH",
+          status: peer.reachable ? "LIVE" : "OFFLINE",
+          ...mInfo,
+        });
+      }
+
+      // 2. Spoke <-> Spoke Inter-LAN routes over wg0
       for (const a of snap.spokes || []) {
         for (const b of snap.spokes || []) {
           if (!spokesCanCommunicate(a, b)) continue;
+          const mInfo = metricFor("spoke", b.id, b.public_key);
           for (const cidr of b.lan_subnets || []) {
-            routes.push({ source: a.name, source_nets: (a.lan_subnets || []).join(", "), destination: b.name, target_cidr: cidr, cidr_kind: classifyCidr(cidr), via: `wg0 (${haMgr.nodeId})`, hop_type: "HUB", protocol: "WIREGUARD <-> WIREGUARD", metric: 20, status: "LIVE" });
+            routes.push({
+              source: a.name,
+              source_nets: (a.lan_subnets || []).join(", "),
+              destination: b.name,
+              target_cidr: cidr,
+              cidr_kind: classifyCidr(cidr),
+              via: `wg0 (${ha.node_id})`,
+              hop_type: "HUB",
+              protocol: "WIREGUARD <-> WIREGUARD",
+              status: tel[b.public_key]?.status === "online" ? "LIVE" : "STANDBY",
+              ...mInfo,
+            });
           }
         }
       }
-      return sendJson(res, 200, { ha_mode: haMgr.haMode, total_routes: routes.length, routes });
+      return sendJson(res, 200, { ha_mode: ha.ha_mode, total_routes: routes.length, routes });
     }
 
     // Direct Links

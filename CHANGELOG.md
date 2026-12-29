@@ -7,6 +7,20 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.14.0.0] — *"Nobla Narvalo"* (2026-12-29)
+*Noble Narwhal — Decluttered Domain-Separated Web UI, Speedtest-Enriched Routing Tables & SoftEther External Management Lockout*
+
+### Changed & Added
+- **Clean, Decluttered Navigation & Domain Separation (`hub/app/static/index.html`):**
+  - Split overloaded screens into focused pages: **`00 // ONE-CLICK WIZARD`**, **`01 // WG HUB ↔ SPOKE`**, **`02 // WG HUB ↔ HUB`**, **`03 // ROUTING & SPEEDTESTS`**, **`04 // SOFTETHER & SSTP`**, **`05 // OTHER PROTOCOLS`** (all non-WireGuard protocols except SoftEther: OpenVPN, strongSwan, ocserv, Headscale, Nebula, ZeroTier, Tinc + Process Supervisor), **`06 // HUB & PQC`**, **`07 // ROAMING CLIENTS`**, **`08 // SSO & ACCESS`**, **`09 // SECURITY & OPS`**, and **`10 // RUNBOOK`** (all properly isolated with `hidden` class).
+- **Routing Tables with Live Metric & Last Speedtest Speed (`GET /api/routing-overview` & `03 // ROUTING & SPEEDTESTS`):**
+  - Enriched every Hub↔Hub (`wg-ha`) and Spoke↔Spoke (`wg0`) route row with live computed metric plus the latest measured **Download / Upload Mbps & RTT (ms)** from `SpeedtestManager`.
+- **SoftEther External Access Hardening (`hub/app/gateway_manager.mjs`):**
+  - Automatically writes **`adminip.txt`** restricting SoftEther Server Manager / `vpncmd` administration strictly to `127.0.0.1`, `::1`, and internal `wg-ha` (`10.250.0.0/24`, `fd10:250::/64`).
+  - Generates a persistent 32-character random Server & Virtual Hub admin password (`/data/gateways/softether/.admin_secret`, `0600`), disables SoftEther Dynamic DNS & VPN Azure Cloud Relay (`VpnAzureSetEnable no`), and blocks external WAN access to TCP port `992` via `iptables`/`ip6tables` chain `VARDNET_SE_HARDEN`.
+
+---
+
 ## [2026.13.0.0] — *"Magia Meduzo"* (2026-12-29)
 *Magic Jellyfish — One-Click-Fits-All Connection Assistant (`LAN↔LAN`, `Hub↔Hub`, `Roadwarrior→LAN`, `Roadwarrior→WAN`) & SoftEther Multi-Hub Failover*
 

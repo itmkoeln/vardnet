@@ -97,23 +97,23 @@
         </div>
       </section>
 
-      <!-- Navigation Rail Tabs -->
+      <!-- Navigation Rail Tabs (Cleanly Separated by Domain) -->
       <nav class="hud-tabs">
         <button class="hud-tab" data-tab="wizard">00 // ONE-CLICK WIZARD</button>
-        <button class="hud-tab active" data-tab="spokes">01 // TOPOLOGY, 3D RACK &amp; ROUTING</button>
-        <button class="hud-tab" data-tab="ha">02 // HUB FAILOVER (WG-HA)</button>
-        <button class="hud-tab" data-tab="hub">03 // HUB &amp; PQC CRYPTO</button>
-        <button class="hud-tab" data-tab="gateways">04 // OPENVPN &amp; SOFTETHER</button>
-        <button class="hud-tab" data-tab="diagnostics">05 // KERNEL DIAGNOSTICS</button>
-        <button class="hud-tab" data-tab="runbook">06 // ROUTER RUNBOOK</button>
-        <button class="hud-tab" data-tab="sso">07 // SSO &amp; ACCESS</button>
-        <button class="hud-tab" data-tab="clients">08 // ROAMING CLIENTS</button>
+        <button class="hud-tab active" data-tab="spokes">01 // WG HUB &harr; SPOKE</button>
+        <button class="hud-tab" data-tab="ha">02 // WG HUB &harr; HUB</button>
+        <button class="hud-tab" data-tab="diagnostics">03 // ROUTING &amp; SPEEDTESTS</button>
+        <button class="hud-tab" data-tab="gateways">04 // SOFTETHER &amp; SSTP</button>
+        <button class="hud-tab" data-tab="protocols">05 // OTHER PROTOCOLS</button>
+        <button class="hud-tab" data-tab="hub">06 // HUB &amp; PQC</button>
+        <button class="hud-tab" data-tab="clients">07 // ROAMING CLIENTS</button>
+        <button class="hud-tab" data-tab="sso">08 // SSO &amp; ACCESS</button>
         <button class="hud-tab" data-tab="security">09 // SECURITY &amp; OPS</button>
-        <button class="hud-tab" data-tab="protocols">10 // MULTI-PROTOCOL &amp; PROCESSES</button>
+        <button class="hud-tab" data-tab="runbook">10 // RUNBOOK</button>
       </nav>
 
-      <!-- TAB 00: ONE-CLICK-FITS-ALL ASSISTANT & SOFTETHER MULTI-HUB FAILOVER -->
-      <section id="tab-wizard" class="tab-panel">
+      <!-- TAB 00: ONE-CLICK-FITS-ALL ASSISTANT -->
+      <section id="tab-wizard" class="tab-panel hidden">
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
           <span class="corner bl"></span><span class="corner br"></span>
@@ -190,34 +190,9 @@
             <pre id="wiz-res-code" class="code-box" style="max-height:220px;overflow:auto"></pre>
           </div>
         </div>
-
-        <!-- SoftEther Multi-Hub Failover Control Panel -->
-        <div class="hud-panel">
-          <span class="corner tl"></span><span class="corner tr"></span>
-          <span class="corner bl"></span><span class="corner br"></span>
-          <div class="panel-head">
-            <div>
-              <div class="panel-eyebrow">SOFTETHER &amp; SSTP MULTI-HUB HA // CASCADE ÜBER WG-HA · AUTOMATISCHES FAILOVER</div>
-              <h2>SOFTETHER VPN FAILOVER ZWISCHEN HUB NODES</h2>
-            </div>
-            <div class="head-actions">
-              <span id="se-ha-badge" class="hud-tag cyan">SOFTETHER HA: READY</span>
-              <button id="btn-se-ha-active" class="hud-btn primary sm" type="button">ACTIVE / ACTIVE</button>
-              <button id="btn-se-ha-standby" class="hud-btn ghost sm" type="button">ACTIVE / STANDBY</button>
-              <button id="btn-se-ha-auto" class="hud-btn ghost sm" type="button">AUTO ELECTION</button>
-            </div>
-          </div>
-          <div id="se-ha-endpoints" class="info-box" style="margin-bottom:10px;font-size:11px">FAILOVER ENDPOINTS: —</div>
-          <div class="table-wrap">
-            <table class="hud-table">
-              <thead><tr><th>HUB NODE</th><th>WG-HA IP</th><th>ERICHBAR</th><th>SOFTETHER / SSTP</th><th>FAILOVER-AKTION</th></tr></thead>
-              <tbody id="se-ha-tbody"><tr><td colspan="5" class="empty-cell">LOADING SOFTETHER HA NODES...</td></tr></tbody>
-            </table>
-          </div>
-        </div>
       </section>
 
-      <!-- TAB 01: TOPOLOGY, 3D RACK, SPOKES & LIVE ROUTING MATRIX -->
+      <!-- TAB 01: WIREGUARD HUB <-> SPOKE -->
       <section id="tab-spokes" class="tab-panel active">
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
@@ -238,39 +213,6 @@
           </div>
           <div class="topology-frame">
             <svg id="topology-svg" viewBox="0 0 1200 440" preserveAspectRatio="xMidYMid meet"></svg>
-          </div>
-        </div>
-
-        <!-- LIVE ROUTING MATRIX: SOURCE -> DESTINATION -> VIA -->
-        <div class="hud-panel">
-          <span class="corner tl"></span><span class="corner tr"></span>
-          <span class="corner bl"></span><span class="corner br"></span>
-          <div class="panel-head">
-            <div>
-              <div class="panel-eyebrow">LIVE PATH TELEMETRY // AUTO-UPDATED</div>
-              <h2>ROUTING MATRIX: SOURCE &rarr; DESTINATION &rarr; VIA</h2>
-            </div>
-            <div class="head-actions">
-              <input type="text" id="route-filter" placeholder="FILTER (BERLIN, ULA, GUA, WG-HA, OPENVPN)" style="width:290px;padding:4px 8px;font-size:11px" />
-              <span id="route-count-tag" class="hud-tag cyan">0 ROUTES</span>
-            </div>
-          </div>
-          <div class="table-wrap">
-            <table class="hud-table">
-              <thead>
-                <tr>
-                  <th>STATUS</th>
-                  <th>SOURCE</th>
-                  <th>DESTINATION CIDR</th>
-                  <th>TRANSIT PATH (VIA)</th>
-                  <th>PROTOCOL</th>
-                  <th>METRIC</th>
-                </tr>
-              </thead>
-              <tbody id="routing-overview-tbody">
-                <tr><td colspan="6" class="empty-cell">LOADING LIVE ROUTING MATRIX...</td></tr>
-              </tbody>
-            </table>
           </div>
         </div>
 
@@ -640,48 +582,54 @@
         </div>
       </section>
 
-      <!-- TAB 04: OPENVPN & SOFTETHER CROSS-PROTOCOL GATEWAYS -->
+      <!-- TAB 04: DEDICATED SOFTETHER & SSTP (WITH HARDENING & MULTI-HUB FAILOVER) -->
       <section id="tab-gateways" class="tab-panel hidden">
-        <div class="two-col">
-          <div class="hud-panel">
-            <span class="corner tl"></span><span class="corner tr"></span>
-            <span class="corner bl"></span><span class="corner br"></span>
-            <div class="panel-head">
-              <div>
-                <div class="panel-eyebrow">TUN0 // ECDSA P-384 + TLS-CRYPT // CROSS-PROTOCOL</div>
-                <h2>OPENVPN DUAL-STACK GATEWAY</h2>
-              </div>
-              <span id="ovpn-status-tag" class="hud-tag muted">DISABLED</span>
+        <!-- SoftEther External Access Hardening Banner -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">SOFTETHER MANAGEMENT LOCKOUT // ADMINIP.TXT + IPTABLES + NO DDNS/AZURE CLOUD</div>
+              <h2>SOFTETHER SECURITY HARDENING (EXTERNER ZUGRIFF GESPERRT)</h2>
             </div>
-            <form id="ovpn-form" class="form-grid">
-              <label class="checkbox-row full-width"><input type="checkbox" id="ovpn-enabled" /><span>ENABLE OPENVPN GATEWAY (ROUTES TO ALL SPOKE LANS &amp; SOFTETHER)</span></label>
-              <label class="hud-field"><span>PORT</span><input type="number" id="ovpn-port" value="1194" /></label>
-              <label class="hud-field"><span>PROTOCOL</span><select id="ovpn-proto"><option value="udp">UDP (RECOMMENDED)</option><option value="tcp">TCP</option></select></label>
-              <label class="hud-field"><span>CLIENT POOL IPV4</span><input type="text" id="ovpn-v4" value="10.110.0.0/24" /></label>
-              <label class="hud-field"><span>CLIENT POOL IPV6</span><input type="text" id="ovpn-v6" value="fd10:110::/64" /></label>
-              <div class="full-width form-actions">
-                <button type="submit" class="hud-btn primary">APPLY OPENVPN</button>
-                <label class="hud-btn ghost sm" style="cursor:pointer">
-                  IMPORT .CONF / .OVPN
-                  <input type="file" id="ovpn-import-file" accept=".conf,.ovpn,.txt" style="display:none" />
-                </label>
-                <span id="ovpn-msg" class="panel-note"></span>
-              </div>
-            </form>
-            <div class="panel-head compact-top"><h2>OPENVPN CLIENTS (.OVPN EXPORT)</h2></div>
-            <form id="ovpn-client-form" class="form-actions">
-              <input type="text" id="ovpn-client-name" placeholder="e.g. laptop-max" required style="flex:1" />
-              <button type="submit" class="hud-btn primary">+ ADD CLIENT</button>
-            </form>
-            <div class="table-wrap compact-top">
-              <table class="hud-table">
-                <thead><tr><th>CLIENT</th><th>EXPORT / ACTIONS</th></tr></thead>
-                <tbody id="ovpn-clients-tbody"><tr><td colspan="2" class="empty-cell">NO OPENVPN CLIENTS.</td></tr></tbody>
-              </table>
+            <span class="hud-tag cyan">WAN ADMIN BLOCKED</span>
+          </div>
+          <div class="info-box" style="font-size:11px;line-height:1.6">
+            <strong>Aktiv durchgesetzt:</strong>
+            <code>adminip.txt</code> erlaubt Server-Manager/<code>vpncmd</code> ausschließlich über <code>127.0.0.1</code>, <code>::1</code> &amp; internes <code>wg-ha</code> ·
+            Kernel-Firewall <code>VARDNET_SE_HARDEN</code> blockiert externen Management-Port <code>TCP 992</code> ·
+            SoftEther Dynamic DNS &amp; VPN Azure Cloud Relay sind deaktiviert ·
+            Zufälliges 32-Zeichen Server- &amp; Hub-Admin-Passwort · Nur sichere AEAD/PFS-Cipher (TLS 1.2/1.3).
+          </div>
+        </div>
+
+        <!-- SoftEther Multi-Hub Failover Control Panel -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">SOFTETHER &amp; SSTP MULTI-HUB HA // CASCADE ÜBER WG-HA · AUTOMATISCHES FAILOVER</div>
+              <h2>SOFTETHER VPN FAILOVER ZWISCHEN HUB NODES</h2>
+            </div>
+            <div class="head-actions">
+              <span id="se-ha-badge" class="hud-tag cyan">SOFTETHER HA: READY</span>
+              <button id="btn-se-ha-active" class="hud-btn primary sm" type="button">ACTIVE / ACTIVE</button>
+              <button id="btn-se-ha-standby" class="hud-btn ghost sm" type="button">ACTIVE / STANDBY</button>
+              <button id="btn-se-ha-auto" class="hud-btn ghost sm" type="button">AUTO ELECTION</button>
             </div>
           </div>
+          <div id="se-ha-endpoints" class="info-box" style="margin-bottom:10px;font-size:11px">FAILOVER ENDPOINTS: —</div>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead><tr><th>HUB NODE</th><th>WG-HA IP</th><th>ERREICHBAR</th><th>SOFTETHER / SSTP</th><th>FAILOVER-AKTION</th></tr></thead>
+              <tbody id="se-ha-tbody"><tr><td colspan="5" class="empty-cell">LOADING SOFTETHER HA NODES...</td></tr></tbody>
+            </table>
+          </div>
+        </div>
 
-          <div class="hud-panel">
+        <div class="hud-panel">
             <span class="corner tl"></span><span class="corner tr"></span>
             <span class="corner bl"></span><span class="corner br"></span>
             <div class="panel-head">
@@ -741,11 +689,42 @@
               </table>
             </div>
           </div>
-        </div>
       </section>
 
-      <!-- TAB 05: KERNEL DIAGNOSTICS & PERIODIC SPEEDTESTS -->
+      <!-- TAB 03: ROUTING TABLES (WITH METRICS + LAST SPEEDTEST) & KERNEL DIAGNOSTICS -->
       <section id="tab-diagnostics" class="tab-panel hidden">
+        <!-- LIVE ROUTING MATRIX: SOURCE -> DESTINATION -> VIA -> METRIC + LAST SPEEDTEST -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">LIVE ROUTING TABLE // CURRENT METRIC + LAST SPEEDTEST THROUGHPUT</div>
+              <h2>ROUTING MATRIX: SOURCE &rarr; DESTINATION &rarr; VIA &amp; SPEEDTEST</h2>
+            </div>
+            <div class="head-actions">
+              <input type="text" id="route-filter" placeholder="FILTER (BERLIN, ULA, GUA, WG-HA, OPENVPN)" style="width:290px;padding:4px 8px;font-size:11px" />
+              <span id="route-count-tag" class="hud-tag cyan">0 ROUTES</span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead>
+                <tr>
+                  <th>STATUS</th>
+                  <th>SOURCE</th>
+                  <th>DESTINATION CIDR</th>
+                  <th>TRANSIT PATH (VIA)</th>
+                  <th>PROTOCOL</th>
+                  <th>METRIC &amp; LAST SPEEDTEST</th>
+                </tr>
+              </thead>
+              <tbody id="routing-overview-tbody">
+                <tr><td colspan="6" class="empty-cell">LOADING LIVE ROUTING MATRIX...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
         <!-- Periodic & On-Demand Speedtests (Hub <-> Hub & Hub <-> Spoke) -->
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
@@ -983,7 +962,7 @@
       </section>
 
       <!-- TAB 09: SECURITY & OPS (TOTP-MFA, KEY ROTATION, PROMETHEUS/WEBHOOKS, AUDIT LOG) -->
-      <section id="tab-security" class="tab-panel">
+      <section id="tab-security" class="tab-panel hidden">
         <div class="grid-2">
           <!-- TOTP-MFA & 8 Recovery Codes -->
           <div class="hud-panel">
@@ -1115,8 +1094,46 @@
         </div>
       </section>
 
-      <!-- TAB 10: MULTI-PROTOCOL VPN ENGINE, INTER-PROTOCOL MATRIX & PROCESS SUPERVISOR -->
-      <section id="tab-protocols" class="tab-panel">
+      <!-- TAB 05: ALL NON-WIREGUARD PROTOCOLS (EXCEPT SOFTETHER) & PROCESS SUPERVISOR -->
+      <section id="tab-protocols" class="tab-panel hidden">
+        <!-- OpenVPN Dual-Stack Gateway (Non-WireGuard) -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">TUN0 // ECDSA P-384 + TLS-CRYPT // NON-WIREGUARD PROTOCOL</div>
+              <h2>OPENVPN DUAL-STACK GATEWAY</h2>
+            </div>
+            <span id="ovpn-status-tag" class="hud-tag muted">DISABLED</span>
+          </div>
+          <form id="ovpn-form" class="form-grid">
+            <label class="checkbox-row full-width"><input type="checkbox" id="ovpn-enabled" /><span>ENABLE OPENVPN GATEWAY (ROUTES TO ALL SPOKE LANS &amp; PROTOCOLS)</span></label>
+            <label class="hud-field"><span>PORT</span><input type="number" id="ovpn-port" value="1194" /></label>
+            <label class="hud-field"><span>PROTOCOL</span><select id="ovpn-proto"><option value="udp">UDP (RECOMMENDED)</option><option value="tcp">TCP</option></select></label>
+            <label class="hud-field"><span>CLIENT POOL IPV4</span><input type="text" id="ovpn-v4" value="10.110.0.0/24" /></label>
+            <label class="hud-field"><span>CLIENT POOL IPV6</span><input type="text" id="ovpn-v6" value="fd10:110::/64" /></label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary">APPLY OPENVPN</button>
+              <label class="hud-btn ghost sm" style="cursor:pointer">
+                IMPORT .CONF / .OVPN
+                <input type="file" id="ovpn-import-file" accept=".conf,.ovpn,.txt" style="display:none" />
+              </label>
+              <span id="ovpn-msg" class="panel-note"></span>
+            </div>
+          </form>
+          <div class="panel-head compact-top"><h2>OPENVPN CLIENTS (.OVPN EXPORT)</h2></div>
+          <form id="ovpn-client-form" class="form-actions">
+            <input type="text" id="ovpn-client-name" placeholder="e.g. laptop-max" required style="flex:1" />
+            <button type="submit" class="hud-btn primary">+ ADD CLIENT</button>
+          </form>
+          <div class="table-wrap compact-top">
+            <table class="hud-table">
+              <thead><tr><th>CLIENT</th><th>EXPORT / ACTIONS</th></tr></thead>
+              <tbody id="ovpn-clients-tbody"><tr><td colspan="2" class="empty-cell">NO OPENVPN CLIENTS.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
         <!-- Unified Process Supervisor for ALL Hub Daemons -->
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
@@ -1317,7 +1334,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.13.0.0 "MAGIA MEDUZO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.14.0.0 "NOBLA NARVALO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

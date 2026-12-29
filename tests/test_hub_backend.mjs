@@ -254,3 +254,23 @@ test("10. One-Click Wizard (LAN-LAN, RW-LAN, RW-WAN) & SoftEther Multi-Hub Failo
     assert.match(ovpnFull, /redirect-gateway def1 ipv6/);
   });
 });
+
+test("11. SoftEther External Access Hardening (adminip.txt loopback/wg-ha lock & random admin secret)", () => {
+  withTmpDir((dir) => {
+    const gw = new GatewayManager(path.join(dir, "gw"));
+    const lock = gw.writeSoftetherAdminIpLock({ allow_wgha_admin: true });
+    assert.ok(lock.allowed_ips.includes("127.0.0.1"));
+    assert.ok(lock.allowed_ips.includes("::1"));
+    assert.ok(lock.allowed_ips.includes("10.250.0.0/24"));
+    const adminIpFile = path.join(dir, "gw", "softether", "adminip.txt");
+    assert.ok(fs.existsSync(adminIpFile));
+    const txt = fs.readFileSync(adminIpFile, "utf8");
+    assert.match(txt, /127\.0\.0\.1/);
+    assert.ok(!txt.includes("0.0.0.0"));
+
+    const sec1 = gw._ensureSoftetherAdminSecret();
+    const sec2 = gw._ensureSoftetherAdminSecret();
+    assert.ok(sec1.length >= 24);
+    assert.equal(sec1, sec2);
+  });
+});
