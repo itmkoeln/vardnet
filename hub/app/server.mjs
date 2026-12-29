@@ -16,6 +16,7 @@ import { HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager } from "./install_env.mjs";
 import { cidrContainsIp, classifyCidr } from "./ip_utils.mjs";
 import { applyPqcSettings, getCurrentPqcConfig, installCustomCert, issueCertbotCert } from "./pqc_manager.mjs";
 import { ALL_PROTOCOLS, MultiProtocolManager } from "./protocols_manager.mjs";
+import { PskRotationManager } from "./psk_rotation_manager.mjs";
 import { QosTrafficManager } from "./qos_traffic_manager.mjs";
 import { RegressionCheckManager, UpdateCheckManager } from "./regression_update_manager.mjs";
 import {
@@ -67,7 +68,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.26.0.1";
+export const CURRENT_VERSION = "2026.27.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -91,6 +92,28 @@ const ssoMgr = new SSOTokenManager();
 const tcpRelay = new HubTCPObfuscationServer();
 const auditMgr = new AuditLogManager(path.join(DATA_DIR, "audit.jsonl"), process.env.HA_NODE_ID || "hub-1");
 const regressionMgr = new RegressionCheckManager(path.join(DATA_DIR, "regression-last.json"));
+const pskRotator = new PskRotationManager({
+  storePath: path.join(DATA_DIR, "psk-rotation-meta.json"),
+  getStateFn: () => store.snapshot(),
+  rotateSpokeFn: (sid, opts) => store.rotateSpokeKeys(sid, opts),
+  pushSpokeBundleFn: (sid, bundle, delayMs) => pushConfigToSpoke(sid, bundle, delayMs),
+  renderSpokeBundleFn: (snap, sid) => wgMgr.renderSpokeBundle(snap, sid),
+  generatePskFn: generatePsk,
+  syncWireguardFn: () => syncWireguard(),
+  canRunFn: () => haMgr.isActive && haMgr.canWrite(),
+  onRotatedFn: (ev) => {
+    auditEvent({
+      actor: ev.actor,
+      category: "security",
+      action: "AUTO_PQC_PSK_ROTATED",
+      target: `${ev.rotated_count}/${ev.total_spokes} Spokes`,
+      severity: "info",
+      detail: { rotated_count: ev.rotated_count, results: ev.results },
+      alertEvent: "rotation",
+      alertTitle: `Auto PQC PSK Rotated (${ev.rotated_count} Spoke(s))`,
+    });
+  },
+});
 const updateMgr = new UpdateCheckManager({
   storePath: path.join(DATA_DIR, "update-check.json"),
   currentVersion: CURRENT_VERSION,
@@ -793,6 +816,24 @@ async function handleRequest(req, res) {
       auditEvent({ actor: session.user, category: "security", action: "PQC_SETTINGS_CHANGED", target: haMgr.nodeId, settings_changed: diffSettings({ mode: before.mode, cert_algo: before.cert_algo }, { mode: after.mode, cert_algo: after.cert_algo }) });
       return sendJson(res, 200, after);
     }
+    if (m === "GET" && p === "/api/pqc/psk-rotation") {
+      return sendJson(res, 200, pskRotator.getStatus());
+    }
+    if (m === "PUT" && p === "/api/pqc/psk-rotation") {
+      requireAdmin(); requireQuorum();
+      const before = store.getPskRotation();
+      const after = store.updatePskRotation(await readJsonBody(req));
+      const changed = diffSettings(before, after);
+      if (Object.keys(changed).length) {
+        auditEvent({ actor: session.user, category: "security", action: "PSK_ROTATION_POLICY_CHANGED", target: haMgr.nodeId, settings_changed: changed });
+      }
+      return sendJson(res, 200, pskRotator.getStatus());
+    }
+    if (m === "POST" && p === "/api/pqc/psk-rotation/run") {
+      requireAdmin(); requireQuorum();
+      const b = await readJsonBody(req);
+      return sendJson(res, 200, await pskRotator.runCycle({ forceAll: b.force_all !== false, actor: session.user }));
+    }
     if (m === "POST" && p === "/api/pqc/cert-upload") { requireAdmin(); const b = await readJsonBody(req); return sendJson(res, 200, installCustomCert(b.cert_pem, b.key_pem, b.ca_chain_pem)); }
     if (m === "POST" && p === "/api/pqc/certbot") { requireAdmin(); const b = await readJsonBody(req); return sendJson(res, 200, issueCertbotCert(b.domain, b.email, Boolean(b.staging))); }
     if (m === "GET" && p === "/api/npm/config") {
@@ -1228,18 +1269,32 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, { username: session.user, secret, otpauth_uri: uri, qr_svg: await makeQrSvg(uri) });
     }
     if (m === "POST" && p === "/api/mfa/verify") {
+      const mfaKey = `mfa:${session.user}:${getClientIp(req)}`;
+      const rl = authLimiter.check(mfaKey);
+      if (!rl.allowed) { res.setHeader("Retry-After", String(rl.retryAfterSec)); return sendJson(res, 429, { detail: `Too many MFA attempts. Retry in ${rl.retryAfterSec}s.` }); }
       const b = await readJsonBody(req);
       const u = store.getUserByUsername(session.user);
-      if (!u?.mfa_pending_secret || !verifyTotp(u.mfa_pending_secret, b.totp_code)) return sendJson(res, 400, { detail: "Invalid 6-digit TOTP code." });
+      if (!u?.mfa_pending_secret || !verifyTotp(u.mfa_pending_secret, b.totp_code)) {
+        authLimiter.recordFailure(mfaKey);
+        return sendJson(res, 400, { detail: "Invalid 6-digit TOTP code." });
+      }
+      authLimiter.reset(mfaKey);
       const { plain, hashed } = generateRecoveryCodes(8);
       store.confirmUserMfaEnrollment(session.user, u.mfa_pending_secret, hashed);
       auditEvent({ actor: session.user, action: "MFA_ENABLED", target: session.user, alertEvent: "mfa", alertTitle: "TOTP-MFA Enabled" });
       return sendJson(res, 200, { ok: true, username: session.user, mfa_enabled: true, recovery_codes: plain });
     }
     if (m === "POST" && p === "/api/mfa/disable") {
+      const mfaKey = `mfa:${session.user}:${getClientIp(req)}`;
+      const rl = authLimiter.check(mfaKey);
+      if (!rl.allowed) { res.setHeader("Retry-After", String(rl.retryAfterSec)); return sendJson(res, 429, { detail: `Too many MFA attempts. Retry in ${rl.retryAfterSec}s.` }); }
       const b = await readJsonBody(req);
       const u = store.getUserByUsername(session.user);
-      if (!u || !verifyPassword(b.password, u.password_hash)) return sendJson(res, 403, { detail: "Password verification failed." });
+      if (!u || !await verifyPasswordAsync(b.password, u.password_hash)) {
+        authLimiter.recordFailure(mfaKey);
+        return sendJson(res, 403, { detail: "Password verification failed." });
+      }
+      authLimiter.reset(mfaKey);
       const r = store.disableUserMfa(session.user);
       auditEvent({ actor: session.user, action: "MFA_DISABLED", target: session.user, severity: "warn", alertEvent: "mfa", alertTitle: "TOTP-MFA Disabled" });
       return sendJson(res, 200, { ok: true, ...r });
@@ -1415,8 +1470,12 @@ async function handleRequest(req, res) {
     if (m === "POST" && p === "/api/protocols/headscale/preauth") {
       requireOp();
       const b = await readJsonBody(req);
-      try { protoMgr.headscaleCli(["users", "create", b.user || "vardnet"]); } catch { /* exists */ }
-      return sendJson(res, 200, protoMgr.headscaleCli(["preauthkeys", "create", "--user", b.user || "vardnet", "--expiration", b.expiration || "24h", ...(b.reusable !== false ? ["--reusable"] : []), "-o", "json"]));
+      const hsUser = String(b.user || "vardnet").trim();
+      const hsExp = String(b.expiration || "24h").trim();
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(hsUser)) return sendJson(res, 400, { detail: "Invalid Headscale username." });
+      if (!/^[0-9]{1,5}[smhd]$/.test(hsExp)) return sendJson(res, 400, { detail: "Invalid Headscale expiration (e.g. 24h, 7d)." });
+      try { protoMgr.headscaleCli(["users", "create", hsUser]); } catch { /* exists */ }
+      return sendJson(res, 200, protoMgr.headscaleCli(["preauthkeys", "create", "--user", hsUser, "--expiration", hsExp, ...(b.reusable !== false ? ["--reusable"] : []), "-o", "json"]));
     }
     if (m === "GET" && p === "/api/protocols/headscale/download") {
       requireOp();
@@ -1824,6 +1883,7 @@ haMgr.start();
 speedtestMgr.start();
 qosMgr.start();
 updateMgr.start();
+pskRotator.start();
 if (tcpRelay.enabled) tcpRelay.apply({ enabled: true, wgPort: store.getHub().listen_port }).catch(() => {});
 
 const PORT = Number(process.env.HUB_PORT || "8000");
@@ -1837,6 +1897,7 @@ process.on("SIGTERM", async () => {
   speedtestMgr.stop();
   haMgr.stop();
   updateMgr.stop();
+  pskRotator.stop();
   qosMgr.stop();
   dnsMgr.stop();
   gwMgr.stopOpenvpn();

@@ -69,7 +69,7 @@ export class InstallAndEnvManager {
   _initInstallKey() {
     if (String(process.env.SKIP_INSTALL_WIZARD || "false").toLowerCase() === "true") {
       if (!fs.existsSync(this.installFile)) {
-        fs.writeFileSync(this.installFile, JSON.stringify({ completed: true, burned: true }, null, 2));
+        fs.writeFileSync(this.installFile, JSON.stringify({ completed: true, burned: true }, null, 2), { encoding: "utf8", mode: 0o600 });
       }
       return;
     }
@@ -78,7 +78,8 @@ export class InstallAndEnvManager {
     const keyHash = crypto.createHash("sha256").update(rawKey).digest("hex");
     fs.writeFileSync(
       this.installFile,
-      JSON.stringify({ completed: false, burned: false, key_hash: keyHash, created_at: new Date().toISOString() }, null, 2)
+      JSON.stringify({ completed: false, burned: false, key_hash: keyHash, created_at: new Date().toISOString() }, null, 2),
+      { encoding: "utf8", mode: 0o600 }
     );
     console.log(
       `\n========================================================================\n` +
@@ -108,7 +109,8 @@ export class InstallAndEnvManager {
     }
     fs.writeFileSync(
       this.installFile,
-      JSON.stringify({ completed: true, burned: true, completed_at: new Date().toISOString() }, null, 2)
+      JSON.stringify({ completed: true, burned: true, completed_at: new Date().toISOString() }, null, 2),
+      { encoding: "utf8", mode: 0o600 }
     );
     return true;
   }
@@ -153,7 +155,7 @@ export class InstallAndEnvManager {
       process.env[k] = str;
       applied[k] = str;
     }
-    fs.writeFileSync(this.envFile, JSON.stringify(saved, null, 2));
+    fs.writeFileSync(this.envFile, JSON.stringify(saved, null, 2), { encoding: "utf8", mode: 0o600 });
     return applied;
   }
 }

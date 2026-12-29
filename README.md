@@ -159,6 +159,7 @@ VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.15.0.0`). 
 | `2026.24.0.0` | ***Blua Baleno*** | 2026-12-29 | Blue Whale — Production Hardening, Full Audit Remediation (All 9 Findings Closed), Spoke UI/Backend Parity & Automated E2E Verification |
 | `2026.25.0.0` | ***Cindro Cikonio*** | 2026-12-29 | Ash Stork — Setup PSK + WireGuard Hub Network File & Routes/Firewall Push Deployment, Live Regression Check (10 Invariants) & 14-Day GitHub Release Update Checker |
 | `2026.26.x.x` (latest `2026.26.0.1`) | ***Dura Delfeno*** | 2026-12-29 | Resilient Dolphin — Complete Internet-Facing Production Security Hardening (All 5 CRITICAL, 7 HIGH, 7 MEDIUM & 5 LOW/OPS Audit Findings Closed) |
+| `2026.27.0.0` | ***Ekstra Elefanto*** | 2026-12-29 | Extra Elephant — Automatic Post-Quantum WireGuard PSK Rotation (Rosenpass-Style) & Final Re-Audit Hardening (R5–R7) |
 <!-- MILESTONES:END -->
 
 ---

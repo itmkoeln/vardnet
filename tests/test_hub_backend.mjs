@@ -16,6 +16,7 @@ import { InstallAndEnvManager, HUB_EDITABLE_ENV_KEYS } from "../hub/app/install_
 import { classifyCidr } from "../hub/app/ip_utils.mjs";
 import { installCustomCert, issueCertbotCert } from "../hub/app/pqc_manager.mjs";
 import { MultiProtocolManager } from "../hub/app/protocols_manager.mjs";
+import { PskRotationManager } from "../hub/app/psk_rotation_manager.mjs";
 import { QosTrafficManager } from "../hub/app/qos_traffic_manager.mjs";
 import { RegressionCheckManager, UpdateCheckManager, compareVersions } from "../hub/app/regression_update_manager.mjs";
 import {
@@ -762,6 +763,41 @@ test("22. Internet-Facing Security Hardening (Random SESSION_SECRET, CSRF, SSRF,
     assert.equal(fcfg.ospf_area, "0.0.0.0");
     assert.equal(fcfg.bgp_neighbors[0].description.includes("\n"), false);
     assert.equal(fcfg.bgp_neighbors[0].password_md5.includes("\n"), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("23. Automatic Post-Quantum WireGuard PSK Rotation (Rosenpass-Style Live Push + Offline Lockout Guard)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-pskrot-"));
+  try {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    const spOnline = store.createSpoke({ name: "online-site", lan_subnets: ["172.31.10.0/24"] });
+    const spOffline = store.createSpoke({ name: "offline-site", lan_subnets: ["172.31.20.0/24"] });
+    const origOnlinePsk = spOnline.preshared_key;
+    const origOfflinePsk = spOffline.preshared_key;
+
+    store.updatePskRotation({ enabled: true, interval_hours: 1, push_live_to_spokes: true, rotate_on_push_failure: false });
+    let synced = 0;
+    const rot = new PskRotationManager({
+      storePath: path.join(dir, "psk-meta.json"),
+      getStateFn: () => store.snapshot(),
+      rotateSpokeFn: (sid, opts) => store.rotateSpokeKeys(sid, opts),
+      pushSpokeBundleFn: async (sid) => (sid === spOnline.id ? { ok: true } : { ok: false, error: "Spoke unreachable" }),
+      renderSpokeBundleFn: (snap, sid) => ({ spoke_id: sid, wg_conf: "mock-conf" }),
+      generatePskFn: generatePsk,
+      syncWireguardFn: () => { synced++; },
+    });
+
+    assert.equal(rot.isDue(), true);
+    const res = await rot.runCycle({ forceAll: true, actor: "test" });
+    assert.equal(res.ok, true);
+    assert.equal(res.rotated_count, 1);
+    assert.equal(synced, 1);
+    assert.notEqual(store.getSpoke(spOnline.id).preshared_key, origOnlinePsk);
+    assert.equal(store.getSpoke(spOffline.id).preshared_key, origOfflinePsk); // Offline lockout guard worked!
+    assert.equal(res.results.find((r) => r.spoke_id === spOffline.id).status, "SKIPPED_OFFLINE");
+    assert.equal(rot.isDue(), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

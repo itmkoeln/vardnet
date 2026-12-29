@@ -7,6 +7,21 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.27.0.0] — *"Ekstra Elefanto"* (2026-12-29)
+*Extra Elephant — Automatic Post-Quantum WireGuard PSK Rotation (Rosenpass-Style) & Final Re-Audit Hardening (R5–R7)*
+
+### Added & Hardened
+- **Automatic Post-Quantum WireGuard PSK Rotation (`hub/app/psk_rotation_manager.mjs`, `GET/PUT /api/pqc/psk-rotation`, `POST /api/pqc/psk-rotation/run`):**
+  - HA-synced periodic 256-bit WireGuard PSK rotation engine supporting Rosenpass-style intervals (`1h`, `6h`, `24h`, `7d`, `30d`).
+  - **Zero-Downtime Live Push:** Pushes signed updated Spoke bundles over `wg0` with `500ms` deferred apply before updating the Hub.
+  - **Offline-Lockout Safety Guard:** Skips rotating offline/unreachable Spokes by default (`rotate_on_push_failure: false`) so no remote site is ever locked out.
+  - Full Web UI control panel in `09 // SECURITY & OPS`, Change Audit Log (`AUTO_PQC_PSK_ROTATED`), and `"rotation"` Webhook alerts.
+- **R5 — Headscale Preauth CLI Argument Validation (`hub/app/server.mjs`):** Strictly validates `user` and `expiration` to block CLI flag injection.
+- **R6 — `0600` File Permissions (`hub/app/install_env.mjs`):** Enforced `mode: 0o600` on `install-key.json` and `runtime-env.json`.
+- **R7 — MFA Rate-Limiting (`hub/app/server.mjs`):** Bound `authLimiter` (`HTTP 429` + `Retry-After`) to `POST /api/mfa/verify` and `POST /api/mfa/disable`.
+
+---
+
 ## [2026.26.0.1] — *"Dura Delfeno"* (2026-12-29)
 *Re-Audit Pass #2 Hardening Fixes (R1–R4)*
 

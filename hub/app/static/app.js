@@ -4084,15 +4084,81 @@ function renderUpdateCheck(u) {
   }
 }
 
-async function loadRegressionAndUpdate() {
-  try {
-    const [reg, upd] = await Promise.all([api("/api/regression/status"), api("/api/update-check")]);
-    renderRegressionResult(reg);
-    renderUpdateCheck(upd);
-  } catch (err) {
-    console.warn("Regression/Update panel error:", err);
+function renderPskRotation(st) {
+  if (!st) return;
+  const badge = document.getElementById("psk-rot-badge");
+  if (badge) {
+    badge.textContent = st.enabled ? `ACTIVE · EVERY ${st.interval_hours}H` : "DISABLED";
+    badge.className = `hud-tag ${st.enabled ? "cyan" : "muted"}`;
+  }
+  const en = document.getElementById("psk-rot-enabled");
+  if (en) en.checked = Boolean(st.enabled);
+  const iv = document.getElementById("psk-rot-interval");
+  if (iv) iv.value = String(st.interval_hours || 24);
+  const lp = document.getElementById("psk-rot-live-push");
+  if (lp) lp.checked = st.push_live_to_spokes !== false;
+  const fo = document.getElementById("psk-rot-force-offline");
+  if (fo) fo.checked = Boolean(st.rotate_on_push_failure);
+  const box = document.getElementById("psk-rot-summary");
+  if (box) {
+    const resLines = (st.last_results || [])
+      .map((r) => `• <strong>${escapeHtml(r.spoke_name)}</strong>: <code>${escapeHtml(r.status)}</code> — ${escapeHtml(r.detail)}`)
+      .join("<br/>");
+    box.innerHTML =
+      `<strong>TOTAL ROTATIONS:</strong> ${escapeHtml(st.total_rotations || 0)} · ` +
+      `<strong>LAST RUN:</strong> ${escapeHtml((st.last_run_at || "—").replace("T", " ").slice(0, 19))} · ` +
+      `<strong>NEXT:</strong> ${escapeHtml((st.next_run_at || "—").replace("T", " ").slice(0, 19))}` +
+      (resLines ? `<br/>${resLines}` : "");
   }
 }
+
+async function loadRegressionAndUpdate() {
+  try {
+    const [reg, upd, psk] = await Promise.all([
+      api("/api/regression/status"),
+      api("/api/update-check"),
+      api("/api/pqc/psk-rotation"),
+    ]);
+    renderRegressionResult(reg);
+    renderUpdateCheck(upd);
+    renderPskRotation(psk);
+  } catch (err) {
+    console.warn("Regression/Update/PSK panel error:", err);
+  }
+}
+
+document.getElementById("psk-rot-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("psk-rot-msg");
+  msg.textContent = "SAVING...";
+  try {
+    const st = await api("/api/pqc/psk-rotation", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: document.getElementById("psk-rot-enabled").checked,
+        interval_hours: Number(document.getElementById("psk-rot-interval").value || 24),
+        push_live_to_spokes: document.getElementById("psk-rot-live-push").checked,
+        rotate_on_push_failure: document.getElementById("psk-rot-force-offline").checked,
+      }),
+    });
+    renderPskRotation(st);
+    msg.textContent = "POLICY SAVED (HA-SYNCED).";
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("btn-psk-rot-now")?.addEventListener("click", async () => {
+  const msg = document.getElementById("psk-rot-msg");
+  if (msg) msg.textContent = "ROTATING PSKS...";
+  try {
+    const st = await api("/api/pqc/psk-rotation/run", { method: "POST", body: JSON.stringify({ force_all: true }) });
+    renderPskRotation(st);
+    if (msg) msg.textContent = `DONE: ${st.rotated_count || 0} SPOKE(S) ROTATED.`;
+  } catch (err) {
+    if (msg) msg.textContent = `ERR: ${err.message}`;
+  }
+});
 
 document.querySelector('.hud-tab[data-tab="security"]')?.addEventListener("click", loadRegressionAndUpdate);
 document.getElementById("btn-reg-run")?.addEventListener("click", async () => {

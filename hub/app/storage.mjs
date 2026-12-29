@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { defaultDnsConfig } from "./dns_manager.mjs";
 import { cidrContainsIp, cidrsOverlap, classifyCidr, normalizeCidrs, nthHost, parseCidr } from "./ip_utils.mjs";
+import { defaultPskRotationConfig } from "./psk_rotation_manager.mjs";
 import { defaultQosConfig } from "./qos_traffic_manager.mjs";
 import { hashPassword, safeEqual } from "./sso_manager.mjs";
 
@@ -1013,6 +1014,21 @@ export class StateStore {
     if (u.retention_days !== undefined) cur.retention_days = Math.max(1, Math.min(Number(u.retention_days) || 7, 90));
     if (u.spoke_limits && typeof u.spoke_limits === "object") cur.spoke_limits = u.spoke_limits;
     if (u.protocol_limits && typeof u.protocol_limits === "object") cur.protocol_limits = u.protocol_limits;
+    this._bumpRevision();
+    this._save();
+    return clone(cur);
+  }
+
+  getPskRotation() {
+    return clone(this._state.psk_rotation || defaultPskRotationConfig());
+  }
+
+  updatePskRotation(u = {}) {
+    const cur = (this._state.psk_rotation ||= defaultPskRotationConfig());
+    if (u.enabled !== undefined) cur.enabled = Boolean(u.enabled);
+    if (u.interval_hours !== undefined) cur.interval_hours = Math.max(1, Math.min(Number(u.interval_hours) || 24, 720));
+    if (u.push_live_to_spokes !== undefined) cur.push_live_to_spokes = Boolean(u.push_live_to_spokes);
+    if (u.rotate_on_push_failure !== undefined) cur.rotate_on_push_failure = Boolean(u.rotate_on_push_failure);
     this._bumpRevision();
     this._save();
     return clone(cur);
