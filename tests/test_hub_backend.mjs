@@ -13,6 +13,7 @@ import { GatewayManager } from "../hub/app/gateway_manager.mjs";
 import { InstallAndEnvManager, HUB_EDITABLE_ENV_KEYS } from "../hub/app/install_env.mjs";
 import { classifyCidr } from "../hub/app/ip_utils.mjs";
 import { MultiProtocolManager } from "../hub/app/protocols_manager.mjs";
+import { QosTrafficManager } from "../hub/app/qos_traffic_manager.mjs";
 import {
   AuditLogManager,
   buildOtpAuthUri,
@@ -545,5 +546,41 @@ test("17. Split-DNS (dnsmasq) Engine, Auto-MAC Records, Direct IP Host Records, 
     assert.equal(parsed.has("doubleclick.net"), true);
     assert.equal(parsed.has("malware.bad"), true);
     assert.equal(parsed.has("localhost"), false);
+  });
+});
+
+test("18. Live Traffic Time-Series Collector & Linux tc/HTB QoS Plan (Priority Control + Spoke/Protocol Limits)", () => {
+  withTmpDir((dir) => {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    const sp = store.createSpoke({ name: "berlin", lan_subnets: ["172.30.10.0/24"] });
+    store.updateQos({
+      enabled: true,
+      prioritize_control: true,
+      retention_days: 7,
+      spoke_limits: { [sp.id]: { enabled: true, download_mbps: 100, priority: "high" } },
+      protocol_limits: { openvpn: { enabled: true, rate_mbps: 50, priority: "low" } },
+    });
+
+    const qm = new QosTrafficManager({
+      historyPath: path.join(dir, "traffic.jsonl"),
+      getStateFn: () => store.snapshot(),
+      getTelemetryFn: () => ({ [sp.public_key]: { rx_bytes: 1000000, tx_bytes: 500000 } }),
+    });
+    const plan = qm.buildTcPlan(store.snapshot()).map((a) => a.join(" "));
+    assert.ok(plan.some((c) => c.includes("htb default 30")));
+    assert.ok(plan.some((c) => c.includes("classid 1:10") && c.includes("prio 0"))); // Control/DNS/SSH/ICMP priority
+    assert.ok(plan.some((c) => c.includes("rate 100mbit") && c.includes("prio 1"))); // Spoke berlin
+    assert.ok(plan.some((c) => c.includes("dev tun0") && c.includes("rate 50mbit"))); // OpenVPN cap
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    qm.appendSample({ ts: nowSec - 10 * 86400, rx_mbps: 99, tx_mbps: 88, spokes: {} }, 7); // stale (>7d)
+    qm.appendSample({ ts: nowSec - 120, rx_mbps: 42.5, tx_mbps: 18.2, spokes: { [sp.id]: { rx_mbps: 42.5, tx_mbps: 18.2 } } }, 7);
+    qm.appendSample({ ts: nowSec - 30, rx_mbps: 85.0, tx_mbps: 31.4, spokes: { [sp.id]: { rx_mbps: 85.0, tx_mbps: 31.4 } } }, 7);
+    assert.equal(qm.pruneHistory(7), 1);
+
+    const hist = qm.queryHistory({ timeframe: "1h", target: sp.id });
+    assert.equal(hist.count, 2);
+    assert.equal(hist.peak_rx_mbps, 85.0);
+    assert.equal(hist.peak_tx_mbps, 31.4);
   });
 });

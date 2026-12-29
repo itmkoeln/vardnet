@@ -15,6 +15,7 @@ import { HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager } from "./install_env.mjs";
 import { classifyCidr } from "./ip_utils.mjs";
 import { applyPqcSettings, getCurrentPqcConfig, installCustomCert, issueCertbotCert } from "./pqc_manager.mjs";
 import { ALL_PROTOCOLS, MultiProtocolManager } from "./protocols_manager.mjs";
+import { QosTrafficManager } from "./qos_traffic_manager.mjs";
 import {
   AuditLogManager,
   buildOtpAuthUri,
@@ -58,7 +59,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.21.0.0";
+export const CURRENT_VERSION = "2026.22.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -74,6 +75,11 @@ const wgMgr = new WireGuardManager(WG_CONFIG_DIR);
 const gwMgr = new GatewayManager(path.join(DATA_DIR, "gateways"));
 const protoMgr = new MultiProtocolManager(path.join(DATA_DIR, "protocols"), path.join(DATA_DIR, "logs"));
 const dnsMgr = new DnsManager(path.join(DATA_DIR, "dns"), path.join(DATA_DIR, "logs"));
+const qosMgr = new QosTrafficManager({
+  historyPath: path.join(DATA_DIR, "traffic-ts.jsonl"),
+  getStateFn: () => store.snapshot(),
+  getTelemetryFn: () => wgMgr.getPeerTelemetry(store.getHub().interface),
+});
 const ssoMgr = new SSOTokenManager();
 const tcpRelay = new HubTCPObfuscationServer();
 const auditMgr = new AuditLogManager(path.join(DATA_DIR, "audit.jsonl"), process.env.HA_NODE_ID || "hub-1");
@@ -173,6 +179,7 @@ function syncWireguard(activate = null) {
   gwMgr.applyGateways(snap, shouldActivate, haMgr.status());
   protoMgr.applyAll(snap, shouldActivate);
   dnsMgr.apply(snap, shouldActivate, readSpokeLanCache());
+  qosMgr.applyQos(snap, shouldActivate);
 }
 
 function fireWebhooksBg(eventType, title, message, severity = "info", metadata = {}) {
@@ -1219,6 +1226,27 @@ async function handleRequest(req, res) {
       });
       return sendJson(res, 200, resQ);
     }
+
+    // Live Traffic Time-Series History & Linux tc/HTB QoS Shaping (HA-synced via wg-ha)
+    if (m === "GET" && p === "/api/qos") {
+      return sendJson(res, 200, qosMgr.status(store.snapshot()));
+    }
+    if (m === "PUT" && p === "/api/qos") {
+      requireOp(); requireQuorum();
+      const before = store.getQos();
+      const updated = store.updateQos(await readJsonBody(req));
+      qosMgr.applyQos(store.snapshot(), haMgr.isActive);
+      const changed = diffSettings(before, updated);
+      if (Object.keys(changed).length) {
+        auditEvent({ actor: session.user, category: "routing", action: "QOS_SETTINGS_CHANGED", target: "tc-htb", settings_changed: changed });
+      }
+      return sendJson(res, 200, qosMgr.status(store.snapshot()));
+    }
+    if (m === "GET" && p === "/api/traffic/history") {
+      const tf = url.searchParams.get("timeframe") || "1h";
+      const target = url.searchParams.get("target") || "all";
+      return sendJson(res, 200, qosMgr.queryHistory({ timeframe: tf, target }));
+    }
     if (m === "POST" && p === "/api/protocols/headscale/preauth") {
       requireOp();
       const b = await readJsonBody(req);
@@ -1626,6 +1654,7 @@ async function handleRequest(req, res) {
 syncWireguard();
 haMgr.start();
 speedtestMgr.start();
+qosMgr.start();
 if (tcpRelay.enabled) tcpRelay.apply({ enabled: true, wgPort: store.getHub().listen_port }).catch(() => {});
 
 const PORT = Number(process.env.HUB_PORT || "8000");

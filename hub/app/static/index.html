@@ -831,6 +831,39 @@
           </div>
         </div>
 
+        <!-- LIVE TRAFFIC SVG GRAPHS (TIME-SERIES) & LINUX TC/HTB QOS SHAPING -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">TIME-SERIES COLLECTOR (15s) // LINUX KERNEL TC/HTB BANDWIDTH SHAPING</div>
+              <h2>LIVE TRAFFIC GRAPHS &amp; QOS TRAFFIC SHAPING</h2>
+            </div>
+            <div class="head-actions" style="flex-wrap:wrap;gap:6px">
+              <select id="ts-target-select"><option value="all">ALL HUB TRAFFIC</option></select>
+              <select id="ts-tf-select"><option value="15m">15 MIN</option><option value="1h" selected>1 HOUR</option><option value="24h">24 HOURS</option><option value="7d">7 DAYS</option></select>
+              <button id="btn-ts-refresh" class="hud-btn ghost sm" type="button">REFRESH GRAPH</button>
+            </div>
+          </div>
+          <div id="ts-kpis" class="panel-note" style="margin-bottom:8px">RX / TX Mbps Time-Series</div>
+          <div style="background:#050A14;border:1px solid #1E3557;border-radius:4px;padding:8px;margin-bottom:14px">
+            <svg id="traffic-svg" viewBox="0 0 900 180" style="width:100%;height:180px;display:block"></svg>
+          </div>
+
+          <form id="qos-form" class="form-grid">
+            <label class="checkbox-row"><input type="checkbox" id="qos-enabled" /><span>ENABLE LINUX TC/HTB TRAFFIC SHAPING (HA-SYNCED)</span></label>
+            <label class="checkbox-row"><input type="checkbox" id="qos-prio-ctrl" checked /><span>PRIORITIZE VPN CONTROL / DNS (53) / SSH (22) / ICMP (CLASS 1:10)</span></label>
+            <label class="hud-field"><span>HISTORY RETENTION (DAYS, 1–90)</span><input type="number" id="qos-ret-days" min="1" max="90" value="7" /></label>
+            <label class="hud-field"><span>SPOKE RATE LIMITS (JSON ODER CSV: spoke_id=mbps:prio)</span><input type="text" id="qos-spoke-limits" placeholder="z.B. berlin=100:high, munich=50:normal" /></label>
+            <label class="hud-field full-width"><span>PROTOCOL LIMITS (CSV: openvpn=100:normal, softether=150:high)</span><input type="text" id="qos-proto-limits" placeholder="openvpn=100:normal, softether=150:high, nebula=200:normal" /></label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary sm">SAVE &amp; APPLY TC/HTB QOS</button>
+              <span id="qos-msg" class="panel-note"></span>
+            </div>
+          </form>
+        </div>
+
         <!-- LIVE ROUTING MATRIX: SOURCE -> DESTINATION -> VIA -> METRIC + LAST SPEEDTEST -->
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
@@ -1612,7 +1645,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.21.0.0 "VIGLA VULPO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.22.0.0 "ZORGA ZEBRO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

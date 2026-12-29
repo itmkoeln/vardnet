@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { defaultDnsConfig } from "./dns_manager.mjs";
 import { cidrContainsIp, cidrsOverlap, classifyCidr, normalizeCidrs, nthHost, parseCidr } from "./ip_utils.mjs";
+import { defaultQosConfig } from "./qos_traffic_manager.mjs";
 import { hashPassword, safeEqual } from "./sso_manager.mjs";
 
 export class StateError extends Error {
@@ -180,6 +181,7 @@ export class StateStore {
       monitoring: this._defaultMonitoring(),
       speedtest: this._defaultSpeedtest(),
       dns: defaultDnsConfig(),
+      qos: defaultQosConfig(),
       managed_routes_v4: [],
       managed_routes_v6: [],
     };
@@ -206,6 +208,7 @@ export class StateStore {
     ensure("monitoring", () => this._defaultMonitoring());
     ensure("speedtest", () => this._defaultSpeedtest());
     ensure("dns", () => defaultDnsConfig());
+    ensure("qos", () => defaultQosConfig());
     ensure("managed_routes_v4", () => []);
     ensure("managed_routes_v6", () => []);
     for (const u of this._state.sso.users || []) {
@@ -993,6 +996,22 @@ export class StateStore {
         this._state.roaming_defaults.default_dns = hubDns;
       }
     }
+    this._bumpRevision();
+    this._save();
+    return clone(cur);
+  }
+
+  getQos() {
+    return clone(this._state.qos || defaultQosConfig());
+  }
+
+  updateQos(u = {}) {
+    const cur = (this._state.qos ||= defaultQosConfig());
+    if (u.enabled !== undefined) cur.enabled = Boolean(u.enabled);
+    if (u.prioritize_control !== undefined) cur.prioritize_control = Boolean(u.prioritize_control);
+    if (u.retention_days !== undefined) cur.retention_days = Math.max(1, Math.min(Number(u.retention_days) || 7, 90));
+    if (u.spoke_limits && typeof u.spoke_limits === "object") cur.spoke_limits = u.spoke_limits;
+    if (u.protocol_limits && typeof u.protocol_limits === "object") cur.protocol_limits = u.protocol_limits;
     this._bumpRevision();
     this._save();
     return clone(cur);

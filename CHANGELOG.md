@@ -7,6 +7,18 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.22.0.0] — *"Zorga Zebro"* (2026-12-29)
+*Careful Zebra — Live Traffic SVG Graphs, Time-Series History Collector & Linux Kernel `tc`/HTB QoS Bandwidth Shaping*
+
+### Added
+- **Linux Kernel `tc`/HTB QoS Shaping (`hub/app/qos_traffic_manager.mjs`, `GET/PUT /api/qos`):**
+  - Per-Spoke and per-Protocol interface HTB bandwidth limits (Mbit/s + `high` / `normal` / `low` priority classes) synchronized across all HA Hubs via `wg-ha`.
+  - Automatic **Priority Class `1:10`** prioritizing VPN Control, DNS (`53`), SSH (`22`), and ICMP traffic so bulk transfers never starve interactive sessions or handshakes.
+- **Time-Series Traffic Collector & Live SVG Charts (`GET /api/traffic/history`, `03 // ROUTING & SPEEDTESTS`):**
+  - Samples real per-Spoke and total Hub RX/TX Mbps every 15s into persistent JSONL with configurable retention (`1–90` days) and renders native dual-line **Live SVG Traffic Graphs** (`15m`, `1h`, `24h`, `7d`) with Peak/Avg KPIs.
+
+---
+
 ## [2026.21.0.0] — *"Vigla Vulpo"* (2026-12-29)
 *Alert Fox — Native Split-DNS (`dnsmasq`), Auto `*.vardnet.intern` Records (Hubs, Spokes & MAC Devices), Direct IP Host Records & Opt-In Ad/Threat Blocklists*
 

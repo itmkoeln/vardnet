@@ -154,6 +154,7 @@ VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.15.0.0`). 
 | `2026.19.0.0` | ***Tondra Tigro*** | 2026-12-29 | Thunderous Tiger — Live Spoke-to-Spoke Traffic Tracer via Hub (Hop-by-Hop Path, Kernel Routes, E2E TTL Trace & Live `wg0`/`wg-ha` `tcpdump`) |
 | `2026.20.0.0` | ***Unika Urso*** | 2026-12-29 | Unique Bear — Live Inter-Protocol Access Tester across All Enabled VPN Protocols |
 | `2026.21.0.0` | ***Vigla Vulpo*** | 2026-12-29 |  |
+| `2026.22.0.0` | ***Zorga Zebro*** | 2026-12-29 | Careful Zebra — Live Traffic SVG Graphs, Time-Series History Collector & Linux Kernel `tc`/HTB QoS Bandwidth Shaping |
 <!-- MILESTONES:END -->
 
 ---

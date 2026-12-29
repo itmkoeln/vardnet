@@ -3809,4 +3809,107 @@ document.getElementById("dns-query-form")?.addEventListener("submit", async (e) 
   }
 });
 
+// ============================================================================
+// LIVE TRAFFIC SVG GRAPHS (TIME-SERIES) & LINUX TC/HTB QOS
+// ============================================================================
+async function loadTrafficAndQos() {
+  try {
+    const tSel = document.getElementById("ts-target-select");
+    if (tSel && state.spokes?.length) {
+      const prev = tSel.value || "all";
+      tSel.innerHTML = ['<option value="all">ALL HUB TRAFFIC</option>']
+        .concat(state.spokes.map((s) => `<option value="${s.id}">${escapeHtml(s.name)}</option>`))
+        .join("");
+      tSel.value = prev;
+    }
+    const tf = document.getElementById("ts-tf-select")?.value || "1h";
+    const tgt = document.getElementById("ts-target-select")?.value || "all";
+    const [hist, qos] = await Promise.all([
+      api(`/api/traffic/history?timeframe=${encodeURIComponent(tf)}&target=${encodeURIComponent(tgt)}`),
+      api("/api/qos"),
+    ]);
+
+    const kpi = document.getElementById("ts-kpis");
+    if (kpi) {
+      kpi.innerHTML = `<span style="color:#3BE8FF">RX PEAK: ${hist.peak_rx_mbps} Mbps (AVG ${hist.avg_rx_mbps})</span> &nbsp;|&nbsp; <span style="color:#67F5B8">TX PEAK: ${hist.peak_tx_mbps} Mbps (AVG ${hist.avg_tx_mbps})</span> &nbsp;|&nbsp; SAMPLES: ${hist.count}`;
+    }
+
+    const svg = document.getElementById("traffic-svg");
+    if (svg) {
+      const pts = hist.points || [];
+      const W = 900; const H = 180; const pad = 24;
+      const maxVal = Math.max(1, hist.peak_rx_mbps || 0, hist.peak_tx_mbps || 0);
+      if (pts.length < 2) {
+        svg.innerHTML = `<text x="450" y="95" text-anchor="middle" fill="#5D7A94" font-size="11" font-family="monospace">COLLECTING 15s TRAFFIC SAMPLES... (${pts.length} SAMPLE)</text>`;
+      } else {
+        const toPath = (key) =>
+          pts.map((p, i) => {
+            const x = pad + (i / (pts.length - 1)) * (W - pad * 2);
+            const y = H - pad - ((p[key] || 0) / maxVal) * (H - pad * 2);
+            return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+          }).join(" ");
+        svg.innerHTML = `
+          <line x1="${pad}" y1="${H - pad}" x2="${W - pad}" y2="${H - pad}" stroke="#1E3557" stroke-width="1" />
+          <line x1="${pad}" y1="${pad}" x2="${W - pad}" y2="${pad}" stroke="#14233B" stroke-dasharray="3 4" />
+          <text x="${pad + 4}" y="${pad + 10}" fill="#5D7A94" font-size="9" font-family="monospace">${maxVal.toFixed(1)} Mbps</text>
+          <path d="${toPath("rx_mbps")}" fill="none" stroke="#3BE8FF" stroke-width="2" />
+          <path d="${toPath("tx_mbps")}" fill="none" stroke="#67F5B8" stroke-width="2" />
+        `;
+      }
+    }
+
+    if (qos?.config && document.activeElement?.closest("#qos-form") === null) {
+      document.getElementById("qos-enabled").checked = Boolean(qos.config.enabled);
+      document.getElementById("qos-prio-ctrl").checked = qos.config.prioritize_control !== false;
+      document.getElementById("qos-ret-days").value = qos.config.retention_days ?? 7;
+      const spEntries = Object.entries(qos.config.spoke_limits || {}).filter(([, v]) => v?.enabled).map(([k, v]) => `${k}=${v.download_mbps}:${v.priority || "normal"}`);
+      const prEntries = Object.entries(qos.config.protocol_limits || {}).filter(([, v]) => v?.enabled).map(([k, v]) => `${k}=${v.rate_mbps}:${v.priority || "normal"}`);
+      document.getElementById("qos-spoke-limits").value = spEntries.join(", ");
+      document.getElementById("qos-proto-limits").value = prEntries.join(", ");
+    }
+  } catch (err) {
+    console.warn("Traffic/QoS load error:", err);
+  }
+}
+
+document.querySelector('.hud-tab[data-tab="diagnostics"]')?.addEventListener("click", loadTrafficAndQos);
+document.getElementById("btn-ts-refresh")?.addEventListener("click", loadTrafficAndQos);
+document.getElementById("ts-tf-select")?.addEventListener("change", loadTrafficAndQos);
+document.getElementById("ts-target-select")?.addEventListener("change", loadTrafficAndQos);
+
+document.getElementById("qos-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("qos-msg");
+  msg.textContent = "WENDE TC/HTB QOS AN...";
+  try {
+    const parseLim = (raw, rateKey) => {
+      const out = {};
+      for (const part of String(raw || "").split(",").map((x) => x.trim()).filter(Boolean)) {
+        const [id, spec] = part.split("=").map((x) => (x || "").trim());
+        if (!id || !spec) continue;
+        const [mbpsStr, prio] = spec.split(":");
+        const mbps = parseInt(mbpsStr, 10) || 100;
+        const matchSp = (state.spokes || []).find((s) => s.id === id || s.name.toLowerCase() === id.toLowerCase());
+        const key = rateKey === "download_mbps" && matchSp ? matchSp.id : id;
+        out[key] = { enabled: true, [rateKey]: mbps, priority: ["high", "normal", "low"].includes(prio) ? prio : "normal" };
+      }
+      return out;
+    };
+    const res = await api("/api/qos", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: document.getElementById("qos-enabled").checked,
+        prioritize_control: document.getElementById("qos-prio-ctrl").checked,
+        retention_days: parseInt(document.getElementById("qos-ret-days").value, 10) || 7,
+        spoke_limits: parseLim(document.getElementById("qos-spoke-limits").value, "download_mbps"),
+        protocol_limits: parseLim(document.getElementById("qos-proto-limits").value, "rate_mbps"),
+      }),
+    });
+    msg.textContent = `QOS GESPEICHERT & VIA WG-HA SYNCHRONISIERT (${res.planned_commands?.length || 0} TC-REGELN).`;
+    await loadTrafficAndQos();
+  } catch (err) {
+    msg.textContent = `FEHLER: ${err.message}`;
+  }
+});
+
 initAuth();
