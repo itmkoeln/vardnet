@@ -115,6 +115,8 @@ class StateStore:
                 },
                 "direct_links": [],
                 "gateways": self._default_gateways(),
+                "protocols": self._default_protocols(),
+                "inter_protocol": self._default_inter_protocol(),
                 "sso": self._default_sso(),
                 "monitoring": self._default_monitoring(),
                 "managed_routes_v4": [],
@@ -185,11 +187,68 @@ class StateStore:
                 "subnet_v4": os.getenv("SOFTETHER_SUBNET_V4", "10.120.0.0/24"),
                 "subnet_v6": os.getenv("SOFTETHER_SUBNET_V6", "fd10:120::/64"),
                 "cipher": os.getenv("SOFTETHER_CIPHER", "TLS_AES_256_GCM_SHA384"),
+                "ha_failover_mode": os.getenv("SOFTETHER_HA_MODE", "active-standby"),
+                "sstp_hostname": os.getenv("SOFTETHER_SSTP_HOSTNAME", ""),
                 "enable_openvpn_clone": True,
                 "enable_sstp": True,
                 "enable_l2tp": False,
                 "users": [],
             },
+        }
+
+    @staticmethod
+    def _default_protocols() -> dict[str, Any]:
+        return {
+            "strongswan": {
+                "enabled": False,
+                "subnet_v4": "10.130.0.0/24",
+                "subnet_v6": "fd10:130::/64",
+                "users": [],
+            },
+            "ocserv": {
+                "enabled": False,
+                "port": 4443,
+                "subnet_v4": "10.135.0.0/24",
+                "subnet_v6": "fd10:135::/64",
+                "users": [],
+            },
+            "headscale": {
+                "enabled": False,
+                "port": 8085,
+                "server_url": "",
+                "magic_dns_domain": "vardnet.internal",
+                "subnet_v4": "100.64.0.0/10",
+                "subnet_v6": "fd7a:115c:a1e0::/48",
+            },
+            "nebula": {
+                "enabled": False,
+                "port": 4242,
+                "subnet_v4": "10.140.0.0/24",
+                "subnet_v6": "",
+                "nodes": [],
+            },
+            "zerotier": {
+                "enabled": False,
+                "port": 9993,
+                "network_ids": [],
+                "subnet_v4": "",
+                "subnet_v6": "",
+            },
+            "tinc": {
+                "enabled": False,
+                "port": 655,
+                "subnet_v4": "10.145.0.0/24",
+                "subnet_v6": "fd10:145::/64",
+                "nodes": [],
+            },
+        }
+
+    @staticmethod
+    def _default_inter_protocol() -> dict[str, Any]:
+        return {
+            "enabled": True,
+            "allow_all": True,
+            "allowed_pairs": [],
         }
 
     def _migrate_if_needed(self) -> None:
@@ -267,6 +326,17 @@ class StateStore:
                 changed = True
         if "monitoring" not in self._state:
             self._state["monitoring"] = self._default_monitoring()
+            changed = True
+        if "protocols" not in self._state:
+            self._state["protocols"] = self._default_protocols()
+            changed = True
+        if "inter_protocol" not in self._state:
+            self._state["inter_protocol"] = self._default_inter_protocol()
+            changed = True
+        se = self._state.get("gateways", {}).get("softether", {})
+        if "ha_failover_mode" not in se:
+            se["ha_failover_mode"] = "active-standby"
+            se["sstp_hostname"] = ""
             changed = True
         if changed:
             self._save()
@@ -1115,6 +1185,13 @@ class StateStore:
             if "cipher" in updates and updates["cipher"]:
                 from gateway_manager import validate_softether_cipher
                 se["cipher"] = validate_softether_cipher(updates["cipher"])
+            if "ha_failover_mode" in updates and updates["ha_failover_mode"]:
+                mode = str(updates["ha_failover_mode"]).strip().lower()
+                if mode not in ("active-standby", "active-active"):
+                    raise StateError("SoftEther ha_failover_mode must be 'active-standby' or 'active-active'.")
+                se["ha_failover_mode"] = mode
+            if "sstp_hostname" in updates and updates["sstp_hostname"] is not None:
+                se["sstp_hostname"] = str(updates["sstp_hostname"]).strip()
             self._bump_revision()
             self._save()
             return json.loads(json.dumps(se))
@@ -1409,6 +1486,145 @@ class StateStore:
             self._bump_revision()
             self._save()
             return True
+
+    # -----------------------------------------------------------------------
+    # Multi-Protocol VPN Engine CRUD & Inter-Protocol Access Matrix
+    # -----------------------------------------------------------------------
+    def get_protocols(self) -> dict[str, Any]:
+        with self._lock:
+            return json.loads(json.dumps(self._state.setdefault("protocols", self._default_protocols())))
+
+    def update_protocol(self, proto: str, updates: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            protos = self._state.setdefault("protocols", self._default_protocols())
+            if proto not in protos:
+                raise StateError(f"Unknown protocol '{proto}'.")
+            cfg = protos[proto]
+            if "enabled" in updates and updates["enabled"] is not None:
+                cfg["enabled"] = bool(updates["enabled"])
+            if "port" in updates and updates["port"] is not None:
+                port = int(updates["port"])
+                if not (1 <= port <= 65535):
+                    raise StateError("Port must be between 1 and 65535.")
+                cfg["port"] = port
+            if "subnet_v4" in updates and updates["subnet_v4"] is not None:
+                val = str(updates["subnet_v4"]).strip()
+                cfg["subnet_v4"] = str(ipaddress.IPv4Network(val, strict=False)) if val else ""
+            if "subnet_v6" in updates and updates["subnet_v6"] is not None:
+                val = str(updates["subnet_v6"]).strip()
+                cfg["subnet_v6"] = str(ipaddress.IPv6Network(val, strict=False)) if val else ""
+            if proto == "headscale":
+                if "server_url" in updates and updates["server_url"] is not None:
+                    cfg["server_url"] = str(updates["server_url"]).strip()
+                if "magic_dns_domain" in updates and updates["magic_dns_domain"] is not None:
+                    cfg["magic_dns_domain"] = str(updates["magic_dns_domain"]).strip() or "vardnet.internal"
+            if proto == "zerotier" and "network_ids" in updates and updates["network_ids"] is not None:
+                cfg["network_ids"] = [str(n).strip() for n in updates["network_ids"] if str(n).strip()]
+            self._bump_revision()
+            self._save()
+            return json.loads(json.dumps(cfg))
+
+    def add_protocol_user(self, proto: str, username: str, password: str) -> dict[str, Any]:
+        with self._lock:
+            if proto not in ("strongswan", "ocserv"):
+                raise StateError(f"Protocol '{proto}' does not use username/password users.")
+            uname = username.strip()
+            if not uname or len(password.strip()) < 4:
+                raise StateError("Username required and password must be at least 4 characters.")
+            users = self._state.setdefault("protocols", self._default_protocols())[proto].setdefault("users", [])
+            if any(u["username"].lower() == uname.lower() for u in users):
+                raise StateError(f"User '{uname}' already exists for {proto}.")
+            entry = {
+                "id": f"{proto[:2]}-{uuid.uuid4().hex[:8]}",
+                "username": uname,
+                "password": password.strip(),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            users.append(entry)
+            self._bump_revision()
+            self._save()
+            return json.loads(json.dumps(entry))
+
+    def delete_protocol_user(self, proto: str, user_id: str) -> bool:
+        with self._lock:
+            if proto not in ("strongswan", "ocserv"):
+                return False
+            users = self._state.setdefault("protocols", self._default_protocols())[proto].setdefault("users", [])
+            before = len(users)
+            self._state["protocols"][proto]["users"] = [u for u in users if u["id"] != user_id]
+            if len(self._state["protocols"][proto]["users"]) == before:
+                return False
+            self._bump_revision()
+            self._save()
+            return True
+
+    def add_protocol_node(self, proto: str, name: str, groups: str = "clients") -> dict[str, Any]:
+        with self._lock:
+            if proto not in ("nebula", "tinc"):
+                raise StateError(f"Protocol '{proto}' does not use overlay nodes.")
+            clean = name.strip()
+            if not clean:
+                raise StateError("Node name cannot be empty.")
+            cfg = self._state.setdefault("protocols", self._default_protocols())[proto]
+            nodes = cfg.setdefault("nodes", [])
+            if any(n["name"].lower() == clean.lower() for n in nodes):
+                raise StateError(f"Node '{clean}' already exists for {proto}.")
+            net4 = ipaddress.IPv4Network(cfg["subnet_v4"], strict=False)
+            used_v4 = {str(net4.network_address + 1)} | {n.get("overlay_ip") or n.get("overlay_ip_v4") for n in nodes}
+            alloc_v4 = next((str(h) for h in net4.hosts() if str(h) not in used_v4), None)
+            if not alloc_v4:
+                raise StateError(f"No free IPv4 overlay addresses in {net4}.")
+            entry: dict[str, Any] = {
+                "id": f"{proto[:2]}-{uuid.uuid4().hex[:8]}",
+                "name": clean,
+                "groups": groups.strip() or "clients",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            if proto == "nebula":
+                entry["overlay_ip"] = alloc_v4
+            else:
+                net6 = ipaddress.IPv6Network(cfg["subnet_v6"], strict=False)
+                idx = len(nodes) + 2
+                entry["overlay_ip_v4"] = alloc_v4
+                entry["overlay_ip_v6"] = str(net6.network_address + idx)
+            nodes.append(entry)
+            self._bump_revision()
+            self._save()
+            return json.loads(json.dumps(entry))
+
+    def delete_protocol_node(self, proto: str, node_id: str) -> bool:
+        with self._lock:
+            if proto not in ("nebula", "tinc"):
+                return False
+            nodes = self._state.setdefault("protocols", self._default_protocols())[proto].setdefault("nodes", [])
+            before = len(nodes)
+            self._state["protocols"][proto]["nodes"] = [n for n in nodes if n["id"] != node_id]
+            if len(self._state["protocols"][proto]["nodes"]) == before:
+                return False
+            self._bump_revision()
+            self._save()
+            return True
+
+    def get_inter_protocol(self) -> dict[str, Any]:
+        with self._lock:
+            return json.loads(json.dumps(self._state.setdefault("inter_protocol", self._default_inter_protocol())))
+
+    def update_inter_protocol(self, updates: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            ip_cfg = self._state.setdefault("inter_protocol", self._default_inter_protocol())
+            if "enabled" in updates and updates["enabled"] is not None:
+                ip_cfg["enabled"] = bool(updates["enabled"])
+            if "allow_all" in updates and updates["allow_all"] is not None:
+                ip_cfg["allow_all"] = bool(updates["allow_all"])
+            if "allowed_pairs" in updates and updates["allowed_pairs"] is not None:
+                ip_cfg["allowed_pairs"] = [
+                    [str(p[0]), str(p[1])]
+                    for p in updates["allowed_pairs"]
+                    if isinstance(p, (list, tuple)) and len(p) == 2
+                ]
+            self._bump_revision()
+            self._save()
+            return json.loads(json.dumps(ip_cfg))
 
     def delete_sso_user(self, user_id: str) -> bool:
         with self._lock:

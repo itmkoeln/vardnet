@@ -7,6 +7,23 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.10.0.0] — *"Juna Jaguaro"* (2026-12-29)
+*Young Jaguar — Multi-Protocol Hub Engine (Headscale, strongSwan IKEv2/IPsec, ocserv OpenConnect, Nebula VPN, ZeroTier One, Tinc & SoftEther SSTP), Cross-Protocol Interaccess Matrix, SoftEther Multi-Hub HA Failover & Unified Process Supervisor*
+
+### Added
+- **Real Multi-Protocol Hub Engine (Zero Mocks/Stubs):** Installed native Ubuntu 26.04 APT + official Multi-Arch (`amd64` + `arm64`) binaries in `hub/Dockerfile` and built `hub/app/protocols_manager.py`:
+  - **strongSwan 6.0.4 (IKEv2/IPsec):** Real `charon` + `swanctl`, ECDSA P-384 PKI, AES-256-GCM Dual-Stack pools, downloadable Apple `.mobileconfig`, Android `.sswan`, and Windows `.ps1` profiles.
+  - **ocserv 1.3.0 (OpenConnect / AnyConnect):** Real `ocserv` + `ocpasswd` user management, Dual-Stack `vpns+` pools, downloadable `.conf` client profiles.
+  - **Headscale v0.29.9 (Tailscale Control Plane):** Real `headscale serve` + CLI (`users`, `preauthkeys`, `nodes`), MagicDNS, downloadable onboarding script.
+  - **Nebula VPN 1.10.3:** Real `nebula` Lighthouse/Hub + `nebula-cert` CA & node signing, downloadable inline `.yml` client bundles with Spoke LAN `unsafe_routes`.
+  - **ZeroTier One:** Real `zerotier-one` + `zerotier-cli` live network join & status, downloadable client join script.
+  - **Tinc 1.0.36:** Real `tincd` Dual-Stack mesh (`tinc0`) with RSA-4096 keys and downloadable client setup bundles.
+- **First-Class SSTP & Multi-Hub Failover for SoftEther:** Added `ha_failover_mode` (`active-standby` / `active-active`) replicated across HA Hubs over `wg-ha`, dedicated `sstp_hostname`, and downloadable Windows PowerShell `.ps1` & Linux `sstpc` `.sh` SSTP client scripts containing Primary + all Failover Hub endpoints.
+- **Cross-Protocol Interaccess Matrix & Site Spoke Readiness:** Kernel `iptables`/`ip6tables` (`VARDNET_XPROTO_FWD`) forwarding matrix across all 9 protocols (Full Mesh or selective protocol pairs) + automatic injection of all enabled Hub protocol subnets into Site Spoke `wg0.conf` `AllowedIPs`.
+- **Complete Web Management UI (`10 // MULTI-PROTOCOL & PROCESSES`):** Real OS Process Supervisor for all 11 Hub daemons (live installed flag, interface, PID, `START` / `RESTART` / `STOP`, live daemon log tail viewer) plus full protocol configuration, user/node management, and 1-click config downloads.
+
+---
+
 ## [2026.9.0.0] — *"Ilumina Ibis"* (2026-12-29)
 *Luminous Ibis — TOTP-MFA & Recovery Codes, Hash-Chained Audit Log, Prometheus `/metrics` & Webhooks, AES-256-GCM Encrypted Backups Only & 1-Click WireGuard Key/PSK Rotation*
 

@@ -18,6 +18,12 @@ The VardNet Docker images (`vardnet-hub`, `vardnet-spoke`) and Python runtime in
 | **Certbot** | Built-in Let's Encrypt ACME HTTP-01 certificate issuance & renewal | Apache-2.0 | https://github.com/certbot/certbot |
 | **Nginx Proxy Manager** *(optional overlay)* | Optional reverse proxy & ACME manager (`docker-compose.npm.yml`) | MIT | https://github.com/NginxProxyManager/nginx-proxy-manager |
 | **SoftEther VPN** (`softether-vpnserver`, `softether-vpncmd`) | Optional Cross-Protocol VPN Gateway (`tap_se`, SSL-VPN, SSTP, L2TP, OpenVPN-Clone) | Apache-2.0 | https://github.com/SoftEtherVPN/SoftEtherVPN |
+| **strongSwan** (`strongswan`, `strongswan-swanctl`, `strongswan-pki`) | IKEv2/IPsec VPN server & PKI (`charon` / `swanctl`) | GPL-2.0-or-later | https://www.strongswan.org/ |
+| **ocserv** (`ocserv`) | OpenConnect / AnyConnect SSL VPN server | GPL-2.0-or-later | https://ocserv.openconnect-vpn.net/ |
+| **Headscale** (`headscale`) | Open-source Tailscale-compatible coordination server | BSD-3-Clause | https://github.com/juanfont/headscale |
+| **Nebula VPN** (`nebula`, `nebula-cert`) | Scalable overlay networking & Lighthouse daemon | MIT | https://github.com/slackhq/nebula |
+| **ZeroTier One** (`zerotier-one`) | Software-defined virtual Ethernet overlay daemon | BSL-1.1 / GPL-3.0 | https://github.com/zerotier/ZeroTierOne |
+| **Tinc VPN** (`tinc`) | Full-mesh encrypted VPN daemon (`tincd`) | GPL-2.0-or-later | https://www.tinc-vpn.org/ |
 | **iproute2** | Dual-Stack IPv4/IPv6 interface & kernel routing (`ip`) | GPL-2.0-only | https://git.kernel.org/pub/scm/network/iproute2/iproute2.git |
 | **iptables / ip6tables** | Dual-Stack forwarding matrices & TCP MSS clamping | GPL-2.0-or-later | https://www.netfilter.org/ |
 | **iputils (`ping`)** | Live ICMP RTT probing, direct-link watchdog & E2E checks | BSD-3-Clause / GPL-2.0-or-later | https://github.com/iputils/iputils |

@@ -669,7 +669,7 @@ async def lifespan(_app: FastAPI):
     await controller.stop()
 
 
-app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.9.0.0", lifespan=lifespan)
+app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.10.0.0", lifespan=lifespan)
 
 
 def _set_cookie(response: Response, username: str, role: str = "admin") -> None:
@@ -1294,7 +1294,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 @app.get("/api/update-check")
 async def spoke_update_check(_u: str = Depends(_verify_session)) -> dict[str, Any]:
     import urllib.request
-    cur = "2026.9.0.0"
+    cur = "2026.10.0.0"
     out = {"current_version": cur, "latest_version": cur, "update_available": False, "release_url": "https://github.com/itmkoeln/vardnet/releases"}
     try:
         req = urllib.request.Request("https://api.github.com/repos/itmkoeln/vardnet/releases/latest", headers={"Accept": "application/vnd.github+json", "User-Agent": "VardNet"})
@@ -1312,7 +1312,7 @@ async def spoke_update_check(_u: str = Depends(_verify_session)) -> dict[str, An
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-spoke", "version": "2026.9.0.0", "spoke_name": SPOKE_NAME, "live": controller.live_mode, "setup_required": env_mgr.is_setup_required()}
+    return {"ok": True, "app": "vardnet-spoke", "version": "2026.10.0.0", "spoke_name": SPOKE_NAME, "live": controller.live_mode, "setup_required": env_mgr.is_setup_required()}
 
 
 @app.get("/")

@@ -843,6 +843,77 @@ class TestWireGuardPQCHub(unittest.TestCase):
             self.assertLess(compute_key_age_days(rot2["keys_rotated_at"]), 1.0)
             self.assertGreater(compute_key_age_days("2020-01-01T00:00:00+00:00"), 90.0)
 
+    def test_multi_protocol_configs_spoke_allowed_ips_and_softether_ha_sstp(self) -> None:
+        from protocols_manager import MultiProtocolManager
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            store = self._make_store(tmp)
+            store.update_hub(
+                {
+                    "public_endpoint": "hub1.vpn.example.com",
+                    "failover_endpoints": ["hub2.vpn.example.com", "hub3.vpn.example.com"],
+                }
+            )
+            sp = store.create_spoke({"name": "berlin", "lan_subnets": ["172.30.10.0/24", "fd00:10::/64"]})
+
+            # Enable all 6 new protocols + SoftEther Multi-Hub HA & SSTP
+            for proto in ("strongswan", "ocserv", "headscale", "nebula", "zerotier", "tinc"):
+                store.update_protocol(proto, {"enabled": True})
+            store.update_softether(
+                {
+                    "enabled": True,
+                    "enable_sstp": True,
+                    "ha_failover_mode": "active-active",
+                    "sstp_hostname": "sstp.vpn.example.com",
+                }
+            )
+            se_user = store.add_softether_user("alice", "SecretPass2026!")
+            ss_user = store.add_protocol_user("strongswan", "bob", "IkePass2026!")
+            oc_user = store.add_protocol_user("ocserv", "carol", "OcPass2026!")
+            nb_node = store.add_protocol_node("nebula", "laptop-1", "clients")
+            tc_node = store.add_protocol_node("tinc", "edge_1")
+
+            self.assertEqual(nb_node["overlay_ip"], "10.140.0.2")
+            self.assertEqual(tc_node["overlay_ip_v4"], "10.145.0.2")
+
+            # Inter-protocol matrix update
+            ip_cfg = store.update_inter_protocol(
+                {"enabled": True, "allow_all": False, "allowed_pairs": [["wireguard", "strongswan"], ["ocserv", "nebula"]]}
+            )
+            self.assertFalse(ip_cfg["allow_all"])
+            self.assertEqual(len(ip_cfg["allowed_pairs"]), 2)
+
+            # Site Spoke wg0.conf automatically includes all enabled Hub protocol subnets
+            wg_mgr = WireGuardManager(config_dir=tmp / "wg")
+            snap = store.snapshot()
+            spoke_conf = wg_mgr.render_spoke_config(snap, sp["id"])
+            for expected_cidr in ("10.130.0.0/24", "fd10:130::/64", "10.135.0.0/24", "100.64.0.0/10", "10.140.0.0/24", "10.145.0.0/24"):
+                self.assertIn(expected_cidr, spoke_conf)
+
+            # Real config renderers (strongSwan, ocserv, Headscale, Nebula, ZeroTier, SoftEther/SSTP)
+            pm = MultiProtocolManager(base_dir=tmp / "protocols", log_dir=tmp / "logs")
+            self.assertIn("vardnet-ikev2", pm.render_swanctl_conf(snap))
+            self.assertIn("ipv4-network = 10.135.0.0/24", pm.render_ocserv_conf(snap))
+            self.assertIn("vardnet.internal", pm.render_headscale_conf(snap))
+            self.assertIn("am_lighthouse: true", pm.render_nebula_hub_conf(snap))
+            _, oc_prof = pm.render_ocserv_client_profile(snap, oc_user["username"])
+            self.assertIn("user=carol", oc_prof)
+            _, hs_sh = pm.render_headscale_client_script(snap, auth_key="tskey-test")
+            self.assertIn("tailscale up", hs_sh)
+            _, zt_sh = pm.render_zerotier_client_script(snap)
+            self.assertIn("zerotier-cli join", zt_sh)
+
+            gw = GatewayManager(base_dir=tmp / "gw")
+            fname_win, ps1 = gw.render_sstp_client_script(snap, se_user["username"], fmt="windows")
+            self.assertTrue(fname_win.endswith(".ps1"))
+            self.assertIn("VardNet-SSTP-Primary", ps1)
+            self.assertIn("VardNet-SSTP-Failover-1", ps1)
+            self.assertIn("hub2.vpn.example.com", ps1)
+            se_guide = gw.render_softether_client_guide(snap, se_user["username"], se_user["password"])
+            self.assertIn("ACTIVE-ACTIVE", se_guide)
+            self.assertIn("hub2.vpn.example.com", se_guide)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

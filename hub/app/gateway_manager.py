@@ -260,18 +260,53 @@ class GatewayManager:
         hub = state["hub"]
         se = state["gateways"]["softether"]
         hosts = [hub["public_endpoint"]] + [x.split(":")[0] for x in hub.get("failover_endpoints", [])]
+        ha_mode = se.get("ha_failover_mode", "active-standby")
+        se_port = se["port"]
+        failover_str = ", ".join(f"{h}:{se_port}" for h in hosts[1:]) or "None configured"
         return (
-            f"# SoftEther VPN Client Connection Profile\n"
-            f"Virtual Hub : {se['virtual_hub']}\n"
-            f"Server Hosts: {', '.join(hosts)}\n"
-            f"Port (TCP)  : {se['port']}\n"
-            f"Username    : {username}\n"
-            f"Password    : {password}\n"
-            f"Client Pool : {se['subnet_v4']} / {se['subnet_v6']}\n"
-            f"Cipher Suite: {validate_softether_cipher(se.get('cipher'))} (TLS 1.2/1.3 AEAD/PFS only)\n"
-            f"Protocols   : SoftEther SSL-VPN, OpenVPN-Clone ({'ON' if se.get('enable_openvpn_clone') else 'OFF'}), "
-            f"SSTP ({'ON' if se.get('enable_sstp') else 'OFF'}), L2TP/IPsec ({'ON' if se.get('enable_l2tp') else 'OFF'})\n"
+            f"# VardNet SoftEther VPN & SSTP Client Connection Profile\n"
+            f"Virtual Hub     : {se['virtual_hub']}\n"
+            f"Primary Hub     : {hosts[0]}:{se_port}\n"
+            f"Failover Hubs   : {failover_str}\n"
+            f"Multi-Hub HA    : {ha_mode.upper()} (synced over wg-ha)\n"
+            f"Username        : {username}\n"
+            f"Password        : {password}\n"
+            f"Client Pool     : {se['subnet_v4']} / {se['subnet_v6']}\n"
+            f"Cipher Suite    : {validate_softether_cipher(se.get('cipher'))} (TLS 1.2/1.3 AEAD/PFS only)\n"
+            f"SSTP Enabled    : {'YES' if se.get('enable_sstp') else 'NO'} (Host: {se.get('sstp_hostname') or hosts[0]})\n"
+            f"OpenVPN-Clone   : {'YES' if se.get('enable_openvpn_clone') else 'NO'}\n"
+            f"L2TP/IPsec      : {'YES' if se.get('enable_l2tp') else 'NO'}\n"
         )
+
+    def render_sstp_client_script(self, state: dict[str, Any], username: str, fmt: str = "windows") -> tuple[str, str]:
+        hub = state["hub"]
+        se = state["gateways"]["softether"]
+        hosts = [hub["public_endpoint"].split(":")[0]] + [x.split(":")[0] for x in hub.get("failover_endpoints", [])]
+        sstp_host = (se.get("sstp_hostname") or hosts[0]).strip()
+        port = se["port"]
+        if fmt == "linux":
+            script = (
+                "#!/usr/bin/env bash\n"
+                f"# VardNet SSTP Client via SoftEther (Linux sstpc) — Primary: {sstp_host}:{port}\n"
+                f"# Failover Hubs: {', '.join(hosts[1:]) or 'None'}\n"
+                "set -euo pipefail\n"
+                f"sudo sstpc --log-stderr --user \"{username}\" --password \"<YOUR_PASSWORD>\" "
+                f"\"{sstp_host}:{port}\" usepeerdns require-mschap-v2 noauth noipdefault defaultroute\n"
+            )
+            return f"vardnet-sstp-{username}.sh", script
+
+        # Windows PowerShell SSTP setup with Primary + Failover Hub profiles
+        lines = [
+            "# VardNet SSTP VPN Client Setup (Windows PowerShell — powered by SoftEther Multi-Hub HA)",
+            f"# Primary Hub: {sstp_host}:{port} | Failover Hubs: {', '.join(hosts[1:]) or 'None'}",
+            f'Add-VpnConnection -Name "VardNet-SSTP-Primary" -ServerAddress "{sstp_host}:{port}" -TunnelType Sstp -AuthenticationMethod MSChapv2 -EncryptionLevel Required -SplitTunneling -PassThru',
+        ]
+        for idx, fh in enumerate(hosts[1:], start=1):
+            lines.append(
+                f'Add-VpnConnection -Name "VardNet-SSTP-Failover-{idx}" -ServerAddress "{fh}:{port}" -TunnelType Sstp -AuthenticationMethod MSChapv2 -EncryptionLevel Required -SplitTunneling -PassThru'
+            )
+        lines.append(f'# Connect via Windows VPN Settings using Username: {username}')
+        return f"vardnet-sstp-{username}.ps1", "\n".join(lines) + "\n"
 
     # -----------------------------------------------------------------------
     # Live Lifecycle & Cross-Protocol Forwarding (wg0 <-> tun0 <-> tap_se)
@@ -293,8 +328,10 @@ class GatewayManager:
         else:
             self._start_openvpn(server_conf)
 
-        # 2. SoftEther Daemon lifecycle
-        if not is_hub_active or not se.get("enabled"):
+        # 2. SoftEther Daemon lifecycle (supports Multi-Hub Failover: active-standby & active-active)
+        se_ha_mode = se.get("ha_failover_mode", "active-standby")
+        should_run_se = bool(se.get("enabled")) and (is_hub_active or se_ha_mode == "active-active")
+        if not should_run_se:
             self._stop_softether()
         else:
             self._sync_softether(se)
@@ -488,14 +525,19 @@ class GatewayManager:
         return {
             "openvpn": {
                 **ovpn,
+                "installed": bool(shutil.which("openvpn")),
                 "running": self.ovpn_running,
+                "pid": self._ovpn_proc.pid if (self._ovpn_proc and self._ovpn_proc.poll() is None) else None,
                 "connected_clients": self.get_ovpn_connected_count(),
                 "error": self.ovpn_error,
                 "interface": "tun0",
             },
             "softether": {
                 **se,
+                "installed": bool(shutil.which("vpnserver") or shutil.which("softether-vpnserver")),
                 "running": self.se_running,
+                "ha_failover_mode": se.get("ha_failover_mode", "active-standby"),
+                "sstp_hostname": se.get("sstp_hostname", ""),
                 "error": self.se_error,
                 "interface": "tap_se",
             },

@@ -335,6 +335,13 @@ class WireGuardManager:
                 for cidr in (gw.get("subnet_v4"), gw.get("subnet_v6")):
                     if cidr and cidr not in allowed_ips:
                         allowed_ips.append(cidr)
+        protocols = state.get("protocols") or {}
+        for p_key in ("strongswan", "ocserv", "headscale", "nebula", "zerotier", "tinc"):
+            p_cfg = protocols.get(p_key) or {}
+            if p_cfg.get("enabled"):
+                for cidr in (p_cfg.get("subnet_v4"), p_cfg.get("subnet_v6")):
+                    if cidr and cidr not in allowed_ips:
+                        allowed_ips.append(cidr)
         for peer in spokes:
             if spokes_can_communicate(spoke, peer):
                 for cidr in peer.get("lan_subnets", []):

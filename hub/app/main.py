@@ -23,6 +23,7 @@ from gateway_manager import GatewayManager
 from ha_manager import HAManager
 from install_env import HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager
 from pqc_manager import apply_pqc_settings, get_current_pqc_config, install_custom_cert, issue_certbot_cert
+from protocols_manager import ALL_PROTOCOLS, MultiProtocolManager
 from security_ops import (
     AuditLogManager,
     build_otpauth_uri,
@@ -57,6 +58,7 @@ serializer = URLSafeTimedSerializer(SESSION_SECRET, salt="wg-hub-auth")
 store = StateStore(DATA_PATH, keypair_fn=generate_keypair, psk_fn=generate_psk)
 wg_mgr = WireGuardManager(config_dir=WG_CONFIG_DIR)
 gw_mgr = GatewayManager(base_dir=DATA_PATH.parent / "gateways")
+proto_mgr = MultiProtocolManager(base_dir=DATA_PATH.parent / "protocols", log_dir=DATA_PATH.parent / "logs")
 sso_mgr = SSOTokenManager()
 tcp_relay = HubTCPObfuscationServer()
 audit_mgr = AuditLogManager(DATA_PATH.parent / "audit.jsonl", node_id=os.getenv("HA_NODE_ID", "hub-1"))
@@ -190,6 +192,7 @@ def _sync_wireguard(activate: bool | None = None) -> None:
     )
     store.set_managed_routes(act_v4, act_v6)
     gw_mgr.apply_gateways(snap, is_hub_active=should_activate)
+    proto_mgr.apply_all(snap, is_hub_active=should_activate)
 
 
 def _apply_ha_sync(incoming_state: dict[str, Any]) -> None:
@@ -278,7 +281,7 @@ def _seed_demo_spokes_if_requested() -> None:
 
 
 _update_cache: dict[str, Any] = {"ts": 0.0, "data": None}
-CURRENT_VERSION = "2026.9.0.0"
+CURRENT_VERSION = "2026.10.0.0"
 
 
 async def _expiry_reaper_loop() -> None:
@@ -313,6 +316,7 @@ async def lifespan(_app: FastAPI):
         await reaper_task
     except asyncio.CancelledError:
         pass
+    proto_mgr.stop_all()
     await tcp_relay.stop()
     await ha_mgr.stop()
 
@@ -522,9 +526,43 @@ class SoftEtherUpdateRequest(BaseModel):
     subnet_v4: str | None = None
     subnet_v6: str | None = None
     cipher: str | None = None
+    ha_failover_mode: str | None = None
+    sstp_hostname: str | None = None
     enable_openvpn_clone: bool | None = None
     enable_sstp: bool | None = None
     enable_l2tp: bool | None = None
+
+
+class ProtocolUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    port: int | None = None
+    subnet_v4: str | None = None
+    subnet_v6: str | None = None
+    server_url: str | None = None
+    magic_dns_domain: str | None = None
+    network_ids: list[str] | None = None
+
+
+class ProtocolUserCreateRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=4, max_length=128)
+
+
+class ProtocolNodeCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    groups: str = "clients"
+
+
+class HeadscalePreAuthRequest(BaseModel):
+    user: str = Field(default="vardnet", min_length=1, max_length=64)
+    expiration: str = "24h"
+    reusable: bool = True
+
+
+class InterProtocolUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    allow_all: bool | None = None
+    allowed_pairs: list[list[str]] | None = None
 
 
 class SoftEtherUserCreateRequest(BaseModel):
@@ -1930,6 +1968,23 @@ def download_softether_profile(user_id: str, _user: str = Depends(_verify_sessio
     )
 
 
+@app.get("/api/gateways/softether/users/{user_id}/sstp")
+def download_softether_sstp_profile(
+    user_id: str,
+    fmt: str = Query("windows"),
+    _user: dict[str, str] = Depends(_verify_session),
+) -> PlainTextResponse:
+    snap = store.snapshot()
+    user = next((u for u in snap["gateways"]["softether"]["users"] if u["id"] == user_id), None)
+    if user is None:
+        raise HTTPException(status_code=404, detail="SoftEther user not found.")
+    fname, content = gw_mgr.render_sstp_client_script(snap, user["username"], fmt=fmt)
+    return PlainTextResponse(
+        content=content,
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
 # ---------------------------------------------------------------------------
 # Encrypted Backups ONLY (AES-256-GCM + PBKDF2-HMAC-SHA256; Plaintext Disabled)
 # ---------------------------------------------------------------------------
@@ -2531,6 +2586,287 @@ async def rotate_all_spoke_keys_endpoint(
         )
         results.append(res)
     return {"ok": True, "rotated": len(results), "results": results}
+
+
+# ---------------------------------------------------------------------------
+# Multi-Protocol VPN Engine (strongSwan, ocserv, Headscale, Nebula, ZeroTier, Tinc)
+# + Cross-Protocol Interaccess Matrix + Unified Process Supervisor
+# ---------------------------------------------------------------------------
+@app.get("/api/protocols")
+def get_all_protocols(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    snap = store.snapshot()
+    return {
+        "protocols": proto_mgr.status(snap),
+        "inter_protocol": store.get_inter_protocol(),
+        "all_protocol_keys": list(ALL_PROTOCOLS),
+    }
+
+
+@app.put("/api/protocols/{proto}")
+def update_protocol_config(
+    proto: str,
+    body: ProtocolUpdateRequest,
+    session: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    _require_quorum_write()
+    try:
+        store.update_protocol(proto, body.model_dump(exclude_none=True))
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    _audit_event(actor=session["user"], action="PROTOCOL_CONFIG_UPDATED", target=proto, severity="info")
+    return proto_mgr.status(store.snapshot()).get(proto, {})
+
+
+@app.post("/api/protocols/{proto}/users", status_code=201)
+def create_protocol_user(
+    proto: str,
+    body: ProtocolUserCreateRequest,
+    session: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    _require_quorum_write()
+    try:
+        entry = store.add_protocol_user(proto, body.username, body.password)
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    _audit_event(actor=session["user"], action="PROTOCOL_USER_ADDED", target=f"{proto}:{body.username}", severity="info")
+    return entry
+
+
+@app.delete("/api/protocols/{proto}/users/{user_id}")
+def delete_protocol_user(
+    proto: str,
+    user_id: str,
+    session: dict[str, str] = Depends(_require_operator),
+) -> dict[str, bool]:
+    _require_quorum_write()
+    if not store.delete_protocol_user(proto, user_id):
+        raise HTTPException(status_code=404, detail="Protocol user not found.")
+    _sync_wireguard()
+    _audit_event(actor=session["user"], action="PROTOCOL_USER_DELETED", target=f"{proto}:{user_id}", severity="info")
+    return {"ok": True}
+
+
+@app.get("/api/protocols/strongswan/users/{user_id}/download")
+def download_strongswan_profile(
+    user_id: str,
+    fmt: str = Query("mobileconfig"),
+    _user: dict[str, str] = Depends(_verify_session),
+) -> PlainTextResponse:
+    snap = store.snapshot()
+    usr = next((u for u in snap["protocols"]["strongswan"].get("users", []) if u["id"] == user_id), None)
+    if not usr:
+        raise HTTPException(status_code=404, detail="strongSwan user not found.")
+    try:
+        fname, content = proto_mgr.render_strongswan_client_bundle(snap, usr["username"], usr["password"], fmt=fmt)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return PlainTextResponse(content=content, headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@app.get("/api/protocols/ocserv/users/{user_id}/download")
+def download_ocserv_profile(
+    user_id: str,
+    _user: dict[str, str] = Depends(_verify_session),
+) -> PlainTextResponse:
+    snap = store.snapshot()
+    usr = next((u for u in snap["protocols"]["ocserv"].get("users", []) if u["id"] == user_id), None)
+    if not usr:
+        raise HTTPException(status_code=404, detail="ocserv user not found.")
+    fname, content = proto_mgr.render_ocserv_client_profile(snap, usr["username"])
+    return PlainTextResponse(content=content, headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@app.post("/api/protocols/{proto}/nodes", status_code=201)
+def create_protocol_node(
+    proto: str,
+    body: ProtocolNodeCreateRequest,
+    session: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    _require_quorum_write()
+    try:
+        entry = store.add_protocol_node(proto, body.name, body.groups)
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_wireguard()
+    _audit_event(actor=session["user"], action="PROTOCOL_NODE_ADDED", target=f"{proto}:{body.name}", severity="info")
+    return entry
+
+
+@app.delete("/api/protocols/{proto}/nodes/{node_id}")
+def delete_protocol_node(
+    proto: str,
+    node_id: str,
+    session: dict[str, str] = Depends(_require_operator),
+) -> dict[str, bool]:
+    _require_quorum_write()
+    if not store.delete_protocol_node(proto, node_id):
+        raise HTTPException(status_code=404, detail="Protocol node not found.")
+    _sync_wireguard()
+    return {"ok": True}
+
+
+@app.get("/api/protocols/nebula/nodes/{node_id}/download")
+def download_nebula_node_bundle(
+    node_id: str,
+    _user: dict[str, str] = Depends(_verify_session),
+) -> PlainTextResponse:
+    snap = store.snapshot()
+    node = next((n for n in snap["protocols"]["nebula"].get("nodes", []) if n["id"] == node_id), None)
+    if not node:
+        raise HTTPException(status_code=404, detail="Nebula node not found.")
+    try:
+        fname, content = proto_mgr.render_nebula_node_bundle(snap, node)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return PlainTextResponse(content=content, headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@app.get("/api/protocols/tinc/nodes/{node_id}/download")
+def download_tinc_node_bundle(
+    node_id: str,
+    _user: dict[str, str] = Depends(_verify_session),
+) -> PlainTextResponse:
+    snap = store.snapshot()
+    node = next((n for n in snap["protocols"]["tinc"].get("nodes", []) if n["id"] == node_id), None)
+    if not node:
+        raise HTTPException(status_code=404, detail="Tinc node not found.")
+    try:
+        fname, content = proto_mgr.render_tinc_node_bundle(snap, node)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return PlainTextResponse(content=content, headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@app.post("/api/protocols/headscale/preauth")
+def create_headscale_preauth_key(
+    body: HeadscalePreAuthRequest,
+    session: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    try:
+        try:
+            proto_mgr.headscale_cli(["users", "create", body.user])
+        except RuntimeError:
+            pass
+        args = ["preauthkeys", "create", "--user", body.user, "--expiration", body.expiration, "-o", "json"]
+        if body.reusable:
+            args.append("--reusable")
+        res = proto_mgr.headscale_cli(args)
+        _audit_event(actor=session["user"], action="HEADSCALE_PREAUTH_CREATED", target=body.user, severity="info")
+        return res
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/protocols/headscale/nodes")
+def list_headscale_nodes(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    try:
+        return proto_mgr.headscale_cli(["nodes", "list", "-o", "json"])
+    except RuntimeError as exc:
+        return {"ok": False, "data": [], "error": str(exc)}
+
+
+@app.get("/api/protocols/headscale/download")
+def download_headscale_script(
+    auth_key: str = Query("<PREAUTH_KEY>"),
+    _user: dict[str, str] = Depends(_verify_session),
+) -> PlainTextResponse:
+    fname, content = proto_mgr.render_headscale_client_script(store.snapshot(), auth_key=auth_key)
+    return PlainTextResponse(content=content, headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@app.get("/api/protocols/zerotier/download")
+def download_zerotier_script(_user: dict[str, str] = Depends(_verify_session)) -> PlainTextResponse:
+    fname, content = proto_mgr.render_zerotier_client_script(store.snapshot())
+    return PlainTextResponse(content=content, headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@app.get("/api/inter-protocol")
+def get_inter_protocol_matrix(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    return {"config": store.get_inter_protocol(), "protocols": list(ALL_PROTOCOLS)}
+
+
+@app.put("/api/inter-protocol")
+def update_inter_protocol_matrix(
+    body: InterProtocolUpdateRequest,
+    session: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    _require_quorum_write()
+    cfg = store.update_inter_protocol(body.model_dump(exclude_none=True))
+    _sync_wireguard()
+    _audit_event(actor=session["user"], action="INTER_PROTOCOL_MATRIX_UPDATED", target="firewall", severity="info", detail=cfg)
+    return {"config": cfg, "protocols": list(ALL_PROTOCOLS)}
+
+
+@app.get("/api/processes")
+def list_hub_processes(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    snap = store.snapshot()
+    gw_st = gw_mgr.status(snap)
+    pr_st = proto_mgr.status(snap)
+    ha_st = ha_mgr.status()
+    obfs_st = tcp_relay.status()
+    procs = [
+        {"name": "wireguard", "label": "WireGuard Core (wg0)", "installed": True, "enabled": True, "running": wg_mgr.interface_active, "pid": None, "interface": snap["hub"]["interface"], "error": wg_mgr.last_error},
+        {"name": "wg-ha", "label": "HA Cluster Mesh (wg-ha)", "installed": True, "enabled": True, "running": bool(ha_st.get("wg_ha_up")), "pid": None, "interface": "wg-ha", "error": ha_st.get("last_sync_error")},
+        {"name": "openvpn", "label": "OpenVPN Gateway", "installed": gw_st["openvpn"]["installed"], "enabled": gw_st["openvpn"]["enabled"], "running": gw_st["openvpn"]["running"], "pid": gw_st["openvpn"].get("pid"), "interface": "tun0", "error": gw_st["openvpn"].get("error")},
+        {"name": "softether", "label": f"SoftEther + SSTP ({gw_st['softether'].get('ha_failover_mode', 'active-standby').upper()})", "installed": gw_st["softether"]["installed"], "enabled": gw_st["softether"]["enabled"], "running": gw_st["softether"]["running"], "pid": None, "interface": "tap_se", "error": gw_st["softether"].get("error")},
+        {"name": "strongswan", "label": "strongSwan (IKEv2/IPsec)", "installed": pr_st["strongswan"]["installed"], "enabled": pr_st["strongswan"]["enabled"], "running": pr_st["strongswan"]["running"], "pid": pr_st["strongswan"]["pid"], "interface": "ipsec", "error": pr_st["strongswan"]["error"]},
+        {"name": "ocserv", "label": "ocserv (OpenConnect)", "installed": pr_st["ocserv"]["installed"], "enabled": pr_st["ocserv"]["enabled"], "running": pr_st["ocserv"]["running"], "pid": pr_st["ocserv"]["pid"], "interface": "vpns+", "error": pr_st["ocserv"]["error"]},
+        {"name": "headscale", "label": "Headscale (Tailscale CP)", "installed": pr_st["headscale"]["installed"], "enabled": pr_st["headscale"]["enabled"], "running": pr_st["headscale"]["running"], "pid": pr_st["headscale"]["pid"], "interface": "tailscale0", "error": pr_st["headscale"]["error"]},
+        {"name": "nebula", "label": "Nebula VPN (Lighthouse)", "installed": pr_st["nebula"]["installed"], "enabled": pr_st["nebula"]["enabled"], "running": pr_st["nebula"]["running"], "pid": pr_st["nebula"]["pid"], "interface": "nebula1", "error": pr_st["nebula"]["error"]},
+        {"name": "zerotier", "label": "ZeroTier One", "installed": pr_st["zerotier"]["installed"], "enabled": pr_st["zerotier"]["enabled"], "running": pr_st["zerotier"]["running"], "pid": pr_st["zerotier"]["pid"], "interface": "zt+", "error": pr_st["zerotier"]["error"]},
+        {"name": "tinc", "label": "Tinc Mesh VPN", "installed": pr_st["tinc"]["installed"], "enabled": pr_st["tinc"]["enabled"], "running": pr_st["tinc"]["running"], "pid": pr_st["tinc"]["pid"], "interface": "tinc0", "error": pr_st["tinc"]["error"]},
+        {"name": "tcp-obfs", "label": "WireGuard TCP Obfuscation", "installed": True, "enabled": obfs_st["enabled"], "running": obfs_st["running"], "pid": None, "interface": f"tcp:{obfs_st['port']}", "error": None},
+    ]
+    return {"processes": procs}
+
+
+@app.post("/api/processes/{name}/{action}")
+async def control_hub_process(
+    name: str,
+    action: str,
+    session: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    if action not in ("start", "stop", "restart"):
+        raise HTTPException(status_code=400, detail="Action must be start, stop, or restart.")
+    snap = store.snapshot()
+    if name in ("strongswan", "ocserv", "headscale", "nebula", "zerotier", "tinc"):
+        res = proto_mgr.control_process(name, action, snap, is_hub_active=ha_mgr.is_active)
+    elif name == "openvpn":
+        if action == "stop":
+            gw_mgr._stop_openvpn()
+        else:
+            gw_mgr.apply_gateways(snap, is_hub_active=ha_mgr.is_active)
+        res = {"name": name, "action": action, "running": gw_mgr.ovpn_running}
+    elif name == "softether":
+        if action == "stop":
+            gw_mgr._stop_softether()
+        else:
+            gw_mgr.apply_gateways(snap, is_hub_active=ha_mgr.is_active)
+        res = {"name": name, "action": action, "running": gw_mgr.se_running}
+    elif name == "wireguard":
+        _sync_wireguard()
+        res = {"name": name, "action": action, "running": wg_mgr.interface_active}
+    elif name == "tcp-obfs":
+        if action == "stop":
+            await tcp_relay.stop()
+        else:
+            await tcp_relay.apply(enabled=True, wg_port=snap["hub"]["listen_port"])
+        res = {"name": name, "action": action, "running": tcp_relay.status()["running"]}
+    else:
+        raise HTTPException(status_code=404, detail=f"Process '{name}' not controllable.")
+    _audit_event(actor=session["user"], action=f"PROCESS_{action.upper()}", target=name, severity="info")
+    return res
+
+
+@app.get("/api/processes/{name}/logs")
+def get_hub_process_logs(
+    name: str,
+    lines: int = Query(80, ge=1, le=500),
+    _user: dict[str, str] = Depends(_verify_session),
+) -> dict[str, Any]:
+    return {"name": name, "logs": proto_mgr.read_logs(name, tail_lines=lines)}
 
 
 # ---------------------------------------------------------------------------

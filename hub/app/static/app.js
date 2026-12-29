@@ -120,6 +120,7 @@ async function refreshAll() {
     renderSpokeFailoverAB();
     renderRoamingClients();
     renderSecurityOps();
+    renderMultiProtocolPanel();
     checkHubUpdates();
   } catch (err) {
     console.error("Telemetry sync error:", err);
@@ -1312,6 +1313,8 @@ function renderGatewaysPanel() {
     document.getElementById("se-port").value = se.port;
     document.getElementById("se-v4").value = se.subnet_v4;
     document.getElementById("se-v6").value = se.subnet_v6;
+    if (document.getElementById("se-ha-mode")) document.getElementById("se-ha-mode").value = se.ha_failover_mode || "active-standby";
+    if (document.getElementById("se-sstp-host")) document.getElementById("se-sstp-host").value = se.sstp_hostname || "";
     document.getElementById("se-ovpn-clone").checked = Boolean(se.enable_openvpn_clone);
     document.getElementById("se-sstp").checked = Boolean(se.enable_sstp);
     document.getElementById("se-l2tp").checked = Boolean(se.enable_l2tp);
@@ -1328,6 +1331,8 @@ function renderGatewaysPanel() {
           <td>
             <div class="action-group">
               <a class="hud-btn primary sm" href="/api/gateways/softether/users/${u.id}/profile" download>PROFILE</a>
+              <a class="hud-btn ghost sm" href="/api/gateways/softether/users/${u.id}/sstp?fmt=windows" download>SSTP .PS1</a>
+              <a class="hud-btn ghost sm" href="/api/gateways/softether/users/${u.id}/sstp?fmt=linux" download>SSTP .SH</a>
               <button class="hud-btn danger sm" onclick="deleteSeUser('${u.id}')">DEL</button>
             </div>
           </td>
@@ -1389,6 +1394,8 @@ document.getElementById("se-form").addEventListener("submit", async (e) => {
       subnet_v4: document.getElementById("se-v4").value.trim(),
       subnet_v6: document.getElementById("se-v6").value.trim(),
       cipher: document.getElementById("se-cipher")?.value || "TLS_AES_256_GCM_SHA384",
+      ha_failover_mode: document.getElementById("se-ha-mode")?.value || "active-standby",
+      sstp_hostname: document.getElementById("se-sstp-host")?.value.trim() || "",
       enable_openvpn_clone: document.getElementById("se-ovpn-clone").checked,
       enable_sstp: document.getElementById("se-sstp").checked,
       enable_l2tp: document.getElementById("se-l2tp").checked,
@@ -2603,6 +2610,265 @@ document.getElementById("btn-audit-verify")?.addEventListener("click", async () 
   const res = await api("/api/audit/verify");
   alert(res.valid ? `Audit chain VERIFIED (${res.total_entries} entries, head ${res.head_hash.slice(0, 16)}...)` : `TAMPER DETECTED: ${res.error}`);
   renderSecurityOps();
+});
+
+// ---------------------------------------------------------------------------
+// 10 // MULTI-PROTOCOL VPN ENGINE, INTER-PROTOCOL MATRIX & PROCESS SUPERVISOR
+// ---------------------------------------------------------------------------
+async function renderMultiProtocolPanel() {
+  try {
+    const [prData, procData] = await Promise.all([
+      api("/api/protocols").catch(() => null),
+      api("/api/processes").catch(() => null),
+    ]);
+
+    if (procData && procData.processes) {
+      const ptb = document.getElementById("procs-tbody");
+      if (ptb) {
+        ptb.innerHTML = procData.processes
+          .map(
+            (p) => `
+          <tr>
+            <td class="mono"><strong>${escapeHtml(p.label)}</strong>${p.error ? `<br/><span class="muted" style="color:var(--alarm)">${escapeHtml(p.error)}</span>` : ""}</td>
+            <td><span class="hud-tag ${p.installed ? "cyan" : "amber"}">${p.installed ? "INSTALLED" : "MISSING"}</span></td>
+            <td class="mono">${escapeHtml(p.interface || "-")}</td>
+            <td><span class="hud-tag ${p.running ? "cyan" : p.enabled ? "amber" : "muted"}">${p.running ? `RUNNING${p.pid ? ` (PID ${p.pid})` : ""}` : p.enabled ? "STOPPED" : "DISABLED"}</span></td>
+            <td>
+              <div class="action-group">
+                <button class="hud-btn primary sm" onclick="controlProc('${p.name}', 'start')">START</button>
+                <button class="hud-btn ghost sm" onclick="controlProc('${p.name}', 'restart')">RESTART</button>
+                <button class="hud-btn danger sm" onclick="controlProc('${p.name}', 'stop')">STOP</button>
+                <button class="hud-btn ghost sm" onclick="viewProcLogs('${p.name}')">LOGS</button>
+              </div>
+            </td>
+          </tr>`
+          )
+          .join("");
+      }
+    }
+
+    if (!prData || !prData.protocols) return;
+    const p = prData.protocols;
+    const xp = prData.inter_protocol || {};
+    const xpTag = document.getElementById("xproto-tag");
+    if (xpTag) {
+      xpTag.textContent = xp.enabled ? (xp.allow_all ? "INTER-PROTOCOL: FULL MESH" : "INTER-PROTOCOL: SELECTIVE") : "INTER-PROTOCOL: DISABLED";
+      xpTag.className = `hud-tag ${xp.enabled ? "cyan" : "muted"}`;
+    }
+    if (document.activeElement?.closest("#xproto-form") === null) {
+      if (document.getElementById("xp-enabled")) document.getElementById("xp-enabled").checked = Boolean(xp.enabled);
+      if (document.getElementById("xp-allow-all")) document.getElementById("xp-allow-all").checked = Boolean(xp.allow_all);
+      if (document.getElementById("xp-pairs")) document.getElementById("xp-pairs").value = (xp.allowed_pairs || []).map((x) => `${x[0]}:${x[1]}`).join(", ");
+    }
+
+    const setTag = (id, obj) => {
+      const el = document.getElementById(id);
+      if (!el || !obj) return;
+      el.textContent = obj.running ? `LIVE${obj.pid ? ` #${obj.pid}` : ""}` : obj.enabled ? "ENABLED/STOPPED" : "OFF";
+      el.className = `hud-tag ${obj.running ? "cyan" : obj.enabled ? "amber" : "muted"}`;
+    };
+    setTag("ss-tag", p.strongswan);
+    setTag("oc-tag", p.ocserv);
+    setTag("hs-tag", p.headscale);
+    setTag("nb-tag", p.nebula);
+    setTag("zt-tag", p.zerotier);
+    setTag("tc-tag", p.tinc);
+
+    if (p.strongswan) {
+      if (document.activeElement?.closest("#ss-form") === null) {
+        document.getElementById("ss-enabled").checked = Boolean(p.strongswan.enabled);
+        document.getElementById("ss-v4").value = p.strongswan.subnet_v4 || "";
+        document.getElementById("ss-v6").value = p.strongswan.subnet_v6 || "";
+      }
+      const tb = document.getElementById("ss-users-tbody");
+      tb.innerHTML = (p.strongswan.users || []).length
+        ? p.strongswan.users.map((u) => `<tr><td class="mono"><strong>${escapeHtml(u.username)}</strong></td><td><div class="action-group"><a class="hud-btn primary sm" href="/api/protocols/strongswan/users/${u.id}/download?fmt=mobileconfig" download>.MOBILECONFIG</a><a class="hud-btn ghost sm" href="/api/protocols/strongswan/users/${u.id}/download?fmt=sswan" download>.SSWAN</a><a class="hud-btn ghost sm" href="/api/protocols/strongswan/users/${u.id}/download?fmt=windows" download>WIN .PS1</a><button class="hud-btn danger sm" onclick="delProtoUser('strongswan','${u.id}')">DEL</button></div></td></tr>`).join("")
+        : `<tr><td colspan="2" class="empty-cell">NO IKEV2 USERS.</td></tr>`;
+    }
+
+    if (p.ocserv) {
+      if (document.activeElement?.closest("#oc-form") === null) {
+        document.getElementById("oc-enabled").checked = Boolean(p.ocserv.enabled);
+        document.getElementById("oc-port").value = p.ocserv.port || 4443;
+        document.getElementById("oc-v4").value = p.ocserv.subnet_v4 || "";
+        document.getElementById("oc-v6").value = p.ocserv.subnet_v6 || "";
+      }
+      const tb = document.getElementById("oc-users-tbody");
+      tb.innerHTML = (p.ocserv.users || []).length
+        ? p.ocserv.users.map((u) => `<tr><td class="mono"><strong>${escapeHtml(u.username)}</strong></td><td><div class="action-group"><a class="hud-btn primary sm" href="/api/protocols/ocserv/users/${u.id}/download" download>.CONF</a><button class="hud-btn danger sm" onclick="delProtoUser('ocserv','${u.id}')">DEL</button></div></td></tr>`).join("")
+        : `<tr><td colspan="2" class="empty-cell">NO OPENCONNECT USERS.</td></tr>`;
+    }
+
+    if (p.headscale && document.activeElement?.closest("#hs-form") === null) {
+      document.getElementById("hs-enabled").checked = Boolean(p.headscale.enabled);
+      document.getElementById("hs-port").value = p.headscale.port || 8085;
+      document.getElementById("hs-dns").value = p.headscale.magic_dns_domain || "vardnet.internal";
+      document.getElementById("hs-url").value = p.headscale.server_url || "";
+      document.getElementById("hs-v4").value = p.headscale.subnet_v4 || "";
+      document.getElementById("hs-v6").value = p.headscale.subnet_v6 || "";
+    }
+
+    if (p.nebula) {
+      if (document.activeElement?.closest("#nb-form") === null) {
+        document.getElementById("nb-enabled").checked = Boolean(p.nebula.enabled);
+        document.getElementById("nb-port").value = p.nebula.port || 4242;
+        document.getElementById("nb-v4").value = p.nebula.subnet_v4 || "";
+      }
+      const tb = document.getElementById("nb-nodes-tbody");
+      tb.innerHTML = (p.nebula.nodes || []).length
+        ? p.nebula.nodes.map((n) => `<tr><td class="mono"><strong>${escapeHtml(n.name)}</strong> (${escapeHtml(n.overlay_ip || "")})</td><td><div class="action-group"><a class="hud-btn primary sm" href="/api/protocols/nebula/nodes/${n.id}/download" download>.YML</a><button class="hud-btn danger sm" onclick="delProtoNode('nebula','${n.id}')">DEL</button></div></td></tr>`).join("")
+        : `<tr><td colspan="2" class="empty-cell">NO NEBULA NODES.</td></tr>`;
+    }
+
+    if (p.zerotier) {
+      if (document.activeElement?.closest("#zt-form") === null) {
+        document.getElementById("zt-enabled").checked = Boolean(p.zerotier.enabled);
+        document.getElementById("zt-port").value = p.zerotier.port || 9993;
+        document.getElementById("zt-nwids").value = (p.zerotier.network_ids || []).join(", ");
+        document.getElementById("zt-v4").value = p.zerotier.subnet_v4 || "";
+        document.getElementById("zt-v6").value = p.zerotier.subnet_v6 || "";
+      }
+      const live = p.zerotier.live || {};
+      const infoEl = document.getElementById("zt-live-info");
+      if (infoEl) infoEl.textContent = `NODE ID: ${live.node_id || "NOT RUNNING"} · JOINED NETWORKS: ${(live.networks || []).length}`;
+    }
+
+    if (p.tinc) {
+      if (document.activeElement?.closest("#tc-form") === null) {
+        document.getElementById("tc-enabled").checked = Boolean(p.tinc.enabled);
+        document.getElementById("tc-port").value = p.tinc.port || 655;
+        document.getElementById("tc-v4").value = p.tinc.subnet_v4 || "";
+        document.getElementById("tc-v6").value = p.tinc.subnet_v6 || "";
+      }
+      const tb = document.getElementById("tc-nodes-tbody");
+      tb.innerHTML = (p.tinc.nodes || []).length
+        ? p.tinc.nodes.map((n) => `<tr><td class="mono"><strong>${escapeHtml(n.name)}</strong> (${escapeHtml(n.overlay_ip_v4 || "")})</td><td><div class="action-group"><a class="hud-btn primary sm" href="/api/protocols/tinc/nodes/${n.id}/download" download>.SH BUNDLE</a><button class="hud-btn danger sm" onclick="delProtoNode('tinc','${n.id}')">DEL</button></div></td></tr>`).join("")
+        : `<tr><td colspan="2" class="empty-cell">NO TINC NODES.</td></tr>`;
+    }
+  } catch (err) {
+    console.warn("Multi-Protocol panel error:", err);
+  }
+}
+
+window.controlProc = async function (name, action) {
+  try {
+    await api(`/api/processes/${name}/${action}`, { method: "POST" });
+    renderMultiProtocolPanel();
+  } catch (err) {
+    alert(`Process ${action} failed: ${err.message}`);
+  }
+};
+
+window.viewProcLogs = async function (name) {
+  const res = await api(`/api/processes/${name}/logs?lines=120`);
+  document.getElementById("proc-log-title").textContent = `LIVE DAEMON LOGS // ${name.toUpperCase()}`;
+  document.getElementById("proc-log-text").textContent = res.logs || "(empty)";
+  document.getElementById("proc-log-box").classList.remove("hidden");
+};
+
+document.getElementById("btn-close-proc-log")?.addEventListener("click", () => {
+  document.getElementById("proc-log-box")?.classList.add("hidden");
+});
+document.getElementById("btn-refresh-procs")?.addEventListener("click", renderMultiProtocolPanel);
+
+document.getElementById("xproto-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const raw = document.getElementById("xp-pairs").value.trim();
+  const pairs = raw ? raw.split(",").map((x) => x.trim().split(":").map((s) => s.trim())).filter((a) => a.length === 2 && a[0] && a[1]) : [];
+  await api("/api/inter-protocol", {
+    method: "PUT",
+    body: JSON.stringify({
+      enabled: document.getElementById("xp-enabled").checked,
+      allow_all: document.getElementById("xp-allow-all").checked,
+      allowed_pairs: pairs,
+    }),
+  });
+  document.getElementById("xp-msg").textContent = "INTER-PROTOCOL MATRIX APPLIED TO KERNEL.";
+  renderMultiProtocolPanel();
+});
+
+async function _saveProto(proto, payload, msgId) {
+  const el = document.getElementById(msgId);
+  el.textContent = "APPLYING...";
+  try {
+    await api(`/api/protocols/${proto}`, { method: "PUT", body: JSON.stringify(payload) });
+    el.textContent = "APPLIED LIVE.";
+    renderMultiProtocolPanel();
+  } catch (err) {
+    el.textContent = `ERR: ${err.message}`;
+  }
+}
+
+document.getElementById("ss-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  _saveProto("strongswan", { enabled: document.getElementById("ss-enabled").checked, subnet_v4: document.getElementById("ss-v4").value.trim(), subnet_v6: document.getElementById("ss-v6").value.trim() }, "ss-msg");
+});
+document.getElementById("oc-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  _saveProto("ocserv", { enabled: document.getElementById("oc-enabled").checked, port: parseInt(document.getElementById("oc-port").value, 10), subnet_v4: document.getElementById("oc-v4").value.trim(), subnet_v6: document.getElementById("oc-v6").value.trim() }, "oc-msg");
+});
+document.getElementById("hs-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  _saveProto("headscale", { enabled: document.getElementById("hs-enabled").checked, port: parseInt(document.getElementById("hs-port").value, 10), magic_dns_domain: document.getElementById("hs-dns").value.trim(), server_url: document.getElementById("hs-url").value.trim(), subnet_v4: document.getElementById("hs-v4").value.trim(), subnet_v6: document.getElementById("hs-v6").value.trim() }, "hs-msg");
+});
+document.getElementById("nb-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  _saveProto("nebula", { enabled: document.getElementById("nb-enabled").checked, port: parseInt(document.getElementById("nb-port").value, 10), subnet_v4: document.getElementById("nb-v4").value.trim() }, "nb-msg");
+});
+document.getElementById("zt-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const nwids = document.getElementById("zt-nwids").value.split(",").map((x) => x.trim()).filter(Boolean);
+  _saveProto("zerotier", { enabled: document.getElementById("zt-enabled").checked, port: parseInt(document.getElementById("zt-port").value, 10), network_ids: nwids, subnet_v4: document.getElementById("zt-v4").value.trim(), subnet_v6: document.getElementById("zt-v6").value.trim() }, "zt-msg");
+});
+document.getElementById("tc-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  _saveProto("tinc", { enabled: document.getElementById("tc-enabled").checked, port: parseInt(document.getElementById("tc-port").value, 10), subnet_v4: document.getElementById("tc-v4").value.trim(), subnet_v6: document.getElementById("tc-v6").value.trim() }, "tc-msg");
+});
+
+document.getElementById("ss-user-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await api("/api/protocols/strongswan/users", { method: "POST", body: JSON.stringify({ username: document.getElementById("ss-u-name").value.trim(), password: document.getElementById("ss-u-pass").value }) });
+  e.target.reset();
+  renderMultiProtocolPanel();
+});
+document.getElementById("oc-user-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await api("/api/protocols/ocserv/users", { method: "POST", body: JSON.stringify({ username: document.getElementById("oc-u-name").value.trim(), password: document.getElementById("oc-u-pass").value }) });
+  e.target.reset();
+  renderMultiProtocolPanel();
+});
+document.getElementById("nb-node-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await api("/api/protocols/nebula/nodes", { method: "POST", body: JSON.stringify({ name: document.getElementById("nb-n-name").value.trim(), groups: document.getElementById("nb-n-groups").value.trim() }) });
+  e.target.reset();
+  renderMultiProtocolPanel();
+});
+document.getElementById("tc-node-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await api("/api/protocols/tinc/nodes", { method: "POST", body: JSON.stringify({ name: document.getElementById("tc-n-name").value.trim() }) });
+  e.target.reset();
+  renderMultiProtocolPanel();
+});
+
+window.delProtoUser = async function (proto, uid) {
+  await api(`/api/protocols/${proto}/users/${uid}`, { method: "DELETE" });
+  renderMultiProtocolPanel();
+};
+window.delProtoNode = async function (proto, nid) {
+  await api(`/api/protocols/${proto}/nodes/${nid}`, { method: "DELETE" });
+  renderMultiProtocolPanel();
+};
+
+document.getElementById("btn-hs-preauth")?.addEventListener("click", async () => {
+  const out = document.getElementById("hs-preauth-out");
+  try {
+    const res = await api("/api/protocols/headscale/preauth", { method: "POST", body: JSON.stringify({ user: "vardnet", expiration: "24h", reusable: true }) });
+    out.textContent = res.raw || JSON.stringify(res.data, null, 2);
+    out.classList.remove("hidden");
+  } catch (err) {
+    out.textContent = `ERR: ${err.message}`;
+    out.classList.remove("hidden");
+  }
 });
 
 (function setDynamicCopyright() {

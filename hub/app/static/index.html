@@ -108,6 +108,7 @@
         <button class="hud-tab" data-tab="sso">07 // SSO &amp; ACCESS</button>
         <button class="hud-tab" data-tab="clients">08 // ROAMING CLIENTS</button>
         <button class="hud-tab" data-tab="security">09 // SECURITY &amp; OPS</button>
+        <button class="hud-tab" data-tab="protocols">10 // MULTI-PROTOCOL &amp; PROCESSES</button>
       </nav>
 
       <!-- TAB 01: TOPOLOGY, 3D RACK, SPOKES & LIVE ROUTING MATRIX -->
@@ -601,8 +602,16 @@
                   <option value="ECDHE-RSA-CHACHA20-POLY1305">ECDHE-RSA-CHACHA20-POLY1305 (TLS 1.2 PFS AEAD)</option>
                 </select>
               </label>
+              <label class="hud-field">
+                <span>MULTI-HUB HA FAILOVER MODE</span>
+                <select id="se-ha-mode">
+                  <option value="active-standby">ACTIVE / STANDBY (AUTO-PROMOTE ON HUB FAILURE)</option>
+                  <option value="active-active">ACTIVE / ACTIVE (ALL HUBS LISTEN · SYNCED VIA WG-HA)</option>
+                </select>
+              </label>
+              <label class="hud-field"><span>SSTP HOSTNAME (OPTIONAL, DEFAULTS TO HUB ENDPOINT)</span><input type="text" id="se-sstp-host" placeholder="e.g. sstp.vpn.meinedomain.hamburg" /></label>
               <label class="checkbox-row"><input type="checkbox" id="se-ovpn-clone" checked /><span>OPENVPN-CLONE</span></label>
-              <label class="checkbox-row"><input type="checkbox" id="se-sstp" checked /><span>MS-SSTP</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="se-sstp" checked /><span>MS-SSTP (WINDOWS / LINUX)</span></label>
               <label class="checkbox-row full-width"><input type="checkbox" id="se-l2tp" /><span>L2TP / IPSEC</span></label>
               <div class="full-width form-actions">
                 <button type="submit" class="hud-btn primary">APPLY SOFTETHER</button>
@@ -954,9 +963,210 @@
           </div>
         </div>
       </section>
+
+      <!-- TAB 10: MULTI-PROTOCOL VPN ENGINE, INTER-PROTOCOL MATRIX & PROCESS SUPERVISOR -->
+      <section id="tab-protocols" class="tab-panel">
+        <!-- Unified Process Supervisor for ALL Hub Daemons -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">REAL OS PROCESS SUPERVISOR // LIVE PID · START / RESTART / STOP · DAEMON LOGS</div>
+              <h2>ALL HUB VPN PROCESSES</h2>
+            </div>
+            <button id="btn-refresh-procs" class="hud-btn ghost sm" type="button">REFRESH PROCESSES</button>
+          </div>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead><tr><th>PROCESS</th><th>BINARY</th><th>INTERFACE</th><th>STATUS / PID</th><th>CONTROLS</th></tr></thead>
+              <tbody id="procs-tbody"><tr><td colspan="5" class="empty-cell">LOADING PROCESSES...</td></tr></tbody>
+            </table>
+          </div>
+          <div id="proc-log-box" class="hidden" style="margin-top:10px">
+            <div class="panel-head">
+              <h3 id="proc-log-title" style="margin:0;font-size:12px">PROCESS LOGS</h3>
+              <button id="btn-close-proc-log" class="hud-btn ghost sm" type="button">CLOSE LOGS</button>
+            </div>
+            <pre id="proc-log-text" class="code-box" style="max-height:220px;overflow:auto"></pre>
+          </div>
+        </div>
+
+        <!-- Inter-Protocol Access Matrix -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">KERNEL IPTABLES/IP6TABLES VARDNET_XPROTO_FWD // SPOKE AUTO-ROUTING</div>
+              <h2>CROSS-PROTOCOL INTERACCESS MATRIX</h2>
+            </div>
+            <span id="xproto-tag" class="hud-tag cyan">INTER-PROTOCOL: ACTIVE</span>
+          </div>
+          <form id="xproto-form" class="form-grid">
+            <label class="checkbox-row"><input type="checkbox" id="xp-enabled" checked /><span>ENABLE INTER-PROTOCOL KERNEL ROUTING</span></label>
+            <label class="checkbox-row"><input type="checkbox" id="xp-allow-all" checked /><span>ALLOW FULL MESH BETWEEN ALL ENABLED PROTOCOLS &amp; SPOKES</span></label>
+            <label class="hud-field full-width">
+              <span>SELECTIVE ALLOWED PAIRS (USED WHEN FULL MESH IS OFF — E.G. wireguard:strongswan, strongswan:ocserv, nebula:wireguard)</span>
+              <input type="text" id="xp-pairs" placeholder="wireguard:strongswan, wireguard:ocserv, wireguard:nebula, wireguard:tinc" />
+            </label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary sm">APPLY INTER-PROTOCOL MATRIX</button>
+              <span id="xp-msg" class="panel-note"></span>
+            </div>
+          </form>
+        </div>
+
+        <div class="grid-2">
+          <!-- strongSwan IKEv2/IPsec -->
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div><div class="panel-eyebrow">UDP :500 / :4500 · ECDSA P-384 PKI · AES-256-GCM</div><h2>STRONGSWAN (IKEV2 / IPSEC)</h2></div>
+              <span id="ss-tag" class="hud-tag muted">OFF</span>
+            </div>
+            <form id="ss-form" class="form-grid">
+              <label class="checkbox-row full-width"><input type="checkbox" id="ss-enabled" /><span>ENABLE STRONGSWAN IKEV2/IPSEC</span></label>
+              <label class="hud-field"><span>POOL IPV4</span><input type="text" id="ss-v4" value="10.130.0.0/24" /></label>
+              <label class="hud-field"><span>POOL IPV6</span><input type="text" id="ss-v6" value="fd10:130::/64" /></label>
+              <div class="full-width form-actions"><button type="submit" class="hud-btn primary sm">APPLY STRONGSWAN</button><span id="ss-msg" class="panel-note"></span></div>
+            </form>
+            <form id="ss-user-form" class="form-actions compact-top">
+              <input type="text" id="ss-u-name" placeholder="EAP username" required style="flex:1" />
+              <input type="password" id="ss-u-pass" placeholder="password" required style="flex:1" />
+              <button type="submit" class="hud-btn primary sm">+ USER</button>
+            </form>
+            <div class="table-wrap compact-top">
+              <table class="hud-table"><thead><tr><th>USER</th><th>DOWNLOAD PROFILES / DEL</th></tr></thead><tbody id="ss-users-tbody"></tbody></table>
+            </div>
+          </div>
+
+          <!-- ocserv OpenConnect -->
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div><div class="panel-eyebrow">TCP/UDP :4443 · VPNS+ · ANYCONNECT COMPATIBLE</div><h2>OCSERV (OPENCONNECT)</h2></div>
+              <span id="oc-tag" class="hud-tag muted">OFF</span>
+            </div>
+            <form id="oc-form" class="form-grid">
+              <label class="checkbox-row full-width"><input type="checkbox" id="oc-enabled" /><span>ENABLE OCSERV (OPENCONNECT)</span></label>
+              <label class="hud-field"><span>PORT</span><input type="number" id="oc-port" value="4443" /></label>
+              <label class="hud-field"><span>POOL IPV4</span><input type="text" id="oc-v4" value="10.135.0.0/24" /></label>
+              <label class="hud-field full-width"><span>POOL IPV6</span><input type="text" id="oc-v6" value="fd10:135::/64" /></label>
+              <div class="full-width form-actions"><button type="submit" class="hud-btn primary sm">APPLY OCSERV</button><span id="oc-msg" class="panel-note"></span></div>
+            </form>
+            <form id="oc-user-form" class="form-actions compact-top">
+              <input type="text" id="oc-u-name" placeholder="username" required style="flex:1" />
+              <input type="password" id="oc-u-pass" placeholder="password" required style="flex:1" />
+              <button type="submit" class="hud-btn primary sm">+ USER</button>
+            </form>
+            <div class="table-wrap compact-top">
+              <table class="hud-table"><thead><tr><th>USER</th><th>CONFIG / DEL</th></tr></thead><tbody id="oc-users-tbody"></tbody></table>
+            </div>
+          </div>
+
+          <!-- Headscale (Tailscale Control Plane) -->
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div><div class="panel-eyebrow">TCP :8085 · SELF-HOSTED TAILSCALE CONTROL PLANE</div><h2>HEADSCALE</h2></div>
+              <span id="hs-tag" class="hud-tag muted">OFF</span>
+            </div>
+            <form id="hs-form" class="form-grid">
+              <label class="checkbox-row full-width"><input type="checkbox" id="hs-enabled" /><span>ENABLE HEADSCALE CONTROL PLANE</span></label>
+              <label class="hud-field"><span>PORT</span><input type="number" id="hs-port" value="8085" /></label>
+              <label class="hud-field"><span>MAGIC DNS DOMAIN</span><input type="text" id="hs-dns" value="vardnet.internal" /></label>
+              <label class="hud-field full-width"><span>SERVER URL (OPTIONAL)</span><input type="text" id="hs-url" placeholder="https://hs.vpn.meinedomain.hamburg" /></label>
+              <label class="hud-field"><span>PREFIX IPV4</span><input type="text" id="hs-v4" value="100.64.0.0/10" /></label>
+              <label class="hud-field"><span>PREFIX IPV6</span><input type="text" id="hs-v6" value="fd7a:115c:a1e0::/48" /></label>
+              <div class="full-width form-actions">
+                <button type="submit" class="hud-btn primary sm">APPLY HEADSCALE</button>
+                <button id="btn-hs-preauth" type="button" class="hud-btn ghost sm">GENERATE PRE-AUTH KEY</button>
+                <a class="hud-btn ghost sm" href="/api/protocols/headscale/download" download>JOIN SCRIPT</a>
+                <span id="hs-msg" class="panel-note"></span>
+              </div>
+            </form>
+            <pre id="hs-preauth-out" class="code-box hidden" style="margin-top:8px"></pre>
+          </div>
+
+          <!-- Nebula VPN -->
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div><div class="panel-eyebrow">UDP :4242 · NEBULA1 · LIGHTHOUSE + CA SIGNING</div><h2>NEBULA VPN</h2></div>
+              <span id="nb-tag" class="hud-tag muted">OFF</span>
+            </div>
+            <form id="nb-form" class="form-grid">
+              <label class="checkbox-row full-width"><input type="checkbox" id="nb-enabled" /><span>ENABLE NEBULA LIGHTHOUSE / HUB</span></label>
+              <label class="hud-field"><span>UDP PORT</span><input type="number" id="nb-port" value="4242" /></label>
+              <label class="hud-field"><span>OVERLAY IPV4</span><input type="text" id="nb-v4" value="10.140.0.0/24" /></label>
+              <div class="full-width form-actions"><button type="submit" class="hud-btn primary sm">APPLY NEBULA</button><span id="nb-msg" class="panel-note"></span></div>
+            </form>
+            <form id="nb-node-form" class="form-actions compact-top">
+              <input type="text" id="nb-n-name" placeholder="node name (e.g. laptop-1)" required style="flex:1" />
+              <input type="text" id="nb-n-groups" value="clients" placeholder="groups" style="width:110px" />
+              <button type="submit" class="hud-btn primary sm">+ SIGN NODE</button>
+            </form>
+            <div class="table-wrap compact-top">
+              <table class="hud-table"><thead><tr><th>NODE / IP</th><th>DOWNLOAD .YML / DEL</th></tr></thead><tbody id="nb-nodes-tbody"></tbody></table>
+            </div>
+          </div>
+
+          <!-- ZeroTier One -->
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div><div class="panel-eyebrow">UDP :9993 · ZT+ · SD-WAN OVERLAY BRIDGE</div><h2>ZEROTIER ONE</h2></div>
+              <span id="zt-tag" class="hud-tag muted">OFF</span>
+            </div>
+            <form id="zt-form" class="form-grid">
+              <label class="checkbox-row full-width"><input type="checkbox" id="zt-enabled" /><span>ENABLE ZEROTIER ONE DAEMON</span></label>
+              <label class="hud-field"><span>UDP PORT</span><input type="number" id="zt-port" value="9993" /></label>
+              <label class="hud-field"><span>NETWORK IDS (COMMA-SEPARATED)</span><input type="text" id="zt-nwids" placeholder="8056c2e21c000001" /></label>
+              <label class="hud-field"><span>ROUTED SUBNET V4 (OPTIONAL)</span><input type="text" id="zt-v4" placeholder="10.147.20.0/24" /></label>
+              <label class="hud-field"><span>ROUTED SUBNET V6 (OPTIONAL)</span><input type="text" id="zt-v6" placeholder="fd10:147::/64" /></label>
+              <div class="full-width form-actions">
+                <button type="submit" class="hud-btn primary sm">APPLY ZEROTIER</button>
+                <a class="hud-btn ghost sm" href="/api/protocols/zerotier/download" download>JOIN SCRIPT</a>
+                <span id="zt-msg" class="panel-note"></span>
+              </div>
+            </form>
+            <div id="zt-live-info" class="info-box compact-top" style="font-size:11px">NODE ID: —</div>
+          </div>
+
+          <!-- Tinc Mesh VPN -->
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div><div class="panel-eyebrow">TCP/UDP :655 · TINC0 · RSA-4096 DUAL-STACK MESH</div><h2>TINC VPN</h2></div>
+              <span id="tc-tag" class="hud-tag muted">OFF</span>
+            </div>
+            <form id="tc-form" class="form-grid">
+              <label class="checkbox-row full-width"><input type="checkbox" id="tc-enabled" /><span>ENABLE TINC DAEMON (TINCD)</span></label>
+              <label class="hud-field"><span>PORT</span><input type="number" id="tc-port" value="655" /></label>
+              <label class="hud-field"><span>SUBNET IPV4</span><input type="text" id="tc-v4" value="10.145.0.0/24" /></label>
+              <label class="hud-field full-width"><span>SUBNET IPV6</span><input type="text" id="tc-v6" value="fd10:145::/64" /></label>
+              <div class="full-width form-actions"><button type="submit" class="hud-btn primary sm">APPLY TINC</button><span id="tc-msg" class="panel-note"></span></div>
+            </form>
+            <form id="tc-node-form" class="form-actions compact-top">
+              <input type="text" id="tc-n-name" placeholder="node name (e.g. edge_1)" required style="flex:1" />
+              <button type="submit" class="hud-btn primary sm">+ ADD NODE</button>
+            </form>
+            <div class="table-wrap compact-top">
+              <table class="hud-table"><thead><tr><th>NODE / DUAL-STACK IP</th><th>BUNDLE .SH / DEL</th></tr></thead><tbody id="tc-nodes-tbody"></tbody></table>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.9.0.0 "ILUMINA IBIS" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.10.0.0 "JUNA JAGUARO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

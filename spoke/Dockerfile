@@ -30,7 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-venv \
     && (apt-get install -y --no-install-recommends softether-vpnserver softether-vpncmd || true) \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /usr/local/ssl/bin /var/log/nginx /etc/nginx/certs /var/www/certbot /etc/wireguard /data /app \
+    && mkdir -p /usr/local/ssl/bin /var/log/nginx /etc/nginx/certs /var/www/certbot /etc/wireguard /data/protocols /data/logs /app \
     && ln -sf /usr/bin/openssl /usr/local/ssl/bin/openssl
 
 COPY app/requirements.txt /app/requirements.txt
