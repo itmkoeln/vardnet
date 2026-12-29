@@ -556,6 +556,7 @@ export class StateStore {
     const entry = {
       id: `rc-${uid(8)}`,
       name,
+      owner_username: String(payload.owner_username || "").trim(),
       description: String(payload.description || "").trim(),
       tunnel_ip_v4: this._allocateIp(4, payload.tunnel_ip_v4),
       tunnel_ip_v6: this._allocateIp(6, payload.tunnel_ip_v6),

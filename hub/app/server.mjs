@@ -15,6 +15,7 @@ import { GatewayManager } from "./gateway_manager.mjs";
 import { HAManager } from "./ha_manager.mjs";
 import { HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager } from "./install_env.mjs";
 import { cidrContainsIp, classifyCidr } from "./ip_utils.mjs";
+import { getUserOwnedProfiles, readInterfaceAndDropCounters, runPacketCapture } from "./packet_monitor.mjs";
 import { applyPqcSettings, getCurrentPqcConfig, installCustomCert, issueCertbotCert } from "./pqc_manager.mjs";
 import { ALL_PROTOCOLS, MultiProtocolManager } from "./protocols_manager.mjs";
 import { PskRotationManager } from "./psk_rotation_manager.mjs";
@@ -69,7 +70,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.28.0.0";
+export const CURRENT_VERSION = "2026.29.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -1441,6 +1442,97 @@ async function handleRequest(req, res) {
       const tf = url.searchParams.get("timeframe") || "1h";
       const target = url.searchParams.get("target") || "all";
       return sendJson(res, 200, qosMgr.queryHistory({ timeframe: tf, target }));
+    }
+
+    // Self-Service Client Portal (authenticated users see/download ONLY their own profiles)
+    if (m === "GET" && p === "/api/portal/my-profiles") {
+      const snap = store.snapshot();
+      const owned = getUserOwnedProfiles(snap, session.user);
+      const wgProfiles = [];
+      for (const c of owned.wireguard) {
+        const cfgs = c.private_key ? wgMgr.renderRoamingClientConfigs(snap, c) : { profiles: [] };
+        for (const prof of cfgs.profiles) prof.qr_svg = await makeQrSvg(prof.wg_conf);
+        wgProfiles.push({
+          id: c.id,
+          name: c.name,
+          tunnel_ip_v4: c.tunnel_ip_v4,
+          tunnel_ip_v6: c.tunnel_ip_v6,
+          tunnel_mode: c.tunnel_mode,
+          has_private_key: Boolean(c.private_key),
+          profiles: cfgs.profiles,
+        });
+      }
+      return sendJson(res, 200, {
+        user: session.user,
+        role: session.role,
+        wireguard: wgProfiles,
+        openvpn: owned.openvpn.map((c) => ({ id: c.id, name: c.name, download_url: `/api/portal/download/openvpn/${encodeURIComponent(c.id)}` })),
+        softether: owned.softether.map((u) => ({
+          id: u.id,
+          username: u.username,
+          sstp_url: `/api/portal/download/sstp/${encodeURIComponent(u.id)}`,
+          guide_url: `/api/portal/download/softether/${encodeURIComponent(u.id)}`,
+        })),
+        strongswan: owned.strongswan.map((u) => ({ id: u.id, username: u.username, download_url: `/api/portal/download/strongswan/${encodeURIComponent(u.id)}` })),
+        ocserv: owned.ocserv.map((u) => ({ id: u.id, username: u.username, download_url: `/api/portal/download/ocserv/${encodeURIComponent(u.id)}` })),
+      });
+    }
+    const portalDlMatch = p.match(/^\/api\/portal\/download\/(wireguard|openvpn|softether|sstp|strongswan|ocserv)\/([^/]+)$/);
+    if (m === "GET" && portalDlMatch) {
+      const [, kind, id] = portalDlMatch;
+      const snap = store.snapshot();
+      const owned = getUserOwnedProfiles(snap, session.user);
+      if (kind === "wireguard") {
+        const c = owned.wireguard.find((x) => x.id === id);
+        if (!c || !c.private_key) return sendJson(res, 404, { detail: "Owned WireGuard profile not found or key reset." });
+        const cfgs = wgMgr.renderRoamingClientConfigs(snap, c);
+        return sendText(res, 200, cfgs.profiles[0].wg_conf, "text/plain; charset=utf-8", `wg-${c.name}.conf`);
+      }
+      if (kind === "openvpn") {
+        const c = owned.openvpn.find((x) => x.id === id);
+        if (!c) return sendJson(res, 404, { detail: "Owned OpenVPN profile not found." });
+        return sendText(res, 200, gwMgr.renderOvpnClientProfile(snap, c.name), "text/plain; charset=utf-8", `${c.name}.ovpn`);
+      }
+      if (kind === "softether" || kind === "sstp") {
+        const u = owned.softether.find((x) => x.id === id);
+        if (!u) return sendJson(res, 404, { detail: "Owned SoftEther/SSTP profile not found." });
+        if (kind === "sstp") {
+          const r = gwMgr.renderSstpClientScript(snap, u.username, "windows");
+          return sendText(res, 200, r.content, "text/plain; charset=utf-8", r.filename);
+        }
+        return sendText(res, 200, gwMgr.renderSoftetherClientGuide(snap, u.username, u.password), "text/plain; charset=utf-8", `softether-${u.username}.txt`);
+      }
+      if (kind === "strongswan") {
+        const u = owned.strongswan.find((x) => x.id === id);
+        if (!u) return sendJson(res, 404, { detail: "Owned strongSwan profile not found." });
+        const r = protoMgr.renderStrongswanClientBundle(snap, u.username, u.password, "mobileconfig");
+        return sendText(res, 200, r.content, "text/plain; charset=utf-8", r.filename);
+      }
+      if (kind === "ocserv") {
+        const u = owned.ocserv.find((x) => x.id === id);
+        if (!u) return sendJson(res, 404, { detail: "Owned OpenConnect profile not found." });
+        const r = protoMgr.renderOcservClientProfile(snap, u.username);
+        return sendText(res, 200, r.content, "text/plain; charset=utf-8", r.filename);
+      }
+    }
+
+    // Live Packet Monitor (wg0 / wg-ha / tun0 / tap_se) — Operator+ only
+    if (m === "GET" && p === "/api/packet-monitor/counters") {
+      requireOp();
+      return sendJson(res, 200, readInterfaceAndDropCounters());
+    }
+    if (m === "POST" && p === "/api/packet-monitor/capture") {
+      requireOp();
+      const b = await readJsonBody(req);
+      const out = await runPacketCapture({
+        iface: b.iface || "wg0",
+        hostIp: b.host_ip || "",
+        protocol: b.protocol || "all",
+        port: b.port ?? null,
+        durationSec: b.duration_sec || 4,
+        maxPackets: b.max_packets || 40,
+      });
+      return sendJson(res, 200, out);
     }
 
     // Granular L3/L4 Firewall Rules & Site Groups (Tenants)

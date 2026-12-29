@@ -1015,6 +1015,38 @@
             </form>
           </div>
         </div>
+
+        <!-- Live Packet Monitor (wg0 / wg-ha / tun0 / tap_se) -->
+        <div class="hud-panel compact-top">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">BOUNDED TCPDUMP CAPTURE · STRUCTURED BPF FILTER · KERNEL RX/TX/DROP COUNTERS</div>
+              <h2>LIVE PACKET MONITOR (WG0 / WG-HA)</h2>
+            </div>
+            <div class="head-actions">
+              <span id="pm-status-badge" class="hud-tag muted">IDLE</span>
+              <button id="btn-pm-counters" class="hud-btn ghost sm" type="button">REFRESH COUNTERS</button>
+            </div>
+          </div>
+          <form id="pm-form" class="form-grid">
+            <label class="hud-field"><span>INTERFACE</span><select id="pm-iface"><option value="wg0">wg0 (Core WireGuard)</option><option value="wg-ha">wg-ha (HA Mesh)</option><option value="tun0">tun0 (OpenVPN)</option><option value="tap_se">tap_se (SoftEther)</option><option value="any">any</option></select></label>
+            <label class="hud-field"><span>PROTOCOL</span><select id="pm-proto"><option value="all">ALL</option><option value="tcp">TCP</option><option value="udp">UDP</option><option value="icmp">ICMP</option><option value="icmpv6">ICMPv6</option></select></label>
+            <label class="hud-field"><span>HOST IP FILTER (OPT.)</span><input type="text" id="pm-host" placeholder="10.100.0.2 or fd10:100::2" /></label>
+            <label class="hud-field"><span>PORT (OPT.)</span><input type="number" id="pm-port" placeholder="443" min="1" max="65535" /></label>
+            <label class="hud-field"><span>DURATION (SEC)</span><input type="number" id="pm-dur" value="4" min="1" max="10" /></label>
+            <label class="hud-field"><span>MAX PACKETS</span><input type="number" id="pm-max" value="40" min="1" max="100" /></label>
+            <div class="full-width form-actions"><button type="submit" class="hud-btn primary sm">START LIVE CAPTURE</button><span id="pm-msg" class="panel-note"></span></div>
+          </form>
+          <div id="pm-counters-box" class="info-box compact-top" style="font-size:11px">Click REFRESH COUNTERS or START LIVE CAPTURE to inspect live interface &amp; firewall drop stats.</div>
+          <div class="table-wrap compact-top">
+            <table class="hud-table">
+              <thead><tr><th>TIME</th><th>PROTO</th><th>SOURCE</th><th>DESTINATION</th><th>LEN</th><th>SUMMARY</th></tr></thead>
+              <tbody id="pm-tbody"><tr><td colspan="6" class="empty-cell">NO CAPTURED PACKETS YET.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
       </section>
       <!-- TAB 06: IN-APP ROUTER RUNBOOK (UDM PRO, OPNSENSE, FRITZBOX, PFSENSE) -->
       <section id="tab-runbook" class="tab-panel hidden">
@@ -1116,6 +1148,20 @@
       </section>
       <!-- TAB 08: ROAMING CLIENTS (MOBILE / DESKTOP QR, L3/L4 POLICIES, EXPIRY) -->
       <section id="tab-clients" class="tab-panel hidden">
+        <!-- Self-Service Client Portal (Strict Ownership Isolation — Users See Only Their Own Profiles) -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">SELF-SERVICE END-USER PORTAL · STRICT OWNERSHIP ISOLATION</div>
+              <h2>MY VPN PROFILES (WIREGUARD · OPENVPN · WIN11 SSTP)</h2>
+            </div>
+            <button id="btn-portal-load" class="hud-btn primary sm" type="button">LOAD MY PROFILES</button>
+          </div>
+          <div id="portal-box" class="info-box" style="font-size:11px">Click <strong>LOAD MY PROFILES</strong> to download your personal WireGuard QR-codes, OpenVPN, SoftEther or Windows 11 SSTP configs.</div>
+        </div>
+
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
           <span class="corner bl"></span><span class="corner br"></span>
@@ -1852,7 +1898,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.28.0.0 "FORTA FALKO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.29.0.0 "GRANDA GRIFO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

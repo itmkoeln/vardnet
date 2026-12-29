@@ -4314,4 +4314,109 @@ document.getElementById("fw-eval-form")?.addEventListener("submit", async (e) =>
   }
 });
 
+// ============================================================================
+// SELF-SERVICE CLIENT PORTAL & LIVE PACKET MONITOR (WG0 / WG-HA)
+// ============================================================================
+async function loadSelfServicePortal() {
+  const box = document.getElementById("portal-box");
+  if (!box) return;
+  box.textContent = "LOADING YOUR PERSONAL VPN PROFILES...";
+  try {
+    const p = await api("/api/portal/my-profiles");
+    const parts = [`<strong>LOGGED IN AS:</strong> <code>${escapeHtml(p.user)}</code> (${escapeHtml(p.role)})`];
+    if ((p.wireguard || []).length) {
+      parts.push(
+        `<div style="margin-top:8px"><strong>WIREGUARD PROFILES:</strong><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:6px">` +
+          p.wireguard
+            .map(
+              (w) => `<div style="border:1px solid var(--line);padding:8px">
+                <div class="mono"><strong>${escapeHtml(w.name)}</strong> (${escapeHtml(w.tunnel_ip_v4)})</div>
+                ${w.profiles?.[0]?.qr_svg ? `<div style="background:#fff;padding:6px;margin:6px 0;max-width:160px">${w.profiles[0].qr_svg}</div>` : ""}
+                ${w.has_private_key ? `<a class="hud-btn primary sm" href="/api/portal/download/wireguard/${encodeURIComponent(w.id)}" download>DOWNLOAD .CONF</a>` : `<span class="panel-note">Key reset (Zero-Knowledge)</span>`}
+              </div>`
+            )
+            .join("") +
+          `</div></div>`
+      );
+    }
+    const links = [];
+    for (const o of p.openvpn || []) links.push(`<a class="hud-btn ghost sm" href="${escapeHtml(o.download_url)}" download>OPENVPN: ${escapeHtml(o.name)}.ovpn</a>`);
+    for (const s of p.softether || []) {
+      links.push(`<a class="hud-btn primary sm" href="${escapeHtml(s.sstp_url)}" download>WIN11 SSTP: ${escapeHtml(s.username)}.ps1</a>`);
+      links.push(`<a class="hud-btn ghost sm" href="${escapeHtml(s.guide_url)}" download>SOFTETHER: ${escapeHtml(s.username)}.txt</a>`);
+    }
+    for (const ss of p.strongswan || []) links.push(`<a class="hud-btn ghost sm" href="${escapeHtml(ss.download_url)}" download>IKEv2: ${escapeHtml(ss.username)}</a>`);
+    for (const oc of p.ocserv || []) links.push(`<a class="hud-btn ghost sm" href="${escapeHtml(oc.download_url)}" download>OPENCONNECT: ${escapeHtml(oc.username)}</a>`);
+    if (links.length) parts.push(`<div class="action-group" style="margin-top:8px">${links.join(" ")}</div>`);
+    if (!(p.wireguard || []).length && !links.length) {
+      parts.push(`<div class="panel-note" style="margin-top:6px">No personal VPN profiles are assigned to <code>${escapeHtml(p.user)}</code> yet. Ask an administrator to create a profile with your username.</div>`);
+    }
+    box.innerHTML = parts.join("");
+  } catch (err) {
+    box.textContent = `ERR: ${err.message}`;
+  }
+}
+
+document.getElementById("btn-portal-load")?.addEventListener("click", loadSelfServicePortal);
+document.querySelector('.hud-tab[data-tab="clients"]')?.addEventListener("click", loadSelfServicePortal);
+
+async function loadPacketCounters() {
+  const box = document.getElementById("pm-counters-box");
+  if (!box) return;
+  try {
+    const c = await api("/api/packet-monitor/counters");
+    const lines = (c.interfaces || []).map(
+      (i) => `<strong>${escapeHtml(i.iface)}</strong> (${escapeHtml(i.state)}): RX ${escapeHtml(i.rx_packets)} pkts (${formatBytes(i.rx_bytes)}, drop ${escapeHtml(i.rx_dropped)}) · TX ${escapeHtml(i.tx_packets)} pkts (${formatBytes(i.tx_bytes)}, drop ${escapeHtml(i.tx_dropped)})`
+    );
+    box.innerHTML = lines.length ? lines.join("<br/>") : "No active kernel VPN interfaces detected.";
+  } catch (err) {
+    box.textContent = `ERR: ${err.message}`;
+  }
+}
+
+document.getElementById("btn-pm-counters")?.addEventListener("click", loadPacketCounters);
+document.getElementById("pm-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const badge = document.getElementById("pm-status-badge");
+  const msg = document.getElementById("pm-msg");
+  const tbody = document.getElementById("pm-tbody");
+  if (badge) { badge.textContent = "CAPTURING..."; badge.className = "hud-tag amber"; }
+  if (msg) msg.textContent = "RUNNING LIVE TCPDUMP...";
+  try {
+    const res = await api("/api/packet-monitor/capture", {
+      method: "POST",
+      body: JSON.stringify({
+        iface: document.getElementById("pm-iface").value,
+        protocol: document.getElementById("pm-proto").value,
+        host_ip: document.getElementById("pm-host").value.trim(),
+        port: document.getElementById("pm-port").value || null,
+        duration_sec: Number(document.getElementById("pm-dur").value || 4),
+        max_packets: Number(document.getElementById("pm-max").value || 40),
+      }),
+    });
+    if (badge) { badge.textContent = `${res.count} PKTS`; badge.className = `hud-tag ${res.ok ? "cyan" : "alarm"}`; }
+    if (msg) msg.textContent = res.error ? `ERR: ${res.error}` : `FILTER: ${res.filter}`;
+    if (tbody) {
+      tbody.innerHTML = (res.packets || []).length
+        ? res.packets
+            .map(
+              (pk) => `<tr>
+                <td class="mono">${escapeHtml(pk.ts)}</td>
+                <td><span class="hud-tag cyan">${escapeHtml(pk.proto)}</span></td>
+                <td class="mono">${escapeHtml(pk.src)}</td>
+                <td class="mono">${escapeHtml(pk.dst)}</td>
+                <td class="mono">${pk.length ?? "—"}</td>
+                <td class="mono" style="font-size:10px">${escapeHtml(pk.summary)}</td>
+              </tr>`
+            )
+            .join("")
+        : `<tr><td colspan="6" class="empty-cell">NO PACKETS MATCHED FILTER DURING CAPTURE WINDOW.</td></tr>`;
+    }
+    loadPacketCounters();
+  } catch (err) {
+    if (badge) { badge.textContent = "ERROR"; badge.className = "hud-tag alarm"; }
+    if (msg) msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
 initAuth();

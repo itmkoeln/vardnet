@@ -15,6 +15,7 @@ import { GatewayManager } from "../hub/app/gateway_manager.mjs";
 import { HAManager } from "../hub/app/ha_manager.mjs";
 import { InstallAndEnvManager, HUB_EDITABLE_ENV_KEYS } from "../hub/app/install_env.mjs";
 import { classifyCidr } from "../hub/app/ip_utils.mjs";
+import { buildSafeBpfFilter, getUserOwnedProfiles, parseTcpdumpLine } from "../hub/app/packet_monitor.mjs";
 import { installCustomCert, issueCertbotCert } from "../hub/app/pqc_manager.mjs";
 import { MultiProtocolManager } from "../hub/app/protocols_manager.mjs";
 import { PskRotationManager } from "../hub/app/psk_rotation_manager.mjs";
@@ -841,6 +842,39 @@ test("24. Granular L3/L4 Firewall Rule Editor, Site-Group Tenant Isolation & 5-T
     assert.ok(plan.v6Rules.length >= 4);
     assert.ok(plan.v4Rules.some((r) => r.includes("--dport") && r.includes("443") && r.includes("ACCEPT")));
     assert.ok(plan.v4Rules.some((r) => r.includes("LOG")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("25. Self-Service Client Portal Ownership Isolation & Safe Live Packet Monitor BPF Filter", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-portal-"));
+  try {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    store.createRoamingClient({ name: "alice-laptop", owner_username: "alice" });
+    store.createRoamingClient({ name: "bob-laptop", owner_username: "bob" });
+    store.addSoftetherUser("alice", "AlicePass2026!");
+    store.addSoftetherUser("bob", "BobPass2026!");
+
+    const snap = store.snapshot();
+    const aliceOwned = getUserOwnedProfiles(snap, "alice");
+    assert.equal(aliceOwned.wireguard.length, 1);
+    assert.equal(aliceOwned.wireguard[0].name, "alice-laptop");
+    assert.equal(aliceOwned.softether.length, 1);
+    assert.equal(aliceOwned.softether[0].username, "alice");
+    assert.equal(aliceOwned.wireguard.some((c) => c.name === "bob-laptop"), false);
+
+    // Safe BPF filter builder & injection rejection
+    assert.equal(buildSafeBpfFilter({ hostIp: "10.100.0.2", protocol: "tcp", port: 443 }), "host 10.100.0.2 and tcp and port 443");
+    assert.throws(() => buildSafeBpfFilter({ hostIp: "10.100.0.2; rm -rf /" }), /Invalid host IP/);
+    assert.throws(() => buildSafeBpfFilter({ protocol: "evil" }), /Invalid protocol/);
+    assert.throws(() => buildSafeBpfFilter({ port: 99999 }), /Invalid port/);
+
+    // tcpdump line parser
+    const parsed = parseTcpdumpLine("22:10:01.123456 IP 10.100.0.2.51234 > 10.100.0.1.443: Flags [S], seq 1, length 60");
+    assert.equal(parsed.proto, "TCP");
+    assert.equal(parsed.src, "10.100.0.2.51234");
+    assert.equal(parsed.length, 60);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

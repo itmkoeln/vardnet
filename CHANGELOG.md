@@ -7,6 +7,18 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.29.0.0] — *"Granda Grifo"* (2026-12-29)
+*Grand Griffin — Self-Service Client Portal (Strict Ownership Isolation) & Live Packet Monitor (wg0 / wg-ha)*
+
+### Added
+- **Self-Service Client Portal (`GET /api/portal/my-profiles`, `GET /api/portal/download/:kind/:id`, `hub/app/packet_monitor.mjs`):**
+  - Authenticated end-users (including `viewer` role) can view and download **only** their own assigned WireGuard QR-codes/`.conf`, OpenVPN `.ovpn`, Windows 11 SSTP `.ps1`, SoftEther, strongSwan & OpenConnect profiles with strict server-side ownership isolation (`owner_username` / username match).
+  - Dedicated **`MY VPN PROFILES`** portal card in `08 // ROAMING CLIENTS`.
+- **Live Packet Monitor (`hub/app/packet_monitor.mjs`, `POST /api/packet-monitor/capture`, `GET /api/packet-monitor/counters`):**
+  - Operator-only bounded `tcpdump` capture across allowlisted VPN interfaces (`wg0`, `wg-ha`, `tun0`, `tap_se`, `any`) with injection-safe structured BPF filters (host IP, protocol, port), structured packet table, and live kernel RX/TX/Drop + `VARDNET_L4_FWD` firewall drop counters in `05 // ROUTING & TRAFFIC`.
+
+---
+
 ## [2026.28.0.0] — *"Forta Falko"* (2026-12-29)
 *Strong Falcon — Granular L3/L4 Firewall Rule Editor, Multi-Tenant Site Groups & Active/Active PSK Rotation Leader Guard*
 
