@@ -1,9 +1,21 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 
 export function hashPassword(password, saltHex = null) {
   const salt = saltHex || crypto.randomBytes(16).toString("hex");
   const dk = crypto.pbkdf2Sync(String(password), Buffer.from(salt, "hex"), 120000, 32, "sha256");
   return `pbkdf2_sha256$${salt}$${dk.toString("hex")}`;
+}
+
+export function hashPasswordAsync(password, saltHex = null) {
+  const salt = saltHex || crypto.randomBytes(16).toString("hex");
+  return new Promise((resolve, reject) => {
+    crypto.pbkdf2(String(password), Buffer.from(salt, "hex"), 120000, 32, "sha256", (err, dk) => {
+      if (err) reject(err);
+      else resolve(`pbkdf2_sha256$${salt}$${dk.toString("hex")}`);
+    });
+  });
 }
 
 export function safeEqual(a, b) {
@@ -19,6 +31,71 @@ export function verifyPassword(password, storedHash) {
   if (parts.length !== 3 || parts[0] !== "pbkdf2_sha256") return false;
   const expected = hashPassword(password, parts[1]);
   return safeEqual(expected, storedHash);
+}
+
+export async function verifyPasswordAsync(password, storedHash) {
+  if (!storedHash || !String(storedHash).includes("$")) return false;
+  const parts = String(storedHash).split("$");
+  if (parts.length !== 3 || parts[0] !== "pbkdf2_sha256") return false;
+  const expected = await hashPasswordAsync(password, parts[1]);
+  return safeEqual(expected, storedHash);
+}
+
+/**
+ * Loads or generates a cryptographically random 256-bit session signing secret
+ * persisted with 0600 permissions (never derived from ADMIN_PASSWORD).
+ */
+export function loadOrCreateSessionSecret(dataDir, envSecret = process.env.SESSION_SECRET) {
+  const fromEnv = String(envSecret || "").trim();
+  if (fromEnv.length >= 32) return fromEnv;
+  const secretPath = path.join(String(dataDir), "session-secret.key");
+  fs.mkdirSync(String(dataDir), { recursive: true });
+  if (fs.existsSync(secretPath)) {
+    const existing = fs.readFileSync(secretPath, "utf8").trim();
+    if (existing.length >= 32) return existing;
+  }
+  const fresh = crypto.randomBytes(32).toString("hex");
+  fs.writeFileSync(secretPath, `${fresh}\n`, { encoding: "utf8", mode: 0o600 });
+  return fresh;
+}
+
+/**
+ * Defense-in-depth CSRF verification for state-changing authenticated requests.
+ * Checks Sec-Fetch-Site, Origin vs Host, and optional custom X-Requested-With header.
+ */
+export function verifyCsrfRequest(req) {
+  const method = String(req.method || "GET").toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return { ok: true };
+  const sfs = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+  if (sfs && sfs !== "same-origin" && sfs !== "none") {
+    return { ok: false, reason: `Cross-site request blocked (Sec-Fetch-Site: ${sfs}).` };
+  }
+  const host = String(req.headers.host || "").trim().toLowerCase();
+  const origin = String(req.headers.origin || "").trim();
+  if (origin) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      if (host && originHost !== host) {
+        return { ok: false, reason: `CSRF Origin mismatch (${originHost} != ${host}).` };
+      }
+    } catch {
+      return { ok: false, reason: "Invalid Origin header." };
+    }
+    return { ok: true };
+  }
+  const xrw = String(req.headers["x-requested-with"] || "").trim();
+  if (xrw === "VardNet" || xrw === "XMLHttpRequest") return { ok: true };
+  const referer = String(req.headers.referer || "").trim();
+  if (referer) {
+    try {
+      const refHost = new URL(referer).host.toLowerCase();
+      if (host && refHost !== host) return { ok: false, reason: `CSRF Referer mismatch (${refHost} != ${host}).` };
+      return { ok: true };
+    } catch {
+      return { ok: false, reason: "Invalid Referer header." };
+    }
+  }
+  return { ok: true };
 }
 
 export function deriveSpokeSsoKey(clusterSigningKey, spokeId) {

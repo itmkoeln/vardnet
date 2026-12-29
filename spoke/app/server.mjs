@@ -13,18 +13,119 @@ const DATA_DIR = process.env.DATA_DIR || "/data";
 const SETTINGS_FILE = path.join(DATA_DIR, "spoke-settings.json");
 const LAN_DEVICES_FILE = path.join(DATA_DIR, "lan-devices.json");
 const WG_CONF_PATH = process.env.WG_CONF_PATH || "/etc/wireguard/wg0.conf";
-const CURRENT_VERSION = "2026.25.0.0";
+const CURRENT_VERSION = "2026.26.0.0";
 const SPOKE_NAME = process.env.SPOKE_NAME || "spoke";
 const LAN_INTERFACE = process.env.LAN_INTERFACE || "eth0";
 const SPOKE_LAN_SUBNETS = String(process.env.SPOKE_LAN_SUBNETS || "").split(",").map((s) => s.trim()).filter(Boolean);
 const lanDevices = new LanDeviceManager(LAN_DEVICES_FILE, { lanInterface: LAN_INTERFACE, lanSubnets: SPOKE_LAN_SUBNETS });
 
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+const AUTH_FILE = path.join(DATA_DIR, "spoke-auth.json");
+const SESSION_SECRET_FILE = path.join(DATA_DIR, "session-secret.key");
+const SESSION_COOKIE = "wg_pqc_spoke_session";
+const SESSION_MAX_AGE = 43200;
+const SPOKE_ALLOWED_ENV_KEYS = new Set([
+  "SPOKE_NAME", "LAN_INTERFACE", "SPOKE_LAN_SUBNETS", "HUB_ENDPOINTS",
+  "PQC_MODE", "PQC_CERT_ALGO", "AUTO_GUA_SYNC",
+]);
+
+function loadOrCreateSpokeSecret() {
+  const fromEnv = String(process.env.SESSION_SECRET || "").trim();
+  if (fromEnv.length >= 32) return fromEnv;
+  if (fs.existsSync(SESSION_SECRET_FILE)) {
+    const ex = fs.readFileSync(SESSION_SECRET_FILE, "utf8").trim();
+    if (ex.length >= 32) return ex;
+  }
+  const fresh = crypto.randomBytes(32).toString("hex");
+  fs.writeFileSync(SESSION_SECRET_FILE, `${fresh}\n`, { encoding: "utf8", mode: 0o600 });
+  return fresh;
+}
+
+const SESSION_SECRET = loadOrCreateSpokeSecret();
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
 let ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "ChangeMePQC2026!";
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.createHash("sha256").update(`${ADMIN_PASSWORD}:wg-pqc-spoke`).digest("hex");
-const SESSION_COOKIE = "wg_pqc_spoke_session";
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
+function hashSpokePassword(password, saltHex = null) {
+  const salt = saltHex || crypto.randomBytes(16).toString("hex");
+  return new Promise((resolve, reject) => {
+    crypto.pbkdf2(String(password), Buffer.from(salt, "hex"), 120000, 32, "sha256", (err, dk) => {
+      if (err) reject(err);
+      else resolve(`pbkdf2_sha256$${salt}$${dk.toString("hex")}`);
+    });
+  });
+}
+
+async function verifySpokePassword(password, storedHash) {
+  if (!storedHash || !String(storedHash).includes("$")) return false;
+  const parts = String(storedHash).split("$");
+  if (parts.length !== 3 || parts[0] !== "pbkdf2_sha256") return false;
+  const exp = await hashSpokePassword(password, parts[1]);
+  return safeEqual(exp, storedHash);
+}
+
+function loadSpokeAuth() {
+  if (!fs.existsSync(AUTH_FILE)) return null;
+  try { return JSON.parse(fs.readFileSync(AUTH_FILE, "utf8")); } catch { return null; }
+}
+
+function saveSpokeAuth(username, passwordHash) {
+  fs.writeFileSync(AUTH_FILE, JSON.stringify({ username, password_hash: passwordHash, updated_at: new Date().toISOString() }, null, 2), { encoding: "utf8", mode: 0o600 });
+}
+
+function verifyCsrf(req) {
+  const method = String(req.method || "GET").toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return { ok: true };
+  const sfs = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+  if (sfs && sfs !== "same-origin" && sfs !== "none") return { ok: false, reason: `Cross-site request blocked (${sfs}).` };
+  const host = String(req.headers.host || "").trim().toLowerCase();
+  const origin = String(req.headers.origin || "").trim();
+  if (origin) {
+    try {
+      if (host && new URL(origin).host.toLowerCase() !== host) return { ok: false, reason: "CSRF Origin mismatch." };
+    } catch { return { ok: false, reason: "Invalid Origin header." }; }
+  }
+  return { ok: true };
+}
+
+function encryptSpokeBackup(bundle, passphrase) {
+  const pw = String(passphrase || "");
+  if (pw.length < 12) throw Object.assign(new Error("Backup passphrase must be at least 12 characters."), { status: 400 });
+  const salt = crypto.randomBytes(16);
+  const nonce = crypto.randomBytes(12);
+  const key = crypto.pbkdf2Sync(pw, salt, 200000, 32, "sha256");
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(Buffer.from("vardnet-spoke-backup-v1", "utf8"));
+  const ct = Buffer.concat([cipher.update(Buffer.from(JSON.stringify(bundle), "utf8")), cipher.final()]);
+  return {
+    format: "vardnet-spoke-backup-v1",
+    cipher: "AES-256-GCM",
+    kdf: "PBKDF2-HMAC-SHA256",
+    iterations: 200000,
+    version: CURRENT_VERSION,
+    created_at: new Date().toISOString(),
+    salt_b64: salt.toString("base64"),
+    nonce_b64: nonce.toString("base64"),
+    ciphertext_b64: ct.toString("base64"),
+    tag_b64: cipher.getAuthTag().toString("base64"),
+  };
+}
+
+function decryptSpokeBackup(env, passphrase) {
+  if (!env || env.format !== "vardnet-spoke-backup-v1") throw Object.assign(new Error("Unsupported Spoke backup format."), { status: 400 });
+  const iter = Number(env.iterations || 200000);
+  if (!Number.isInteger(iter) || iter < 100000 || iter > 600000) throw Object.assign(new Error("Invalid KDF iterations."), { status: 400 });
+  try {
+    const key = crypto.pbkdf2Sync(String(passphrase || ""), Buffer.from(env.salt_b64, "base64"), iter, 32, "sha256");
+    const dec = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(env.nonce_b64, "base64"));
+    dec.setAAD(Buffer.from("vardnet-spoke-backup-v1", "utf8"));
+    dec.setAuthTag(Buffer.from(env.tag_b64, "base64"));
+    const pt = Buffer.concat([dec.update(Buffer.from(env.ciphertext_b64, "base64")), dec.final()]);
+    return JSON.parse(pt.toString("utf8"));
+  } catch {
+    throw Object.assign(new Error("Spoke backup decryption failed: wrong passphrase or tampered file."), { status: 400 });
+  }
+}
 
 function safeEqual(a, b) {
   const ba = Buffer.from(String(a || ""), "utf8");
@@ -57,8 +158,12 @@ function verifySession(req) {
   const [b64, sig] = tok.split(".", 2);
   const exp = crypto.createHmac("sha256", SESSION_SECRET).update(b64).digest("base64url");
   if (!safeEqual(sig, exp)) return null;
-  try { return JSON.parse(Buffer.from(b64, "base64url").toString("utf8")); }
-  catch { return null; }
+  try {
+    const data = JSON.parse(Buffer.from(b64, "base64url").toString("utf8"));
+    const now = Math.floor(Date.now() / 1000);
+    if (!data.iat || now - Number(data.iat) > SESSION_MAX_AGE) return null;
+    return data;
+  } catch { return null; }
 }
 
 // One-Time Install Key
@@ -123,7 +228,11 @@ function setSpokeCookie(res, user, role, req) {
 if (fs.existsSync(SETTINGS_FILE)) {
   try { settings = { ...settings, ...JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf8")) }; } catch { /* ignore */ }
 }
-function saveSettings() { fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2)); }
+function saveSettings() {
+  const tmp = `${SETTINGS_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2), { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(tmp, SETTINGS_FILE);
+}
 function logEvent(event, detail) {
   settings.events = [...(settings.events || []).slice(-49), { ts: new Date().toISOString(), event, detail }];
   saveSettings();
@@ -189,7 +298,12 @@ async function handle(req, res) {
       return sendJson(res, 200, { ok: true, app: "vardnet-spoke", runtime: `node-${process.version}`, version: CURRENT_VERSION, spoke_name: SPOKE_NAME, live: fs.existsSync("/dev/net/tun"), setup_required: isSetupRequired() });
     }
     if (m === "GET" && p === "/") return serveStatic(res, path.join(STATIC_DIR, "index.html"));
-    if (m === "GET" && p.startsWith("/static/")) return serveStatic(res, path.join(STATIC_DIR, path.normalize(p.slice(8)).replace(/^(\.\.[/\\])+/, "")));
+    if (m === "GET" && p.startsWith("/static/")) {
+      const rel = path.normalize(p.slice(8)).replace(/^(\.\.[/\\])+/, "");
+      const resolved = path.resolve(STATIC_DIR, rel);
+      if (!resolved.startsWith(path.resolve(STATIC_DIR) + path.sep)) return sendJson(res, 403, { detail: "Forbidden" });
+      return serveStatic(res, resolved);
+    }
 
     // Internal Hub -> Spoke Signed Config Push (supports apply_delay_ms for zero-downtime key rotation)
     if (m === "POST" && p === "/api/internal/config-push") {
@@ -315,38 +429,54 @@ async function handle(req, res) {
       const rl = checkAuthLimit(ip);
       if (!rl.allowed) { res.setHeader("Retry-After", String(rl.retryAfterSec)); return sendJson(res, 429, { detail: `Rate limited. Retry in ${rl.retryAfterSec}s.` }); }
       const b = JSON.parse((await readRaw(req)).toString("utf8") || "{}");
+      const nextPass = String(b.password || "");
+      if (nextPass.length < 12) return sendJson(res, 400, { detail: "Admin password must be at least 12 characters long." });
       const d = JSON.parse(fs.readFileSync(INSTALL_FILE, "utf8"));
       if (d.burned || !safeEqual(crypto.createHash("sha256").update(String(b.install_key || "").trim()).digest("hex"), d.key_hash)) {
         recordAuthFail(ip);
         return sendJson(res, 403, { detail: "Invalid One-Time Install Key." });
       }
       _authBuckets.delete(ip);
-      fs.writeFileSync(INSTALL_FILE, JSON.stringify({ completed: true, burned: true }));
+      fs.writeFileSync(INSTALL_FILE, JSON.stringify({ completed: true, burned: true }), { mode: 0o600 });
       ADMIN_USER = String(b.username || "admin").trim();
-      ADMIN_PASSWORD = String(b.password || "");
+      ADMIN_PASSWORD = nextPass;
+      saveSpokeAuth(ADMIN_USER, await hashSpokePassword(ADMIN_PASSWORD));
       setSpokeCookie(res, ADMIN_USER, "admin", req);
       return sendJson(res, 200, { ok: true, user: ADMIN_USER, role: "admin" });
     }
     if (m === "POST" && p === "/api/auth/login") {
+      if (isSetupRequired()) {
+        return sendJson(res, 403, { detail: "Initial setup required. Complete One-Time Install Key setup first." });
+      }
       const ip = getClientIp(req);
       const rl = checkAuthLimit(ip);
       if (!rl.allowed) { res.setHeader("Retry-After", String(rl.retryAfterSec)); return sendJson(res, 429, { detail: `Rate limited. Retry in ${rl.retryAfterSec}s.` }); }
       const b = JSON.parse((await readRaw(req)).toString("utf8") || "{}");
-      if (!safeEqual(b.username, ADMIN_USER) || !safeEqual(b.password, ADMIN_PASSWORD)) {
+      const persisted = loadSpokeAuth();
+      let authOk = false;
+      if (persisted?.password_hash) {
+        authOk = safeEqual(b.username, persisted.username) && await verifySpokePassword(b.password, persisted.password_hash);
+      } else {
+        authOk = safeEqual(b.username, ADMIN_USER) && safeEqual(b.password, ADMIN_PASSWORD);
+      }
+      if (!authOk) {
         recordAuthFail(ip);
         return sendJson(res, 401, { detail: "Invalid credentials." });
       }
       _authBuckets.delete(ip);
-      setSpokeCookie(res, ADMIN_USER, "admin", req);
-      return sendJson(res, 200, { ok: true, user: ADMIN_USER, role: "admin" });
+      setSpokeCookie(res, persisted?.username || ADMIN_USER, "admin", req);
+      return sendJson(res, 200, { ok: true, user: persisted?.username || ADMIN_USER, role: "admin" });
     }
     if (m === "POST" && p === "/api/auth/logout") {
-      res.setHeader("Set-Cookie", `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0`);
+      const isHttps = String(req?.headers?.["x-forwarded-proto"] || "").toLowerCase() === "https";
+      res.setHeader("Set-Cookie", `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax${isHttps ? "; Secure" : ""}; Max-Age=0`);
       return sendJson(res, 200, { ok: true });
     }
 
     const sess = verifySession(req);
     if (!sess) return sendJson(res, 401, { detail: "Not authenticated." });
+    const csrf = verifyCsrf(req);
+    if (!csrf.ok) return sendJson(res, 403, { detail: csrf.reason });
 
     if (m === "GET" && p === "/api/status") {
       const eps = settings.hub_endpoints || [];
@@ -400,10 +530,16 @@ async function handle(req, res) {
     }
     if (m === "PUT" && p === "/api/env") {
       const b = JSON.parse((await readRaw(req)).toString("utf8") || "{}");
-      settings.runtime_env = { ...(settings.runtime_env || {}), ...(b.values || {}) };
-      for (const [k, v] of Object.entries(b.values || {})) if (v !== undefined) process.env[k] = String(v);
+      const applied = {};
+      for (const [k, v] of Object.entries(b.values || {})) {
+        if (!SPOKE_ALLOWED_ENV_KEYS.has(k) || v === undefined) continue;
+        const clean = String(v).trim();
+        applied[k] = clean;
+        process.env[k] = clean;
+      }
+      settings.runtime_env = { ...(settings.runtime_env || {}), ...applied };
       saveSettings();
-      return sendJson(res, 200, { ok: true });
+      return sendJson(res, 200, { ok: true, applied_keys: Object.keys(applied) });
     }
     if (m === "PUT" && p === "/api/sso") {
       const b = JSON.parse((await readRaw(req)).toString("utf8") || "{}");
@@ -461,8 +597,9 @@ async function handle(req, res) {
       const c = (settings.gateways.openvpn.clients || []).find((x) => x.id === spOvMatch[1]);
       if (m === "DELETE") { settings.gateways.openvpn.clients = (settings.gateways.openvpn.clients || []).filter((x) => x.id !== spOvMatch[1]); saveSettings(); return sendJson(res, 200, { ok: true }); }
       if (m === "GET" && spOvMatch[2] && c) {
+        const safe = String(c.name).replace(/[^a-zA-Z0-9._-]/g, "_") || "client";
         const txt = `client\ndev tun\nproto ${settings.gateways.openvpn.protocol || "udp"}\nremote ${SPOKE_NAME} ${settings.gateways.openvpn.port || 1194}\nresolv-retry infinite\nnobind\ncipher AES-256-GCM\n`;
-        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Content-Disposition": `attachment; filename="${c.name}.ovpn"` });
+        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Content-Disposition": `attachment; filename="${safe}.ovpn"` });
         return res.end(txt);
       }
     }
@@ -484,13 +621,28 @@ async function handle(req, res) {
       const u = (settings.gateways.softether.users || []).find((x) => x.id === spSeMatch[1]);
       if (m === "DELETE") { settings.gateways.softether.users = (settings.gateways.softether.users || []).filter((x) => x.id !== spSeMatch[1]); saveSettings(); return sendJson(res, 200, { ok: true }); }
       if (m === "GET" && spSeMatch[2] && u) {
+        const safe = String(u.username).replace(/[^a-zA-Z0-9._-]/g, "_") || "user";
         const txt = `# VardNet Spoke SoftEther Profile\nHost: ${SPOKE_NAME}\nPort: ${settings.gateways.softether.port || 5555}\nVirtualHub: ${settings.gateways.softether.virtual_hub}\nUsername: ${u.username}\n`;
-        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Content-Disposition": `attachment; filename="softether-${u.username}.txt"` });
+        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Content-Disposition": `attachment; filename="softether-${safe}.txt"` });
         return res.end(txt);
       }
     }
     if (m === "GET" && p === "/api/config/export") {
-      return sendJson(res, 200, { spoke_name: SPOKE_NAME, settings, wg_conf: fs.existsSync(WG_CONF_PATH) ? fs.readFileSync(WG_CONF_PATH, "utf8") : "" });
+      return sendJson(res, 400, { detail: "Plaintext Spoke secret export is disabled. Use POST /api/config/export-encrypted (AES-256-GCM)." });
+    }
+    if (m === "POST" && p === "/api/config/export-encrypted") {
+      const b = JSON.parse((await readRaw(req)).toString("utf8") || "{}");
+      const bundle = { spoke_name: SPOKE_NAME, settings, wg_conf: fs.existsSync(WG_CONF_PATH) ? fs.readFileSync(WG_CONF_PATH, "utf8") : "" };
+      return sendJson(res, 200, encryptSpokeBackup(bundle, b.passphrase));
+    }
+    if (m === "POST" && p === "/api/config/import-encrypted") {
+      const b = JSON.parse((await readRaw(req)).toString("utf8") || "{}");
+      const bundle = decryptSpokeBackup(b.envelope, b.passphrase);
+      if (bundle.wg_conf) applyWgConf(bundle.wg_conf);
+      if (bundle.settings?.hub_endpoints) settings.hub_endpoints = bundle.settings.hub_endpoints;
+      if (bundle.settings?.direct_links) settings.direct_links = bundle.settings.direct_links;
+      saveSettings();
+      return sendJson(res, 200, { ok: true });
     }
     if (m === "POST" && p === "/api/config/import") {
       const b = JSON.parse((await readRaw(req)).toString("utf8") || "{}");

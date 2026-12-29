@@ -19,7 +19,7 @@ services:
     ports:
       - "80:80"     # Public HTTP + Let's Encrypt / Certbot HTTP-01 Challenges
       - "443:443"   # Public HTTPS for hub-1.*, spoke-*.vpn.yourdomain.tld
-      - "81:81"     # Nginx Proxy Manager Admin UI
+      - "127.0.0.1:81:81" # Nginx Proxy Manager Admin UI (localhost only — never expose publicly)
     volumes:
       - npm-data:/data
       - npm-letsencrypt:/etc/letsencrypt
@@ -32,6 +32,7 @@ services:
       - VARDNET_BASE_DOMAIN=${VARDNET_BASE_DOMAIN:-vpn.meinedomain.hamburg}
       - VARDNET_ACME_EMAIL=${VARDNET_ACME_EMAIL:-admin@meinedomain.hamburg}
       - VARDNET_NPM_ENABLED=true
+      - TRUSTED_PROXY_CIDR=172.16.0.0/12
       - PQC_MODE=hybrid-browser
     volumes:
       - certbot-webroot:/var/www/certbot

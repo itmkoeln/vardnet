@@ -14,7 +14,7 @@ import { GatewayManager } from "../hub/app/gateway_manager.mjs";
 import { HAManager } from "../hub/app/ha_manager.mjs";
 import { InstallAndEnvManager, HUB_EDITABLE_ENV_KEYS } from "../hub/app/install_env.mjs";
 import { classifyCidr } from "../hub/app/ip_utils.mjs";
-import { installCustomCert } from "../hub/app/pqc_manager.mjs";
+import { installCustomCert, issueCertbotCert } from "../hub/app/pqc_manager.mjs";
 import { MultiProtocolManager } from "../hub/app/protocols_manager.mjs";
 import { QosTrafficManager } from "../hub/app/qos_traffic_manager.mjs";
 import { RegressionCheckManager, UpdateCheckManager, compareVersions } from "../hub/app/regression_update_manager.mjs";
@@ -32,11 +32,12 @@ import {
   generateTotpSecret,
   renderPrometheusMetrics,
   totpCode,
+  validateWebhookUrl,
   verifyMetricsAccess,
   verifyTotp,
 } from "../hub/app/security_ops.mjs";
 import { computeSpeedMetric, signSpeedtestRequest, verifySpeedtestSignature } from "../hub/app/speedtest_manager.mjs";
-import { SSOTokenManager, deriveSpokeSsoKey, hashPassword, verifyPassword } from "../hub/app/sso_manager.mjs";
+import { SSOTokenManager, deriveSpokeSsoKey, hashPassword, hashPasswordAsync, loadOrCreateSessionSecret, verifyCsrfRequest, verifyPassword, verifyPasswordAsync } from "../hub/app/sso_manager.mjs";
 import { StateStore } from "../hub/app/storage.mjs";
 import { computeSpokeToSpokePath, runKernelRouteGet, runTracePing } from "../hub/app/traffic_tracer.mjs";
 import { WireGuardManager, electSpokeFailoverWinners, generateKeypair, generatePsk } from "../hub/app/wg_manager.mjs";
@@ -696,6 +697,56 @@ test("21. Refined Setup PSK + WG Hub Network + Routes/FW Push, Regression Check 
     assert.equal(st.latest_version, "2026.25.0.0");
     assert.equal(st.interval_days, 14);
     assert.equal(upd.isDue(), false); // not due again for 14 days
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("22. Internet-Facing Security Hardening (Random SESSION_SECRET, CSRF, SSRF, dig Injection, Log Allowlist, PBKDF2 Cap & Zero Inline onclick)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-sec-"));
+  try {
+    // C1: Random persistent SESSION_SECRET (not derived from default password)
+    const sec1 = loadOrCreateSessionSecret(dir, "");
+    const sec2 = loadOrCreateSessionSecret(dir, "");
+    assert.equal(sec1, sec2);
+    assert.equal(sec1.length, 64);
+
+    // Async PBKDF2 roundtrip
+    const h = await hashPasswordAsync("SuperSecretPQC2026!");
+    assert.equal(await verifyPasswordAsync("SuperSecretPQC2026!", h), true);
+    assert.equal(await verifyPasswordAsync("WrongPassword!", h), false);
+
+    // M2: CSRF Origin & Sec-Fetch-Site verification
+    assert.equal(verifyCsrfRequest({ method: "POST", headers: { host: "hub.example.com", origin: "https://evil.com" } }).ok, false);
+    assert.equal(verifyCsrfRequest({ method: "POST", headers: { host: "hub.example.com", "sec-fetch-site": "cross-site" } }).ok, false);
+    assert.equal(verifyCsrfRequest({ method: "POST", headers: { host: "hub.example.com", origin: "https://hub.example.com", "sec-fetch-site": "same-origin" } }).ok, true);
+
+    // H3: Webhook SSRF Guard (blocks loopback, metadata, and RFC1918 by default; allows RFC1918 with opt-in)
+    assert.equal((await validateWebhookUrl("http://127.0.0.1:8000/api/status", { resolveDns: false })).ok, false);
+    assert.equal((await validateWebhookUrl("https://169.254.169.254/latest/meta-data/", { resolveDns: false })).ok, false);
+    assert.equal((await validateWebhookUrl("https://192.168.1.50/hook", { allowPrivate: false, resolveDns: false })).ok, false);
+    assert.equal((await validateWebhookUrl("https://192.168.1.50/hook", { allowPrivate: true, resolveDns: false })).ok, true);
+    assert.equal((await validateWebhookUrl("https://127.0.0.1/hook", { allowPrivate: true, resolveDns: false })).ok, false);
+
+    // C4: dig argument injection rejected
+    const dns = new DnsManager(path.join(dir, "dns"), path.join(dir, "logs"));
+    await assert.rejects(() => dns.testQuery({ query: "-f/data/state.json" }), /Invalid query/);
+
+    // M4: Backup KDF iterations upper bound prevents CPU DoS
+    const enc = encryptBackupBundle({ test: 1 }, "VeryStrongPassphrase2026!");
+    enc.iterations = 99999999;
+    assert.throws(() => decryptBackupBundle(enc, "VeryStrongPassphrase2026!"), /Invalid backup KDF iterations/);
+
+    // M5: Certbot domain & process log allowlist
+    assert.throws(() => issueCertbotCert("../etc/passwd", "admin@example.com"), /Invalid domain/);
+    const pm = new MultiProtocolManager(path.join(dir, "p"), path.join(dir, "logs"));
+    assert.throws(() => pm.readLogs("../state"), /Unknown process log/);
+
+    // H4: Zero inline onclick= handlers in Hub & Spoke UI
+    const hubJs = fs.readFileSync(path.resolve("hub/app/static/app.js"), "utf8");
+    const spokeJs = fs.readFileSync(path.resolve("spoke/app/static/app.js"), "utf8");
+    assert.equal(/onclick=/i.test(hubJs), false);
+    assert.equal(/onclick=/i.test(spokeJs), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

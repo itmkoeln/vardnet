@@ -13,7 +13,7 @@ import { FrrManager } from "./frr_manager.mjs";
 import { GatewayManager } from "./gateway_manager.mjs";
 import { HAManager } from "./ha_manager.mjs";
 import { HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager } from "./install_env.mjs";
-import { classifyCidr } from "./ip_utils.mjs";
+import { cidrContainsIp, classifyCidr } from "./ip_utils.mjs";
 import { applyPqcSettings, getCurrentPqcConfig, installCustomCert, issueCertbotCert } from "./pqc_manager.mjs";
 import { ALL_PROTOCOLS, MultiProtocolManager } from "./protocols_manager.mjs";
 import { QosTrafficManager } from "./qos_traffic_manager.mjs";
@@ -31,6 +31,7 @@ import {
   generateTotpSecret,
   renderPrometheusMetrics,
   sendWebhookAlert,
+  validateWebhookUrl,
   verifyMetricsAccess,
   verifyTotp,
 } from "./security_ops.mjs";
@@ -39,9 +40,13 @@ import {
   SSOTokenManager,
   deriveSpokeSsoKey,
   hashPassword,
+  hashPasswordAsync,
+  loadOrCreateSessionSecret,
   safeEqual,
   signSessionCookie,
+  verifyCsrfRequest,
   verifyPassword,
+  verifyPasswordAsync,
   verifySessionCookie,
 } from "./sso_manager.mjs";
 import { StateStore } from "./storage.mjs";
@@ -62,14 +67,12 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.25.0.0";
+export const CURRENT_VERSION = "2026.26.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
 let ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "ChangeMePQC2026!";
-const SESSION_SECRET =
-  process.env.SESSION_SECRET ||
-  crypto.createHash("sha256").update(`${ADMIN_PASSWORD}:wg-pqc-hub`).digest("hex");
+const SESSION_SECRET = loadOrCreateSessionSecret(DATA_DIR);
 const SESSION_COOKIE = "wg_pqc_session";
 const SESSION_MAX_AGE = 60 * 60 * 12;
 
@@ -337,7 +340,10 @@ function sendJson(res, status, obj) {
 function sendText(res, status, text, contentType = "text/plain; charset=utf-8", filename = null) {
   const body = Buffer.from(String(text), "utf8");
   const hdrs = { "Content-Type": contentType, "Content-Length": String(body.length) };
-  if (filename) hdrs["Content-Disposition"] = `attachment; filename="${filename}"`;
+  if (filename) {
+    const safeName = String(filename).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 128) || "download.txt";
+    hdrs["Content-Disposition"] = `attachment; filename="${safeName}"`;
+  }
   res.writeHead(status, hdrs);
   res.end(body);
 }
@@ -503,7 +509,9 @@ async function handleRequest(req, res) {
     if (m === "GET" && p === "/") return serveStatic(res, path.join(STATIC_DIR, "index.html"));
     if (m === "GET" && p.startsWith("/static/")) {
       const rel = path.normalize(p.slice(8)).replace(/^(\.\.[/\\])+/, "");
-      return serveStatic(res, path.join(STATIC_DIR, rel));
+      const resolved = path.resolve(STATIC_DIR, rel);
+      if (!resolved.startsWith(path.resolve(STATIC_DIR) + path.sep)) return sendText(res, 403, "Forbidden");
+      return serveStatic(res, resolved);
     }
 
     // Prometheus /metrics (Bearer token + optional IP allowlist)
@@ -525,8 +533,12 @@ async function handleRequest(req, res) {
       return sendText(res, 200, body, "text/plain; version=0.0.4; charset=utf-8");
     }
 
-    // Internal HA sync & Speedtest endpoints
+    // Internal HA sync & Speedtest endpoints (restricted to wg-ha / loopback peers)
     if (m === "POST" && p === "/api/ha/sync") {
+      const clientIp = getClientIp(req).replace(/^::ffff:/i, "");
+      const allowedHaNets = ["127.0.0.0/8", "::1/128", "10.250.0.0/24", "fd10:250::/64"];
+      const ipOk = allowedHaNets.some((c) => { try { return cidrContainsIp(c, clientIp); } catch { return false; } });
+      if (!ipOk) return sendJson(res, 403, { detail: "HA sync is restricted to wg-ha mesh peers." });
       const body = await readJsonBody(req);
       return sendJson(res, 200, haMgr.handleIncomingSync(body, req.headers["x-ha-token"] || ""));
     }
@@ -584,6 +596,10 @@ async function handleRequest(req, res) {
         return sendJson(res, 429, { detail: `Too many failed attempts. Try again in ${rl.retryAfterSec}s.` });
       }
       const body = await readJsonBody(req);
+      const nextPass = String(body.password || "");
+      if (nextPass.length < 12) {
+        return sendJson(res, 400, { detail: "Admin password must be at least 12 characters long." });
+      }
       try {
         envMgr.verifyAndBurnInstallKey(body.install_key);
       } catch (e) {
@@ -592,12 +608,13 @@ async function handleRequest(req, res) {
       }
       authLimiter.reset(clientIp);
       ADMIN_USER = String(body.username || "admin").trim();
-      ADMIN_PASSWORD = String(body.password || "");
+      ADMIN_PASSWORD = nextPass;
       envMgr.updateEnvValues({ ADMIN_USER, ADMIN_PASSWORD });
       const snap = store.snapshot();
+      const pwHash = await hashPasswordAsync(ADMIN_PASSWORD);
       const existing = snap.sso.users.find((u) => u.username === ADMIN_USER);
-      if (existing) existing.password_hash = hashPassword(ADMIN_PASSWORD);
-      else snap.sso.users.push({ id: "usr-admin", username: ADMIN_USER, role: "admin", password_hash: hashPassword(ADMIN_PASSWORD), enabled: true, mfa_enabled: false, mfa_recovery_hashes: [], created_at: new Date().toISOString() });
+      if (existing) existing.password_hash = pwHash;
+      else snap.sso.users.push({ id: "usr-admin", username: ADMIN_USER, role: "admin", password_hash: pwHash, enabled: true, mfa_enabled: false, mfa_recovery_hashes: [], created_at: new Date().toISOString() });
       store.replaceFromSync({ ...snap, revision: snap.revision + 1 });
       if (body.public_endpoint || body.base_domain) store.updateHub({ public_endpoint: body.public_endpoint || undefined, base_domain: body.base_domain || undefined });
       if (body.client_isolation !== undefined) store.updateRoamingDefaults({ client_isolation: Boolean(body.client_isolation) });
@@ -605,6 +622,9 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, { ok: true, user: ADMIN_USER, role: "admin" });
     }
     if (m === "POST" && p === "/api/auth/login") {
+      if (envMgr.isSetupRequired()) {
+        return sendJson(res, 403, { detail: "Initial setup required. Complete One-Time Install Key setup first." });
+      }
       const clientIp = getClientIp(req);
       const rl = authLimiter.check(clientIp);
       if (!rl.allowed) {
@@ -614,8 +634,15 @@ async function handleRequest(req, res) {
       }
       const body = await readJsonBody(req);
       const sso = store.getSso();
-      let matched = (sso.users || []).find((u) => u.enabled !== false && safeEqual(body.username, u.username) && verifyPassword(body.password, u.password_hash));
-      if (!matched && safeEqual(body.username, ADMIN_USER) && safeEqual(body.password, ADMIN_PASSWORD)) {
+      const users = sso.users || [];
+      let matched = null;
+      for (const u of users) {
+        if (u.enabled !== false && safeEqual(body.username, u.username) && await verifyPasswordAsync(body.password, u.password_hash)) {
+          matched = u;
+          break;
+        }
+      }
+      if (!matched && users.length === 0 && safeEqual(body.username, ADMIN_USER) && safeEqual(body.password, ADMIN_PASSWORD)) {
         matched = { username: ADMIN_USER, role: "admin", mfa_enabled: false };
       }
       if (!matched) {
@@ -651,14 +678,16 @@ async function handleRequest(req, res) {
     if (m === "GET" && p === "/api/auth/sso/callback") {
       const tok = url.searchParams.get("token") || "";
       const payload = ssoMgr.verifyToken(tok, store.getSso().signing_key, haMgr.nodeId, true);
-      setSessionCookie(res, payload.sub, payload.role || "admin");
+      setSessionCookie(res, payload.sub, payload.role || "admin", req);
       res.writeHead(302, { Location: "/" });
       return res.end();
     }
 
-    // All remaining /api/* routes require valid session
+    // All remaining /api/* routes require valid session + CSRF check on mutations
     const session = getSession(req);
     if (!session) return sendJson(res, 401, { detail: "Not authenticated." });
+    const csrf = verifyCsrfRequest(req);
+    if (!csrf.ok) return sendJson(res, 403, { detail: csrf.reason });
     const isAdmin = session.role === "admin";
     const isOp = isAdmin || session.role === "operator";
     const requireOp = () => { if (!isOp) throw Object.assign(new Error("Operator role required."), { status: 403 }); };
@@ -708,12 +737,14 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, updateMgr.getStatus());
     }
     if (m === "POST" && p === "/api/update-check/now") {
+      requireOp();
       return sendJson(res, 200, await updateMgr.checkNow());
     }
     if (m === "GET" && p === "/api/regression/status") {
       return sendJson(res, 200, regressionMgr.getLastResult() || { ok: null, ran_at: null, total: 0, passed: 0, failed: 0, checks: [] });
     }
     if (m === "POST" && p === "/api/regression/run") {
+      requireOp();
       const resReg = regressionMgr.run({
         state: store.snapshot(),
         haStatus: haMgr.status(),
@@ -733,7 +764,7 @@ async function handleRequest(req, res) {
       });
       return sendJson(res, 200, resReg);
     }
-    if (m === "GET" && p === "/api/env") return sendJson(res, 200, { items: envMgr.listEnvView() });
+    if (m === "GET" && p === "/api/env") { requireAdmin(); return sendJson(res, 200, { items: envMgr.listEnvView() }); }
     if (m === "PUT" && p === "/api/env") {
       requireAdmin();
       const b = await readJsonBody(req);
@@ -813,6 +844,7 @@ async function handleRequest(req, res) {
     }
     const spCfgMatch = p.match(/^\/api\/spokes\/([^/]+)\/(config|download)$/);
     if (m === "GET" && spCfgMatch) {
+      requireOp();
       const snap = store.snapshot();
       if (spCfgMatch[2] === "download") return sendText(res, 200, wgMgr.renderSpokeConfig(snap, spCfgMatch[1]), "text/plain; charset=utf-8", `wg0-${spCfgMatch[1]}.conf`);
       return sendJson(res, 200, wgMgr.renderSpokeBundle(snap, spCfgMatch[1]));
@@ -854,6 +886,7 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ...r.data, spoke_id: spoke.id, spoke_name: spoke.name });
       }
       if (m === "POST" && action === "test") {
+        requireOp();
         const b = await readJsonBody(req);
         const r = await callSpokeInternal(spoke, { method: "POST", reqPath: "/api/internal/lan/test", bodyObj: b, timeoutMs: 25000 });
         if (!r.ok) return sendJson(res, 502, { detail: r.error || "Spoke LAN test failed." });
@@ -1011,6 +1044,7 @@ async function handleRequest(req, res) {
 
     // Spoke-to-Spoke Traffic Tracer via Hub (Logical Path + Kernel Route + Hub Probes + Source Spoke E2E TTL Trace + optional live tcpdump)
     if (m === "POST" && p === "/api/trace/spoke-to-spoke") {
+      requireOp();
       const b = await readJsonBody(req);
       const snap = store.snapshot();
       const ha = haMgr.status();
@@ -1100,6 +1134,7 @@ async function handleRequest(req, res) {
       if (m === "DELETE" && !act) { requireOp(); requireQuorum(); store.deleteRoamingClient(cid); syncWireguard(); return sendJson(res, 200, { ok: true }); }
       if (m === "PUT" && !act) { requireOp(); requireQuorum(); const c = store.updateRoamingClient(cid, await readJsonBody(req)); syncWireguard(); return sendJson(res, 200, c); }
       if (m === "GET" && act === "configs") {
+        requireOp();
         const c = store.getRoamingClient(cid);
         if (!c) return sendJson(res, 404, { detail: "Client not found." });
         const cfgs = wgMgr.renderRoamingClientConfigs(store.snapshot(), c);
@@ -1119,6 +1154,7 @@ async function handleRequest(req, res) {
     if (ovMatch) {
       if (m === "DELETE" && !ovMatch[2]) { requireOp(); return sendJson(res, 200, { ok: store.deleteOpenvpnClient(ovMatch[1]) }); }
       if (m === "GET" && ovMatch[2]) {
+        requireOp();
         const snap = store.snapshot();
         const cli = snap.gateways.openvpn.clients.find((c) => c.id === ovMatch[1]);
         if (!cli) return sendJson(res, 404, { detail: "OpenVPN client not found." });
@@ -1133,8 +1169,9 @@ async function handleRequest(req, res) {
       if (m === "DELETE" && !seMatch[2]) { requireOp(); store.deleteSoftetherUser(seMatch[1]); syncWireguard(); return sendJson(res, 200, { ok: true }); }
       const usr = snap.gateways.softether.users.find((u) => u.id === seMatch[1]);
       if (!usr) return sendJson(res, 404, { detail: "SoftEther user not found." });
-      if (m === "GET" && seMatch[2] === "profile") return sendText(res, 200, gwMgr.renderSoftetherClientGuide(snap, usr.username, usr.password), "text/plain; charset=utf-8", `softether-${usr.username}.txt`);
+      if (m === "GET" && seMatch[2] === "profile") { requireOp(); return sendText(res, 200, gwMgr.renderSoftetherClientGuide(snap, usr.username, usr.password), "text/plain; charset=utf-8", `softether-${usr.username}.txt`); }
       if (m === "GET" && seMatch[2] === "sstp") {
+        requireOp();
         const r = gwMgr.renderSstpClientScript(snap, usr.username, url.searchParams.get("fmt") || "windows");
         return sendText(res, 200, r.content, "text/plain; charset=utf-8", r.filename);
       }
@@ -1172,12 +1209,13 @@ async function handleRequest(req, res) {
     const ssoU = p.match(/^\/api\/sso\/users\/([^/]+)$/);
     if (m === "DELETE" && ssoU) { requireAdmin(); return sendJson(res, 200, { ok: store.deleteSsoUser(ssoU[1]) }); }
     if (m === "POST" && p === "/api/sso/issue") {
+      requireOp();
       const b = await readJsonBody(req);
       const sso = store.getSso();
       const key = b.target_type === "spoke" ? deriveSpokeSsoKey(sso.signing_key, b.target_id) : sso.signing_key;
       const tok = ssoMgr.issueToken({ signingKey: key, username: session.user, role: session.role, issuer: haMgr.nodeId, audience: b.target_id, ttlSec: sso.token_ttl_sec });
-      const base = b.target_url || (b.target_type === "hub" ? (sso.hub_webui_urls || {})[b.target_id] : store.getSpoke(b.target_id)?.webui_url) || "";
-      return sendJson(res, 200, { token: tok, redirect_url: base ? `${base.replace(/\/$/, "")}/api/auth/sso/callback?token=${tok}` : "", ttl_sec: sso.token_ttl_sec || 60 });
+      const knownBase = (b.target_type === "hub" ? (sso.hub_webui_urls || {})[b.target_id] : store.getSpoke(b.target_id)?.webui_url) || "";
+      return sendJson(res, 200, { token: tok, redirect_url: knownBase ? `${knownBase.replace(/\/$/, "")}/api/auth/sso/callback?token=${tok}` : "", ttl_sec: sso.token_ttl_sec || 60 });
     }
     if (m === "GET" && p === "/api/mfa/status") {
       const u = store.getUserByUsername(session.user);
@@ -1239,7 +1277,15 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, sanitizedMonitoring(true));
     }
     if (m === "POST" && p === "/api/monitoring/rotate-token") { requireAdmin(); return sendJson(res, 200, { ok: true, metrics_token: store.rotateMetricsToken() }); }
-    if (m === "POST" && p === "/api/monitoring/webhooks") { requireAdmin(); return sendJson(res, 201, store.addWebhook(await readJsonBody(req))); }
+    if (m === "POST" && p === "/api/monitoring/webhooks") {
+      requireAdmin();
+      const b = await readJsonBody(req);
+      if (b.url) {
+        const ssrf = await validateWebhookUrl(b.url);
+        if (!ssrf.ok) return sendJson(res, 400, { detail: ssrf.error });
+      }
+      return sendJson(res, 201, store.addWebhook(b));
+    }
     const whMatch = p.match(/^\/api\/monitoring\/webhooks\/([^/]+)(\/test)?$/);
     if (whMatch) {
       if (m === "DELETE" && !whMatch[2]) { requireAdmin(); return sendJson(res, 200, { ok: store.deleteWebhook(whMatch[1]) }); }
@@ -1264,6 +1310,7 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, { config: c, protocols: ALL_PROTOCOLS, enabled_protocols: protoMgr.getEnabledProtocolsInfo(store.snapshot()) });
     }
     if (m === "POST" && p === "/api/inter-protocol/test") {
+      requireOp();
       const b = await readJsonBody(req);
       const out = await protoMgr.testInterProtocolAccess(store.snapshot(), {
         sourceProto: b.source_protocol || null,
@@ -1305,6 +1352,7 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, resRef);
     }
     if (m === "POST" && p === "/api/dns/query") {
+      requireOp();
       const b = await readJsonBody(req);
       const cfg = store.getDns();
       const resQ = await dnsMgr.testQuery({
@@ -1371,15 +1419,18 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, protoMgr.headscaleCli(["preauthkeys", "create", "--user", b.user || "vardnet", "--expiration", b.expiration || "24h", ...(b.reusable !== false ? ["--reusable"] : []), "-o", "json"]));
     }
     if (m === "GET" && p === "/api/protocols/headscale/download") {
+      requireOp();
       const r = protoMgr.renderHeadscaleClientScript(store.snapshot(), url.searchParams.get("auth_key") || "<PREAUTH_KEY>");
       return sendText(res, 200, r.content, "text/plain; charset=utf-8", r.filename);
     }
     if (m === "GET" && p === "/api/protocols/zerotier/download") {
+      requireOp();
       const r = protoMgr.renderZerotierClientScript(store.snapshot());
       return sendText(res, 200, r.content, "text/plain; charset=utf-8", r.filename);
     }
     const prDlMatch = p.match(/^\/api\/protocols\/(strongswan|ocserv|nebula|tinc)\/(users|nodes)\/([^/]+)\/download$/);
     if (m === "GET" && prDlMatch) {
+      requireOp();
       const [, proto, kind, id] = prDlMatch;
       const snap = store.snapshot();
       const item = (snap.protocols[proto][kind] || []).find((x) => x.id === id);
@@ -1445,7 +1496,7 @@ async function handleRequest(req, res) {
       });
     }
     const procLogMatch = p.match(/^\/api\/processes\/([^/]+)\/logs$/);
-    if (m === "GET" && procLogMatch) return sendJson(res, 200, { name: procLogMatch[1], logs: protoMgr.readLogs(procLogMatch[1], url.searchParams.get("lines") || 80) });
+    if (m === "GET" && procLogMatch) { requireOp(); return sendJson(res, 200, { name: procLogMatch[1], logs: protoMgr.readLogs(procLogMatch[1], url.searchParams.get("lines") || 80) }); }
     const procActMatch = p.match(/^\/api\/processes\/([^/]+)\/(start|stop|restart)$/);
     if (m === "POST" && procActMatch) {
       requireOp();
@@ -1776,14 +1827,20 @@ updateMgr.start();
 if (tcpRelay.enabled) tcpRelay.apply({ enabled: true, wgPort: store.getHub().listen_port }).catch(() => {});
 
 const PORT = Number(process.env.HUB_PORT || "8000");
+const BIND_HOST = process.env.HUB_BIND_HOST || "127.0.0.1";
 const server = http.createServer(handleRequest);
-server.listen(PORT, "0.0.0.0", () => {
-  console.log(`[vardnet-hub] Node.js ${process.version} listening on 0.0.0.0:${PORT} (v${CURRENT_VERSION})`);
+server.listen(PORT, BIND_HOST, () => {
+  console.log(`[vardnet-hub] Node.js ${process.version} listening on ${BIND_HOST}:${PORT} (v${CURRENT_VERSION})`);
 });
 
 process.on("SIGTERM", async () => {
   speedtestMgr.stop();
   haMgr.stop();
+  updateMgr.stop();
+  qosMgr.stop();
+  dnsMgr.stop();
+  gwMgr.stopOpenvpn();
+  gwMgr.stopSoftether();
   protoMgr.stopAll();
   await tcpRelay.stop();
   server.close(() => process.exit(0));

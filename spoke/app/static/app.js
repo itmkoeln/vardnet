@@ -10,7 +10,7 @@ function escapeHtml(s) {
 async function api(url, opts = {}) {
   const res = await fetch(url, {
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    headers: { "Content-Type": "application/json", "X-Requested-With": "VardNet", ...(opts.headers || {}) },
     ...opts,
   });
   if (res.status === 401) {
@@ -22,6 +22,25 @@ async function api(url, opts = {}) {
   if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
   return data;
 }
+
+document.addEventListener("click", (ev) => {
+  const el = ev.target?.closest?.("[data-action]");
+  if (!el) return;
+  const act = el.dataset.action;
+  const a0 = el.dataset.a0;
+  const a1 = el.dataset.a1;
+  const handlers = {
+    switchHub: () => switchHub(Number(a0)),
+    delSpOvpn: () => delSpOvpn(a0),
+    delSpSe: () => delSpSe(a0),
+    toggleSpDl: () => toggleSpDl(a0, a1 === "true"),
+    delSpDl: () => delSpDl(a0),
+    spTestLan: () => spTestLan(a0),
+    spLabelLan: () => spLabelLan(a0, a1 || ""),
+    spDelLan: () => spDelLan(a0),
+  };
+  if (handlers[act]) handlers[act]();
+});
 
 async function refresh() {
   const st = await api("/api/status");
@@ -36,7 +55,7 @@ async function refresh() {
   document.getElementById("hub-switch-buttons").innerHTML = eps
     .map(
       (ep, i) =>
-        `<button type="button" class="hud-btn ${i === st.active_hub_index ? "primary" : "ghost"} sm" onclick="switchHub(${i})" title="${escapeHtml(ep)}">HUB #${i + 1}</button>`
+        `<button type="button" class="hud-btn ${i === st.active_hub_index ? "primary" : "ghost"} sm" data-action="switchHub" data-a0="${i}" title="${escapeHtml(ep)}">HUB #${i + 1}</button>`
     )
     .join("");
 
@@ -78,7 +97,7 @@ async function refresh() {
       document.getElementById("sp-ovpn-v6").value = ov.subnet_v6;
     }
     document.getElementById("sp-ovpn-list").innerHTML = (ov.clients || [])
-      .map((c) => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--line)"><span>${escapeHtml(c.name)}</span><span><a class="hud-btn primary sm" href="/api/gateways/openvpn/clients/${encodeURIComponent(c.id)}/ovpn" download>.OVPN</a> <button class="hud-btn danger sm" onclick="delSpOvpn('${escapeHtml(c.id)}')">DEL</button></span></div>`)
+      .map((c) => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--line)"><span>${escapeHtml(c.name)}</span><span><a class="hud-btn primary sm" href="/api/gateways/openvpn/clients/${encodeURIComponent(c.id)}/ovpn" download>.OVPN</a> <button class="hud-btn danger sm" data-action="delSpOvpn" data-a0="${escapeHtml(c.id)}">DEL</button></span></div>`)
       .join("");
 
     const seTag = document.getElementById("sp-se-tag");
@@ -92,7 +111,7 @@ async function refresh() {
       document.getElementById("sp-se-v6").value = se.subnet_v6;
     }
     document.getElementById("sp-se-list").innerHTML = (se.users || [])
-      .map((u) => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--line)"><span>${escapeHtml(u.username)}</span><span><a class="hud-btn primary sm" href="/api/gateways/softether/users/${encodeURIComponent(u.id)}/profile" download>PROFILE</a> <button class="hud-btn danger sm" onclick="delSpSe('${escapeHtml(u.id)}')">DEL</button></span></div>`)
+      .map((u) => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--line)"><span>${escapeHtml(u.username)}</span><span><a class="hud-btn primary sm" href="/api/gateways/softether/users/${encodeURIComponent(u.id)}/profile" download>PROFILE</a> <button class="hud-btn danger sm" data-action="delSpSe" data-a0="${escapeHtml(u.id)}">DEL</button></span></div>`)
       .join("");
   }
 
@@ -115,8 +134,8 @@ async function refresh() {
             return `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);gap:8px;flex-wrap:wrap">
               <div><strong>${escapeHtml(dl.name || dl.partner_spoke_name)}</strong> <span class="hud-tag ${col}">${escapeHtml(rt.state || "PENDING")}${escapeHtml(rtt)}</span><div class="panel-note">${escapeHtml(dl.partner_endpoint)} · Path: ${escapeHtml(rt.active_path || "HUB (wg0)")}</div></div>
               <div style="display:flex;gap:6px">
-                <button class="hud-btn ghost sm" onclick="toggleSpDl('${escapeHtml(dl.id)}', ${!dl.enabled})">${dl.enabled ? "DISABLE" : "ENABLE"}</button>
-                <button class="hud-btn danger sm" onclick="delSpDl('${escapeHtml(dl.id)}')">DEL</button>
+                <button class="hud-btn ghost sm" data-action="toggleSpDl" data-a0="${escapeHtml(dl.id)}" data-a1="${!dl.enabled}">${dl.enabled ? "DISABLE" : "ENABLE"}</button>
+                <button class="hud-btn danger sm" data-action="delSpDl" data-a0="${escapeHtml(dl.id)}">DEL</button>
               </div>
             </div>`;
           })
@@ -516,9 +535,9 @@ function renderSpokeLanDevices(devices) {
       <td><span class="hud-tag ${stCol}">${escapeHtml(d.state)}</span></td>
       <td>${testHtml}</td>
       <td style="white-space:nowrap">
-        <button class="hud-btn primary sm" onclick="spTestLan('${escapeHtml(d.mac)}')">TEST</button>
-        <button class="hud-btn ghost sm" onclick="spLabelLan('${escapeHtml(d.mac)}', '${escapeHtml(d.label || "")}')">LABEL</button>
-        <button class="hud-btn danger sm" onclick="spDelLan('${escapeHtml(d.mac)}')">DEL</button>
+        <button class="hud-btn primary sm" data-action="spTestLan" data-a0="${escapeHtml(d.mac)}">TEST</button>
+        <button class="hud-btn ghost sm" data-action="spLabelLan" data-a0="${escapeHtml(d.mac)}" data-a1="${escapeHtml(d.label || "")}">LABEL</button>
+        <button class="hud-btn danger sm" data-action="spDelLan" data-a0="${escapeHtml(d.mac)}">DEL</button>
       </td>
     </tr>`;
   }).join("");

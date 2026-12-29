@@ -230,8 +230,9 @@ export class StateStore {
 
   _save() {
     const tmp = `${this.dataPath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this._state, null, 2), "utf8");
+    fs.writeFileSync(tmp, JSON.stringify(this._state, null, 2), { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmp, this.dataPath);
+    try { fs.chmodSync(this.dataPath, 0o600); } catch { /* ignore on non-POSIX */ }
   }
 
   snapshot() { return clone(this._state); }

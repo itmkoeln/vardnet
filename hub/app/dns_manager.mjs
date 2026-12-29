@@ -334,18 +334,24 @@ export class DnsManager {
    */
   async testQuery({ query, recordType = "A", serverIp = "127.0.0.1", port = 53 } = {}) {
     const q = String(query || "").trim();
-    if (!q) throw Object.assign(new Error("Query hostname or IP is required."), { status: 400 });
+    if (!q || q.startsWith("-")) throw Object.assign(new Error("Invalid query hostname or IP."), { status: 400 });
     const isIp = net.isIPv4(q) || net.isIPv6(q);
-    const type = isIp ? "PTR" : String(recordType || "A").toUpperCase();
+    if (!isIp && !isValidDomain(q)) {
+      throw Object.assign(new Error("Query must be a valid domain name or IPv4/IPv6 address."), { status: 400 });
+    }
+    const ALLOWED_TYPES = new Set(["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SOA", "PTR", "SRV"]);
+    const rawType = isIp ? "PTR" : String(recordType || "A").trim().toUpperCase();
+    const type = ALLOWED_TYPES.has(rawType) ? rawType : "A";
     const srv = net.isIPv4(serverIp) || net.isIPv6(serverIp) ? serverIp : "127.0.0.1";
+    const safePort = Math.max(1, Math.min(Number(port || 53) || 53, 65535));
     const t0 = performance.now();
 
     const digBin = which("dig");
     if (digBin) {
       return new Promise((resolve) => {
         const args = isIp
-          ? [`@${srv}`, "-p", String(port), "+short", "+time=2", "+tries=1", "-x", q]
-          : [`@${srv}`, "-p", String(port), "+short", "+time=2", "+tries=1", q, type];
+          ? [`@${srv}`, "-p", String(safePort), "+short", "+time=2", "+tries=1", "-x", q]
+          : [`@${srv}`, "-p", String(safePort), "+short", "+time=2", "+tries=1", "--", q, type];
         execFile(digBin, args, { timeout: 4000 }, (err, stdout, stderr) => {
           const dt = Math.round((performance.now() - t0) * 100) / 100;
           const answers = String(stdout || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);

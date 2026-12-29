@@ -10,7 +10,14 @@ http {
     include       /etc/nginx/mime.types;
     default_type  application/octet-stream;
     server_tokens off;
-    client_max_body_size 40m;
+    client_max_body_size 2m;
+
+    limit_req_zone $binary_remote_addr zone=vardnet_auth:10m rate=10r/m;
+    limit_req_zone $binary_remote_addr zone=vardnet_api:10m rate=40r/s;
+    limit_req_status 429;
+
+    # Optional Reverse Proxy Real-IP Trust (set via TRUSTED_PROXY_CIDR env var)
+    ${NGINX_REAL_IP_BLOCK}
 
     # Port 80: Certbot ACME HTTP-01 Challenge + HTTPS redirect (NPM compatible)
     server {
@@ -49,7 +56,7 @@ http {
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=()" always;
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self'" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'" always;
         add_header X-PQC-Policy "${PQC_MODE}" always;
         add_header X-PQC-Cert-Algo "${PQC_CERT_ALGO}" always;
         add_header X-TLS-Negotiated-Group "$ssl_curve" always;
@@ -60,7 +67,37 @@ http {
             try_files $uri =404;
         }
 
+        # Internal Hub -> Spoke Endpoints: restricted to wg0 tunnel & loopback
+        location ^~ /api/internal/ {
+            allow 127.0.0.1;
+            allow ::1;
+            allow 10.100.0.0/16;
+            allow fd10:100::/48;
+            deny all;
+            client_max_body_size 40m;
+            proxy_pass http://127.0.0.1:8001;
+            proxy_http_version 1.1;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ~ ^/api/(auth/login|setup/complete) {
+            limit_req zone=vardnet_auth burst=10 nodelay;
+            proxy_pass http://127.0.0.1:8001;
+            proxy_http_version 1.1;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Host $http_host;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-TLS-Protocol $ssl_protocol;
+            proxy_set_header X-TLS-Cipher $ssl_cipher;
+            proxy_set_header X-TLS-Curve $ssl_curve;
+        }
+
         location / {
+            limit_req zone=vardnet_api burst=60 nodelay;
             proxy_pass http://127.0.0.1:8001;
             proxy_http_version 1.1;
             proxy_set_header Host $http_host;

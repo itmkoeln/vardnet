@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
+import https from "node:https";
+import { safeEqual } from "./sso_manager.mjs";
 
 function runCmd(bin, args) {
   try {
@@ -15,12 +16,13 @@ function postJson(urlStr, body, token) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlStr);
     const data = Buffer.from(JSON.stringify(body), "utf8");
-    const req = http.request(
+    const req = https.request(
       {
         hostname: u.hostname,
-        port: u.port || 8000,
+        port: u.port || 8443,
         path: u.pathname,
         method: "POST",
+        rejectUnauthorized: false,
         headers: {
           "Content-Type": "application/json",
           "Content-Length": String(data.length),
@@ -137,15 +139,19 @@ export class HAManager {
   _setupWgHaInterface() {
     const priv = process.env.HA_WG_PRIVATE_KEY || "";
     if (!priv) return;
+    const psk = (process.env.HA_WG_PSK || "").trim();
     const port = Number(process.env.HA_WG_LISTEN_PORT || "51821");
     const lines = ["[Interface]", `PrivateKey = ${priv}`, `ListenPort = ${port}`, ""];
     for (const p of this.peers) {
       if (!p.public_key) continue;
-      lines.push("[Peer]", `PublicKey = ${p.public_key}`, `AllowedIPs = ${p.wg_ip_v4}/32, ${p.wg_ip_v6}/128`);
+      lines.push("[Peer]", `PublicKey = ${p.public_key}`);
+      if (psk) lines.push(`PresharedKey = ${psk}`);
+      lines.push(`AllowedIPs = ${p.wg_ip_v4}/32, ${p.wg_ip_v6}/128`);
       if (p.endpoint) lines.push(`Endpoint = ${p.endpoint}`);
       lines.push("PersistentKeepalive = 5", "");
     }
-    const conf = "/tmp/wg-ha.conf";
+    fs.mkdirSync("/etc/wireguard", { recursive: true, mode: 0o700 });
+    const conf = "/etc/wireguard/wg-ha.conf";
     fs.writeFileSync(conf, lines.join("\n"), { mode: 0o600 });
     if (!runCmd("ip", ["link", "show", "dev", "wg-ha"]).ok) {
       runCmd("ip", ["link", "add", "dev", "wg-ha", "type", "wireguard"]);
@@ -165,7 +171,7 @@ export class HAManager {
       const wasReachable = peer.reachable;
       try {
         const res = await postJson(
-          `http://${peer.wg_ip_v4}:8000/api/ha/sync`,
+          `https://${peer.wg_ip_v4}:8443/api/ha/sync`,
           { node_id: this.nodeId, priority: this.priority, is_active: this.isActive, online_spokes: localSpokes, state: snap },
           this.sharedToken
         );
@@ -200,7 +206,7 @@ export class HAManager {
   }
 
   handleIncomingSync(body, token) {
-    if (token !== this.sharedToken) throw new Error("Invalid HA sync token.");
+    if (!safeEqual(token, this.sharedToken)) throw Object.assign(new Error("Invalid HA sync token."), { status: 403 });
     const peer = this.peers.find((p) => p.node_id === body.node_id);
     if (peer) {
       peer.reachable = true;

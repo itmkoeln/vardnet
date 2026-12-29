@@ -66,8 +66,19 @@ fi
 ln -sf "${CERT_DIR}/server.crt" /etc/nginx/certs/server.crt
 ln -sf "${CERT_DIR}/server.key" /etc/nginx/certs/server.key
 
-# 4. Render Nginx config and validate
-envsubst '${PQC_TLS_GROUPS} ${PQC_MODE} ${PQC_CERT_ALGO}' < /etc/nginx/nginx.conf.template > /etc/nginx/nginx.conf
+# 4. Render Nginx config (including optional TRUSTED_PROXY_CIDR real-IP trust) and validate
+NGINX_REAL_IP_BLOCK=""
+if [ -n "${TRUSTED_PROXY_CIDR:-}" ]; then
+    IFS=',' read -ra PROXY_CIDRS <<< "${TRUSTED_PROXY_CIDR}"
+    for pc in "${PROXY_CIDRS[@]}"; do
+        pc_trim="$(echo "${pc}" | xargs)"
+        [ -z "${pc_trim}" ] && continue
+        NGINX_REAL_IP_BLOCK="${NGINX_REAL_IP_BLOCK}    set_real_ip_from ${pc_trim};\n"
+    done
+    NGINX_REAL_IP_BLOCK="${NGINX_REAL_IP_BLOCK}    real_ip_header X-Forwarded-For;\n    real_ip_recursive on;"
+fi
+export NGINX_REAL_IP_BLOCK="$(printf '%b' "${NGINX_REAL_IP_BLOCK}")"
+envsubst '${PQC_TLS_GROUPS} ${PQC_MODE} ${PQC_CERT_ALGO} ${NGINX_REAL_IP_BLOCK}' < /etc/nginx/nginx.conf.template > /etc/nginx/nginx.conf
 nginx -t
 nginx
 echo "[wg-hub] Nginx PQC reverse proxy listening on [::]:8443"

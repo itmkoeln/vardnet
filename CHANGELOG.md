@@ -7,6 +7,22 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.26.0.0] — *"Dura Delfeno"* (2026-12-29)
+*Resilient Dolphin — Complete Internet-Facing Production Security Hardening (All 5 CRITICAL, 7 HIGH, 7 MEDIUM & 5 LOW/OPS Audit Findings Closed)*
+
+### Security & Hardening (Internet-Facing Production Audit)
+- **C1 — Persistent Cryptographic `SESSION_SECRET` (`hub/app/sso_manager.mjs`, `spoke/app/server.mjs`):** Replaced deterministic `ADMIN_PASSWORD`-derived session secret with a 256-bit random secret persisted in `/data/session-secret.key` (`0600`), eliminating offline session forgery.
+- **C2 & H1 — Isolated HA-Sync & Internal Endpoints (`hub/app/server.mjs`, `hub/app/ha_manager.mjs`, `hub/nginx/nginx.conf.template`, `spoke/nginx/nginx.conf.template`):** Hub Node.js now binds strictly to `127.0.0.1:8000` (closing Nginx/TLS/header-spoofing bypass); `/api/ha/sync` & `/api/internal/*` run over HTTPS `:8443`/`:8444` with strict Nginx IP allowlists (`wg-ha`, `wg0`, loopback — external `403`), `safeEqual()` token verification, source-IP checks in Node.js, and `/etc/wireguard/wg-ha.conf` (`0600`) with `PresharedKey`.
+- **C3 — Login Lockout Before Setup, Async PBKDF2 & MFA Fallback Removal:** Blocked `/api/auth/login` (`HTTP 403`) while `setup_required=true`, enforced `>= 12`-char admin passwords, switched Hub & Spoke password hashing/verification to non-blocking `crypto.pbkdf2`, and removed the MFA-bypassing ENV admin fallback once `sso.users` exists.
+- **C4 — `dig` Argument-Injection Fix (`hub/app/dns_manager.mjs`):** Strictly validated `query` as domain or IP (rejecting leading `-` flags like `-f`), allowlisted DNS record types, and added `--` delimiter.
+- **C5 & H5 & L4 — Spoke Server Hardening (`spoke/app/server.mjs`):** Enforced strict `SPOKE_ALLOWED_ENV_KEYS` allowlist on `PUT /api/env`, added 12-hour `Max-Age` session expiry, persisted PBKDF2 credentials in `/data/spoke-auth.json` (`0600`), and replaced plaintext `GET /api/config/export` with native AES-256-GCM `POST /api/config/export-encrypted` & `/import-encrypted`.
+- **H2 — Strict RBAC Enforcement (`hub/app/server.mjs`):** Restricted all private-key/config downloads (`.conf`, `.ovpn`, SoftEther, protocols), active diagnostics (`tcpdump` tracer, LAN tests, DNS queries, regression runs), and `/api/env` to `operator` / `admin` (`viewer` is strictly read-only).
+- **H3 — Outbound Webhook SSRF Guard (`hub/app/security_ops.mjs`):** Always blocks loopback (`127.0.0.0/8`, `::1`) and link-local/cloud-metadata (`169.254.0.0/16`, `fe80::/10`), enforces HTTPS with `redirect: "error"`, and blocks RFC1918/ULA private networks by default (`WEBHOOK_ALLOW_PRIVATE_NETS=true` opt-in for self-hosted Gotify/ntfy).
+- **H4 — Zero Inline XSS & Strict CSP (`hub/app/static/app.js`, `spoke/app/static/app.js`, Nginx):** Migrated all 47 inline `onclick=` handlers to `data-action` event delegation, added single-quote escaping, and removed `'unsafe-inline'` from `script-src` CSP (`script-src 'self'`).
+- **H6, H7, M1–M7 & L1–L5:** Removed `CAP_SYS_MODULE` + added `no-new-privileges:true` in Compose, bound NPM Admin `:81` to `127.0.0.1:81:81`, added `TRUSTED_PROXY_CIDR` Nginx `real_ip` + `limit_req_zone`, added CSRF `Origin`/`Sec-Fetch-Site`/`X-Requested-With` verification, fixed SSO `; Secure` cookie & `target_url` validation, capped backup PBKDF2 iterations (`100k–600k`), validated Certbot domains & process log allowlist, sanitized `Content-Disposition` filenames, enforced `0600` on `state.json`, added Headscale SHA-256 verification + HTTPS ZeroTier repo in `hub/Dockerfile`, and completed `SIGTERM` graceful shutdown.
+
+---
+
 ## [2026.25.0.0] — *"Cindro Cikonio"* (2026-12-29)
 *Ash Stork — Setup PSK + WireGuard Hub Network File & Routes/Firewall Push Deployment, Live Regression Check (10 Invariants) & 14-Day GitHub Release Update Checker*
 

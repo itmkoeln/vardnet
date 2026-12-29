@@ -38,6 +38,19 @@ export function getCurrentPqcConfig() {
   };
 }
 
+function buildRealIpBlock() {
+  const raw = String(process.env.TRUSTED_PROXY_CIDR || "").trim();
+  if (!raw) return "";
+  const lines = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => /^[0-9a-fA-F.:/]+$/.test(s))
+    .map((c) => `    set_real_ip_from ${c};`);
+  if (!lines.length) return "";
+  lines.push("    real_ip_header X-Forwarded-For;", "    real_ip_recursive on;");
+  return lines.join("\n");
+}
+
 function renderAndReloadNginx(mode, certAlgo, groups) {
   const tplPath = "/etc/nginx/nginx.conf.template";
   const outPath = "/etc/nginx/nginx.conf";
@@ -46,7 +59,8 @@ function renderAndReloadNginx(mode, certAlgo, groups) {
   tpl = tpl
     .replaceAll("${PQC_TLS_GROUPS}", groups)
     .replaceAll("${PQC_MODE}", mode)
-    .replaceAll("${PQC_CERT_ALGO}", certAlgo);
+    .replaceAll("${PQC_CERT_ALGO}", certAlgo)
+    .replaceAll("${NGINX_REAL_IP_BLOCK}", buildRealIpBlock());
   fs.writeFileSync(outPath, tpl, "utf8");
   const t = runCmd("nginx", ["-t"]);
   if (!t.ok) throw new Error(`Nginx config validation failed: ${t.stderr}`);
@@ -117,8 +131,10 @@ export function installCustomCert(certPem, keyPem, caChainPem = "", certDir = "/
 export function issueCertbotCert(domain, email, staging = false) {
   const dom = String(domain || "").trim().toLowerCase();
   const em = String(email || "").trim();
-  if (!dom || !dom.includes(".") || /\s/.test(dom)) throw new Error("Invalid domain for Certbot ACME.");
-  if (!em || !em.includes("@")) throw new Error("Valid email address required for Certbot.");
+  const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
+  const EMAIL_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+  if (!DOMAIN_RE.test(dom) || dom.length > 253) throw new Error("Invalid domain for Certbot ACME.");
+  if (!EMAIL_RE.test(em) || em.length > 254) throw new Error("Valid email address required for Certbot.");
   const args = [
     "certonly", "--webroot", "-w", "/var/www/certbot",
     "-d", dom, "--email", em, "--agree-tos", "--non-interactive", "--key-type", "ecdsa", "--elliptic-curve", "secp384r1",

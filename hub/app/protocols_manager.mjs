@@ -95,8 +95,16 @@ export class MultiProtocolManager {
   }
 
   readLogs(name, tailLines = 80) {
-    const lp = this._logPath(name);
-    if (!fs.existsSync(lp)) return `No logs yet for '${name}'.`;
+    const ALLOWED_LOG_NAMES = new Set([
+      "wireguard", "wg-ha", "openvpn", "softether", "strongswan",
+      "ocserv", "headscale", "nebula", "zerotier", "tinc", "dnsmasq", "tcp-obfs",
+    ]);
+    const clean = String(name || "").trim().toLowerCase();
+    if (!ALLOWED_LOG_NAMES.has(clean)) {
+      throw Object.assign(new Error(`Unknown process log '${clean}'.`), { status: 400 });
+    }
+    const lp = this._logPath(clean);
+    if (!fs.existsSync(lp)) return `No logs yet for '${clean}'.`;
     const lines = fs.readFileSync(lp, "utf8").split(/\r?\n/);
     return lines.slice(-Math.max(1, Math.min(Number(tailLines) || 80, 500))).join("\n");
   }

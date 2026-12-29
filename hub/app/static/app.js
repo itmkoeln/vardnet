@@ -11,7 +11,7 @@ const state = {
 async function api(url, opts = {}) {
   const res = await fetch(url, {
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    headers: { "Content-Type": "application/json", "X-Requested-With": "VardNet", ...(opts.headers || {}) },
     ...opts,
   });
   if (res.status === 401) {
@@ -50,8 +50,49 @@ function escapeHtml(str) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
+
+// Strict CSP Event Delegation (zero inline onclick handlers)
+document.addEventListener("click", (ev) => {
+  const el = ev.target?.closest?.("[data-action]");
+  if (!el) return;
+  const act = el.dataset.action;
+  const a0 = el.dataset.a0;
+  const a1 = el.dataset.a1;
+  const a2 = el.dataset.a2;
+  const handlers = {
+    ssoJump: () => ssoJump(a0, a1),
+    probeRemoteNode: () => probeRemoteNode(a0, a1),
+    openConfigModal: () => openConfigModal(a0),
+    openSpokeModal: () => openSpokeModal(a0),
+    toggleSpoke: () => toggleSpoke(a0, a1 === "true"),
+    deleteSpoke: () => deleteSpoke(a0, a1),
+    deleteOvpnClient: () => deleteOvpnClient(a0),
+    deleteSeUser: () => deleteSeUser(a0),
+    deleteSSOUser: () => deleteSSOUser(a0),
+    toggleDirectLink: () => toggleDirectLink(a0, a1 === "true"),
+    deleteDirectLink: () => deleteDirectLink(a0),
+    switchSpokeAB: () => (a1 ? switchSpokeAB(a0, a1) : switchSpokeAB(a0)),
+    openClientQrModal: () => openClientQrModal(a0, a1),
+    reissueClientKey: () => reissueClientKey(a0, a1),
+    extendClientExpiry: () => extendClientExpiry(a0),
+    deleteRoamingClient: () => deleteRoamingClient(a0),
+    rotateSpokeKeys: () => rotateSpokeKeys(a0, a1 === "true", a2 === "true"),
+    testWebhook: () => testWebhook(a0),
+    deleteWebhook: () => deleteWebhook(a0),
+    controlProc: () => controlProc(a0, a1),
+    viewProcLogs: () => viewProcLogs(a0),
+    delProtoUser: () => delProtoUser(a0, a1),
+    delProtoNode: () => delProtoNode(a0, a1),
+    runSingleSpeedtest: () => runSingleSpeedtest(a0, a1),
+    switchSoftetherFailover: () => switchSoftetherFailover(a0, null),
+    hubTestSpokeLan: () => hubTestSpokeLan(a0),
+    hubLabelSpokeLan: () => hubLabelSpokeLan(a0, a1 || ""),
+  };
+  if (handlers[act]) handlers[act]();
+});
 
 function showLogin(tlsInfo) {
   if (state.pollTimer) clearInterval(state.pollTimer);
@@ -265,8 +306,8 @@ function renderHAPanel() {
             <td class="mono">${escapeHtml(seen)}</td>
             <td>
               <div class="action-group">
-                <button class="hud-btn primary sm" onclick="ssoJump('hub', '${escapeHtml(p.node_id)}')" title="Open Peer Hub Web UI via 1-Click SSO">OPEN HUB</button>
-                <button class="hud-btn ghost sm" onclick="probeRemoteNode('hub', '${escapeHtml(p.node_id)}')" title="Probe Peer Hub over wg-ha">PROBE</button>
+                <button class="hud-btn primary sm" data-action="ssoJump" data-a0="hub" data-a1="${escapeHtml(p.node_id)}" title="Open Peer Hub Web UI via 1-Click SSO">OPEN HUB</button>
+                <button class="hud-btn ghost sm" data-action="probeRemoteNode" data-a0="hub" data-a1="${escapeHtml(p.node_id)}" title="Probe Peer Hub over wg-ha">PROBE</button>
               </div>
             </td>
           </tr>`;
@@ -347,12 +388,12 @@ function renderSpokesTable() {
           <td class="mono">${formatBytes(tel.rx_bytes)} / ${formatBytes(tel.tx_bytes)}</td>
           <td>
             <div class="action-group">
-              <button class="hud-btn primary sm" onclick="openConfigModal('${s.id}')">CONFIG</button>
-              <button class="hud-btn primary sm" onclick="ssoJump('spoke', '${s.id}')" title="Connect to Spoke Web UI via 1-Click SSO">OPEN UI</button>
-              <button class="hud-btn ghost sm" onclick="probeRemoteNode('spoke', '${s.id}')" title="Probe Spoke directly over wg0 tunnel">PROBE WG0</button>
-              <button class="hud-btn ghost sm" onclick="openSpokeModal('${s.id}')">EDIT</button>
-              <button class="hud-btn ghost sm" onclick="toggleSpoke('${s.id}', ${!s.enabled})">${s.enabled ? "PAUSE" : "ENABLE"}</button>
-              <button class="hud-btn danger sm" onclick="deleteSpoke('${s.id}', '${escapeHtml(s.name)}')">DEL</button>
+              <button class="hud-btn primary sm" data-action="openConfigModal" data-a0="${escapeHtml(s.id)}">CONFIG</button>
+              <button class="hud-btn primary sm" data-action="ssoJump" data-a0="spoke" data-a1="${escapeHtml(s.id)}" title="Connect to Spoke Web UI via 1-Click SSO">OPEN UI</button>
+              <button class="hud-btn ghost sm" data-action="probeRemoteNode" data-a0="spoke" data-a1="${escapeHtml(s.id)}" title="Probe Spoke directly over wg0 tunnel">PROBE WG0</button>
+              <button class="hud-btn ghost sm" data-action="openSpokeModal" data-a0="${escapeHtml(s.id)}">EDIT</button>
+              <button class="hud-btn ghost sm" data-action="toggleSpoke" data-a0="${escapeHtml(s.id)}" data-a1="${!s.enabled}">${s.enabled ? "PAUSE" : "ENABLE"}</button>
+              <button class="hud-btn danger sm" data-action="deleteSpoke" data-a0="${escapeHtml(s.id)}" data-a1="${escapeHtml(s.name)}">DEL</button>
             </div>
           </td>
         </tr>
@@ -594,7 +635,7 @@ function renderTopology() {
     const spokePorts = drawSwitchPortBank(10, 66, 8, 2, { online, accentCol: color, compact: true, showConsole: true });
 
     parts.push(`
-      <g transform="translate(${sx - 118}, ${sy - 46})" style="cursor:pointer" onclick="openConfigModal('${s.id}')">
+      <g transform="translate(${sx - 118}, ${sy - 46})" style="cursor:pointer" data-action="openConfigModal" data-a0="${escapeHtml(s.id)}">
         <!-- 19" Rack Mounting Ears -->
         <rect x="-7" y="4" width="7" height="84" rx="1" fill="url(#sw-ear-metal)" stroke="${color}" stroke-width="0.7" />
         <circle cx="-3.5" cy="14" r="1.8" fill="#060B14" stroke="#6B85A8" stroke-width="0.6" />
@@ -759,7 +800,7 @@ function drawIsoBlade(x, y, w, h, d, strokeCol, fillFront, label, sublabel, badg
   const dy = -Math.round(d * 0.52);
   const topPts = `${x},${y} ${x + dx},${y + dy} ${x + w + dx},${y + dy} ${x + w},${y}`;
   const sidePts = `${x + w},${y} ${x + w + dx},${y + dy} ${x + w + dx},${y + h + dy} ${x + w},${y + h}`;
-  const clickAttr = clickableId ? `style="cursor:pointer" onclick="openConfigModal('${clickableId}')"` : "";
+  const clickAttr = clickableId ? `style="cursor:pointer" data-action="openConfigModal" data-a0="${escapeHtml(clickableId)}"` : "";
   const isOnline = opts.online !== false;
   const rj45 = opts.rj45 ?? (h >= 60 ? 8 : 6);
   const sfp = opts.sfp ?? 2;
@@ -1475,7 +1516,7 @@ function renderGatewaysPanel() {
           <td>
             <div class="action-group">
               <a class="hud-btn primary sm" href="/api/gateways/openvpn/clients/${c.id}/ovpn" download>.OVPN</a>
-              <button class="hud-btn danger sm" onclick="deleteOvpnClient('${c.id}')">DEL</button>
+              <button class="hud-btn danger sm" data-action="deleteOvpnClient" data-a0="${escapeHtml(c.id)}">DEL</button>
             </div>
           </td>
         </tr>`
@@ -1513,7 +1554,7 @@ function renderGatewaysPanel() {
               <a class="hud-btn primary sm" href="/api/gateways/softether/users/${u.id}/profile" download>PROFILE</a>
               <a class="hud-btn ghost sm" href="/api/gateways/softether/users/${u.id}/sstp?fmt=windows" download>SSTP .PS1</a>
               <a class="hud-btn ghost sm" href="/api/gateways/softether/users/${u.id}/sstp?fmt=linux" download>SSTP .SH</a>
-              <button class="hud-btn danger sm" onclick="deleteSeUser('${u.id}')">DEL</button>
+              <button class="hud-btn danger sm" data-action="deleteSeUser" data-a0="${escapeHtml(u.id)}">DEL</button>
             </div>
           </td>
         </tr>`
@@ -1893,11 +1934,11 @@ function renderSSOPanel() {
     .filter((hid) => hid !== localId)
     .map(
       (hid) =>
-        `<button type="button" class="hud-btn primary sm" onclick="ssoJump('hub', '${escapeHtml(hid)}')">SSO &rarr; ${escapeHtml(hid.toUpperCase())}</button>`
+        `<button type="button" class="hud-btn primary sm" data-action="ssoJump" data-a0="hub" data-a1="${escapeHtml(hid)}">SSO &rarr; ${escapeHtml(hid.toUpperCase())}</button>`
     );
   const spokeBtns = state.spokes.map(
     (s) =>
-      `<button type="button" class="hud-btn ghost sm" onclick="ssoJump('spoke', '${s.id}')">SSO &rarr; ${escapeHtml(s.name.toUpperCase())}</button>`
+      `<button type="button" class="hud-btn ghost sm" data-action="ssoJump" data-a0="spoke" data-a1="${escapeHtml(s.id)}">SSO &rarr; ${escapeHtml(s.name.toUpperCase())}</button>`
   );
   jumpBox.innerHTML = [...hubBtns, ...spokeBtns].join("") || `<span class="panel-note">NO SSO TARGETS CONFIGURED.</span>`;
 
@@ -1910,7 +1951,7 @@ function renderSSOPanel() {
         <tr>
           <td class="mono"><strong>${escapeHtml(u.username)}</strong></td>
           <td><span class="hud-tag ${u.role === "admin" ? "cyan" : "muted"}">${escapeHtml(u.role.toUpperCase())}</span></td>
-          <td><button class="hud-btn danger sm" onclick="deleteSSOUser('${u.id}')">DEL</button></td>
+          <td><button class="hud-btn danger sm" data-action="deleteSSOUser" data-a0="${escapeHtml(u.id)}">DEL</button></td>
         </tr>`
         )
         .join("")
@@ -2046,8 +2087,8 @@ function renderDirectLinks() {
       <td class="mono">${escapeHtml(dl.direct_ip_a_v4)} &harr; ${escapeHtml(dl.direct_ip_b_v4)}<div class="cell-sub">${escapeHtml(dl.direct_ip_a_v6)} &harr; ${escapeHtml(dl.direct_ip_b_v6)}</div></td>
       <td class="mono">M:${dl.metric_direct} / HUB M:${dl.metric_hub_failover}<div class="cell-sub">${dl.failover_via_hub ? "AUTO FAILOVER: HA-HUBS" : "DIRECT ONLY"}</div></td>
       <td class="actions-cell">
-        <button class="hud-btn ghost sm" onclick="toggleDirectLink('${dl.id}', ${!dl.enabled})">${dl.enabled ? "DISABLE" : "ENABLE"}</button>
-        <button class="hud-btn danger sm" onclick="deleteDirectLink('${dl.id}')">DEL</button>
+        <button class="hud-btn ghost sm" data-action="toggleDirectLink" data-a0="${escapeHtml(dl.id)}" data-a1="${!dl.enabled}">${dl.enabled ? "DISABLE" : "ENABLE"}</button>
+        <button class="hud-btn danger sm" data-action="deleteDirectLink" data-a0="${escapeHtml(dl.id)}">DEL</button>
       </td>
     </tr>`
     )
@@ -2202,7 +2243,7 @@ async function renderNpmPanel() {
           <td class="mono"><strong>https://${escapeHtml(h.domain)}</strong></td>
           <td class="mono">${escapeHtml(h.scheme)}://${escapeHtml(h.forward_host)}:${h.forward_port}</td>
           <td class="mono">HTTP-01 :${h.acme_http01_port}</td>
-          <td><button class="hud-btn primary sm" onclick="ssoJump('${h.type}', '${escapeHtml(h.id)}')">OPEN (SSO)</button></td>
+          <td><button class="hud-btn primary sm" data-action="ssoJump" data-a0="${escapeHtml(h.type)}" data-a1="${escapeHtml(h.id)}">OPEN (SSO)</button></td>
         </tr>`
         )
         .join("");
@@ -2324,8 +2365,8 @@ async function renderSpokeFailoverAB() {
             <td class="mono">${escapeHtml((g.shared_lan_subnets || []).join(", ") || "—")}</td>
             <td>
               <div class="action-group">
-                <button class="hud-btn primary sm" onclick="switchSpokeAB('${escapeHtml(g.group)}')">SWITCH A &harr; B</button>
-                ${g.pinned_spoke_id ? `<button class="hud-btn ghost sm" onclick="switchSpokeAB('${escapeHtml(g.group)}', 'auto')">AUTO</button>` : ""}
+                <button class="hud-btn primary sm" data-action="switchSpokeAB" data-a0="${escapeHtml(g.group)}">SWITCH A &harr; B</button>
+                ${g.pinned_spoke_id ? `<button class="hud-btn ghost sm" data-action="switchSpokeAB" data-a0="${escapeHtml(g.group)}" data-a1="auto">AUTO</button>` : ""}
               </div>
             </td>
           </tr>`;
@@ -2404,9 +2445,9 @@ async function renderRoamingClients() {
             <td class="mono">${c.expires_at ? escapeHtml(c.expires_at.slice(0, 16)) : "NEVER"}<div>${keyTxt}</div></td>
             <td>
               <div class="action-group">
-                ${c.has_private_key ? `<button class="hud-btn primary sm" onclick="openClientQrModal('${c.id}', '${escapeHtml(c.name)}')">QR / CONF</button>` : `<button class="hud-btn ghost sm" onclick="reissueClientKey('${c.id}', '${escapeHtml(c.name)}')">RE-ISSUE KEY</button>`}
-                ${c.expired ? `<button class="hud-btn primary sm" onclick="extendClientExpiry('${c.id}')">+30D</button>` : ""}
-                <button class="hud-btn danger sm" onclick="deleteRoamingClient('${c.id}')">DEL</button>
+                ${c.has_private_key ? `<button class="hud-btn primary sm" data-action="openClientQrModal" data-a0="${escapeHtml(c.id)}" data-a1="${escapeHtml(c.name)}">QR / CONF</button>` : `<button class="hud-btn ghost sm" data-action="reissueClientKey" data-a0="${escapeHtml(c.id)}" data-a1="${escapeHtml(c.name)}">RE-ISSUE KEY</button>`}
+                ${c.expired ? `<button class="hud-btn primary sm" data-action="extendClientExpiry" data-a0="${escapeHtml(c.id)}">+30D</button>` : ""}
+                <button class="hud-btn danger sm" data-action="deleteRoamingClient" data-a0="${escapeHtml(c.id)}">DEL</button>
               </div>
             </td>
           </tr>`;
@@ -2562,8 +2603,8 @@ async function renderSecurityOps() {
                 <td class="mono"><strong>${escapeHtml(s.name)}</strong><br/><span class="muted">${escapeHtml(s.tunnel_ip_v4 || "")}</span></td>
                 <td class="mono">${s.age_days}d ${s.overdue ? '<span class="hud-tag alarm">OVERDUE</span>' : '<span class="hud-tag cyan">OK</span>'}</td>
                 <td>
-                  <button class="hud-btn primary sm" onclick="rotateSpokeKeys('${s.id}', true, false)">ROTATE PSK</button>
-                  <button class="hud-btn warn sm" onclick="rotateSpokeKeys('${s.id}', true, true)">ROTATE ALL</button>
+                  <button class="hud-btn primary sm" data-action="rotateSpokeKeys" data-a0="${escapeHtml(s.id)}" data-a1="true" data-a2="false">ROTATE PSK</button>
+                  <button class="hud-btn warn sm" data-action="rotateSpokeKeys" data-a0="${escapeHtml(s.id)}" data-a1="true" data-a2="true">ROTATE ALL</button>
                 </td>
               </tr>`
               )
@@ -2594,8 +2635,8 @@ async function renderSecurityOps() {
                 <td><span class="hud-tag cyan">${escapeHtml((h.provider || "").toUpperCase())}</span></td>
                 <td class="mono" style="font-size:10px">${escapeHtml((h.events || []).join(", "))}</td>
                 <td>
-                  <button class="hud-btn ghost sm" onclick="testWebhook('${h.id}')">TEST</button>
-                  <button class="hud-btn danger sm" onclick="deleteWebhook('${h.id}')">DEL</button>
+                  <button class="hud-btn ghost sm" data-action="testWebhook" data-a0="${escapeHtml(h.id)}">TEST</button>
+                  <button class="hud-btn danger sm" data-action="deleteWebhook" data-a0="${escapeHtml(h.id)}">DEL</button>
                 </td>
               </tr>`
               )
@@ -2864,10 +2905,10 @@ async function renderMultiProtocolPanel() {
             <td><span class="hud-tag ${p.running ? "cyan" : p.enabled ? "amber" : "muted"}">${p.running ? `RUNNING${p.pid ? ` (PID ${p.pid})` : ""}` : p.enabled ? "STOPPED" : "DISABLED"}</span></td>
             <td>
               <div class="action-group">
-                <button class="hud-btn primary sm" onclick="controlProc('${p.name}', 'start')">START</button>
-                <button class="hud-btn ghost sm" onclick="controlProc('${p.name}', 'restart')">RESTART</button>
-                <button class="hud-btn danger sm" onclick="controlProc('${p.name}', 'stop')">STOP</button>
-                <button class="hud-btn ghost sm" onclick="viewProcLogs('${p.name}')">LOGS</button>
+                <button class="hud-btn primary sm" data-action="controlProc" data-a0="${escapeHtml(p.name)}" data-a1="start">START</button>
+                <button class="hud-btn ghost sm" data-action="controlProc" data-a0="${escapeHtml(p.name)}" data-a1="restart">RESTART</button>
+                <button class="hud-btn danger sm" data-action="controlProc" data-a0="${escapeHtml(p.name)}" data-a1="stop">STOP</button>
+                <button class="hud-btn ghost sm" data-action="viewProcLogs" data-a0="${escapeHtml(p.name)}">LOGS</button>
               </div>
             </td>
           </tr>`
@@ -2911,7 +2952,7 @@ async function renderMultiProtocolPanel() {
       }
       const tb = document.getElementById("ss-users-tbody");
       tb.innerHTML = (p.strongswan.users || []).length
-        ? p.strongswan.users.map((u) => `<tr><td class="mono"><strong>${escapeHtml(u.username)}</strong></td><td><div class="action-group"><a class="hud-btn primary sm" href="/api/protocols/strongswan/users/${u.id}/download?fmt=mobileconfig" download>.MOBILECONFIG</a><a class="hud-btn ghost sm" href="/api/protocols/strongswan/users/${u.id}/download?fmt=sswan" download>.SSWAN</a><a class="hud-btn ghost sm" href="/api/protocols/strongswan/users/${u.id}/download?fmt=windows" download>WIN .PS1</a><button class="hud-btn danger sm" onclick="delProtoUser('strongswan','${u.id}')">DEL</button></div></td></tr>`).join("")
+        ? p.strongswan.users.map((u) => `<tr><td class="mono"><strong>${escapeHtml(u.username)}</strong></td><td><div class="action-group"><a class="hud-btn primary sm" href="/api/protocols/strongswan/users/${u.id}/download?fmt=mobileconfig" download>.MOBILECONFIG</a><a class="hud-btn ghost sm" href="/api/protocols/strongswan/users/${u.id}/download?fmt=sswan" download>.SSWAN</a><a class="hud-btn ghost sm" href="/api/protocols/strongswan/users/${u.id}/download?fmt=windows" download>WIN .PS1</a><button class="hud-btn danger sm" data-action="delProtoUser" data-a0="strongswan" data-a1="${escapeHtml(u.id)}">DEL</button></div></td></tr>`).join("")
         : `<tr><td colspan="2" class="empty-cell">NO IKEV2 USERS.</td></tr>`;
     }
 
@@ -2924,7 +2965,7 @@ async function renderMultiProtocolPanel() {
       }
       const tb = document.getElementById("oc-users-tbody");
       tb.innerHTML = (p.ocserv.users || []).length
-        ? p.ocserv.users.map((u) => `<tr><td class="mono"><strong>${escapeHtml(u.username)}</strong></td><td><div class="action-group"><a class="hud-btn primary sm" href="/api/protocols/ocserv/users/${u.id}/download" download>.CONF</a><button class="hud-btn danger sm" onclick="delProtoUser('ocserv','${u.id}')">DEL</button></div></td></tr>`).join("")
+        ? p.ocserv.users.map((u) => `<tr><td class="mono"><strong>${escapeHtml(u.username)}</strong></td><td><div class="action-group"><a class="hud-btn primary sm" href="/api/protocols/ocserv/users/${u.id}/download" download>.CONF</a><button class="hud-btn danger sm" data-action="delProtoUser" data-a0="ocserv" data-a1="${escapeHtml(u.id)}">DEL</button></div></td></tr>`).join("")
         : `<tr><td colspan="2" class="empty-cell">NO OPENCONNECT USERS.</td></tr>`;
     }
 
@@ -2945,7 +2986,7 @@ async function renderMultiProtocolPanel() {
       }
       const tb = document.getElementById("nb-nodes-tbody");
       tb.innerHTML = (p.nebula.nodes || []).length
-        ? p.nebula.nodes.map((n) => `<tr><td class="mono"><strong>${escapeHtml(n.name)}</strong> (${escapeHtml(n.overlay_ip || "")})</td><td><div class="action-group"><a class="hud-btn primary sm" href="/api/protocols/nebula/nodes/${n.id}/download" download>.YML</a><button class="hud-btn danger sm" onclick="delProtoNode('nebula','${n.id}')">DEL</button></div></td></tr>`).join("")
+        ? p.nebula.nodes.map((n) => `<tr><td class="mono"><strong>${escapeHtml(n.name)}</strong> (${escapeHtml(n.overlay_ip || "")})</td><td><div class="action-group"><a class="hud-btn primary sm" href="/api/protocols/nebula/nodes/${n.id}/download" download>.YML</a><button class="hud-btn danger sm" data-action="delProtoNode" data-a0="nebula" data-a1="${escapeHtml(n.id)}">DEL</button></div></td></tr>`).join("")
         : `<tr><td colspan="2" class="empty-cell">NO NEBULA NODES.</td></tr>`;
     }
 
@@ -2971,7 +3012,7 @@ async function renderMultiProtocolPanel() {
       }
       const tb = document.getElementById("tc-nodes-tbody");
       tb.innerHTML = (p.tinc.nodes || []).length
-        ? p.tinc.nodes.map((n) => `<tr><td class="mono"><strong>${escapeHtml(n.name)}</strong> (${escapeHtml(n.overlay_ip_v4 || "")})</td><td><div class="action-group"><a class="hud-btn primary sm" href="/api/protocols/tinc/nodes/${n.id}/download" download>.SH BUNDLE</a><button class="hud-btn danger sm" onclick="delProtoNode('tinc','${n.id}')">DEL</button></div></td></tr>`).join("")
+        ? p.tinc.nodes.map((n) => `<tr><td class="mono"><strong>${escapeHtml(n.name)}</strong> (${escapeHtml(n.overlay_ip_v4 || "")})</td><td><div class="action-group"><a class="hud-btn primary sm" href="/api/protocols/tinc/nodes/${n.id}/download" download>.SH BUNDLE</a><button class="hud-btn danger sm" data-action="delProtoNode" data-a0="tinc" data-a1="${escapeHtml(n.id)}">DEL</button></div></td></tr>`).join("")
         : `<tr><td colspan="2" class="empty-cell">NO TINC NODES.</td></tr>`;
     }
   } catch (err) {
@@ -3141,7 +3182,7 @@ async function renderSpeedtestPanel() {
               <td class="mono">${r.rtt_ms != null ? `${r.rtt_ms} ms / ±${r.jitter_ms ?? 0} ms` : "—"}</td>
               <td>
                 ${r.ok ? '<span class="hud-tag cyan">OK</span>' : `<span class="hud-tag alarm" title="${escapeHtml(r.error || "")}">FAIL</span>`}
-                <button class="hud-btn ghost sm" onclick="runSingleSpeedtest('${escapeHtml(r.target_type)}','${escapeHtml(r.target_id)}')">RE-TEST</button>
+                <button class="hud-btn ghost sm" data-action="runSingleSpeedtest" data-a0="${escapeHtml(r.target_type)}" data-a1="${escapeHtml(r.target_id)}">RE-TEST</button>
               </td>
             </tr>`
             )
@@ -3309,7 +3350,7 @@ async function renderSoftetherFailoverPanel() {
                 <td class="mono">${escapeHtml(n.wg_ip_v4 || "-")}</td>
                 <td><span class="hud-tag ${n.reachable ? "cyan" : "alarm"}">${n.reachable ? "ONLINE" : "OFFLINE"}</span></td>
                 <td><span class="hud-tag ${n.softether_active ? "cyan" : "muted"}">${n.softether_active ? "ACTIVE" : "STANDBY"}</span></td>
-                <td><button class="hud-btn ghost sm" onclick="switchSoftetherFailover('${escapeHtml(n.node_id)}', null)">PIN HUB</button></td>
+                <td><button class="hud-btn ghost sm" data-action="switchSoftetherFailover" data-a0="${escapeHtml(n.node_id)}">PIN HUB</button></td>
               </tr>`
             )
             .join("")
@@ -3481,8 +3522,8 @@ function renderHubLanDevices(devices) {
       <td>${spTest}</td>
       <td>${e2eHtml}</td>
       <td style="white-space:nowrap">
-        <button class="hud-btn primary sm" onclick="hubTestSpokeLan('${escapeHtml(d.mac)}')">TEST</button>
-        <button class="hud-btn ghost sm" onclick="hubLabelSpokeLan('${escapeHtml(d.mac)}', '${escapeHtml(d.label || "")}')">LABEL</button>
+        <button class="hud-btn primary sm" data-action="hubTestSpokeLan" data-a0="${escapeHtml(d.mac)}">TEST</button>
+        <button class="hud-btn ghost sm" data-action="hubLabelSpokeLan" data-a0="${escapeHtml(d.mac)}" data-a1="${escapeHtml(d.label || "")}">LABEL</button>
       </td>
     </tr>`;
   }).join("");

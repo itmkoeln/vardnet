@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import dns from "node:dns/promises";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { cidrContainsIp } from "./ip_utils.mjs";
 import { hashPassword, safeEqual, verifyPassword } from "./sso_manager.mjs";
@@ -415,13 +417,16 @@ export function decryptBackupBundle(envelope, passphrase) {
   }
   const pw = String(passphrase || "");
   if (!pw) throw new Error("Backup passphrase is required.");
+  const rawIter = Number(envelope.iterations || BACKUP_KDF_ITERATIONS);
+  if (!Number.isInteger(rawIter) || rawIter < 100000 || rawIter > 600000) {
+    throw new Error("Invalid backup KDF iterations (allowed range: 100000-600000).");
+  }
   try {
     const salt = Buffer.from(envelope.salt_b64, "base64");
     const nonce = Buffer.from(envelope.nonce_b64, "base64");
     const ct = Buffer.from(envelope.ciphertext_b64, "base64");
     const tag = Buffer.from(envelope.tag_b64, "base64");
-    const iterations = Number(envelope.iterations || BACKUP_KDF_ITERATIONS);
-    const key = crypto.pbkdf2Sync(pw, salt, iterations, 32, "sha256");
+    const key = crypto.pbkdf2Sync(pw, salt, rawIter, 32, "sha256");
     const decipher = crypto.createDecipheriv("aes-256-gcm", key, nonce);
     decipher.setAAD(BACKUP_AAD);
     decipher.setAuthTag(tag);
@@ -561,14 +566,79 @@ export function formatWebhookPayload(webhook, { eventType, title, message, sever
   return { url, headers, payload: { source: "vardnet", node_id: nodeId, event: eventType, severity, title, message, timestamp: ts, metadata } };
 }
 
+const ALWAYS_BLOCKED_CIDRS = [
+  "127.0.0.0/8",
+  "169.254.0.0/16",
+  "0.0.0.0/8",
+  "::1/128",
+  "fe80::/10",
+];
+const PRIVATE_CIDRS = [
+  "10.0.0.0/8",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+  "100.64.0.0/10",
+  "fc00::/7",
+];
+
+function ipBlockedByList(ip, list) {
+  const clean = String(ip || "").replace(/^::ffff:/i, "");
+  return list.some((c) => {
+    try { return cidrContainsIp(c, clean); } catch { return false; }
+  });
+}
+
+/**
+ * SSRF Guard for outbound webhooks:
+ * - Always requires https:// (unless allowPrivate=true & explicit internal http)
+ * - Always blocks loopback (127.0.0.0/8, ::1) & link-local/cloud-metadata (169.254.0.0/16, fe80::/10)
+ * - Blocks private RFC1918/ULA ranges unless WEBHOOK_ALLOW_PRIVATE_NETS=true
+ */
+export async function validateWebhookUrl(rawUrl, { allowPrivate = String(process.env.WEBHOOK_ALLOW_PRIVATE_NETS || "false").toLowerCase() === "true", resolveDns = true } = {}) {
+  let u;
+  try { u = new URL(String(rawUrl || "").trim()); } catch { return { ok: false, error: "Invalid webhook URL." }; }
+  if (u.protocol !== "https:" && !(allowPrivate && u.protocol === "http:")) {
+    return { ok: false, error: "Webhook URL must use HTTPS." };
+  }
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!host || host === "localhost" || host.endsWith(".localhost")) {
+    return { ok: false, error: "Loopback webhook target blocked (SSRF guard)." };
+  }
+  const ips = [];
+  if (net.isIP(host)) {
+    ips.push(host);
+  } else if (resolveDns) {
+    try {
+      const addrs = await dns.lookup(host, { all: true });
+      for (const a of addrs) ips.push(a.address);
+    } catch {
+      return { ok: false, error: `DNS resolution failed for webhook host '${host}'.` };
+    }
+  }
+  for (const ip of ips) {
+    if (ipBlockedByList(ip, ALWAYS_BLOCKED_CIDRS)) {
+      return { ok: false, error: `Webhook target IP ${ip} is loopback/link-local/metadata (blocked by SSRF guard).` };
+    }
+    if (!allowPrivate && ipBlockedByList(ip, PRIVATE_CIDRS)) {
+      return { ok: false, error: `Webhook target IP ${ip} is in a private network (set WEBHOOK_ALLOW_PRIVATE_NETS=true to allow self-hosted targets).` };
+    }
+  }
+  return { ok: true, url: u.toString() };
+}
+
 export async function sendWebhookAlert(webhook, opts) {
   const { url, headers, payload } = formatWebhookPayload(webhook, opts);
   if (!url) return { id: webhook.id, ok: false, error: "Webhook URL is empty." };
+  const ssrf = await validateWebhookUrl(url);
+  if (!ssrf.ok) {
+    return { id: webhook.id, name: webhook.name, provider: webhook.provider, ok: false, error: ssrf.error };
+  }
   try {
-    const resp = await fetch(url, {
+    const resp = await fetch(ssrf.url, {
       method: "POST",
       headers,
       body: JSON.stringify(payload),
+      redirect: "error",
       signal: AbortSignal.timeout(5000),
     });
     const text = await resp.text();

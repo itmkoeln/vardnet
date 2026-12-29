@@ -9,7 +9,8 @@ services:
     image: wg-hub-spoke-pqc-hub:latest
     container_name: wg-hub
     restart: unless-stopped
-    cap_add: [NET_ADMIN, SYS_MODULE]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
     devices:
       - /dev/net/tun:/dev/net/tun
     sysctls:
@@ -41,7 +42,9 @@ services:
       - HA_WG_LOCAL_IP_V6=fd10:250::1/64
       - HA_WG_PRIVATE_KEY=${HA_HUB1_PRIV:-IXDN3lgMu9TegDj6TlBkY1eEXMddBCWEFf7ggJZI24g=}
       - HA_WG_PSK=${HA_PSK:-hR6YiSFUdRI5pQMnv9zIAcptCDrnH+TvVAnOUvN2za8=}
-      - HA_SYNC_TOKEN=${HA_SYNC_TOKEN:-ReplaceWithStrongHASyncToken2026!}
+      - HA_SYNC_TOKEN=${HA_SYNC_TOKEN:-}
+      - TRUSTED_PROXY_CIDR=${TRUSTED_PROXY_CIDR:-}
+      - WEBHOOK_ALLOW_PRIVATE_NETS=${WEBHOOK_ALLOW_PRIVATE_NETS:-false}
       - HA_HEARTBEAT_INTERVAL=2
       - HA_FAILOVER_TIMEOUT=7
       - 'HA_PEERS_JSON=[{"node_id":"hub-2","priority":90,"wg_ip_v4":"10.250.0.2","wg_ip_v6":"fd10:250::2","endpoint":"wg-hub-2:51821","public_key":"AX4luiBX9oL3WkXMuXMGxIGcTXhPz4kSFj2gWwx0nAc="},{"node_id":"hub-3","priority":80,"wg_ip_v4":"10.250.0.3","wg_ip_v6":"fd10:250::3","endpoint":"wg-hub-3:51821","public_key":"07zbkmEWdbnHJKRXqRL2sjPsURXcbto0u3Z9t/flvwo="}]'
@@ -70,7 +73,8 @@ services:
     image: wg-hub-spoke-pqc-hub:latest
     container_name: wg-hub-2
     restart: unless-stopped
-    cap_add: [NET_ADMIN, SYS_MODULE]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
     devices:
       - /dev/net/tun:/dev/net/tun
     sysctls:
@@ -99,7 +103,9 @@ services:
       - HA_WG_LOCAL_IP_V6=fd10:250::2/64
       - HA_WG_PRIVATE_KEY=${HA_HUB2_PRIV:-qbgI0NDsx4893bAObgNt3I5LVMq0pXocZzXqDPb6dkk=}
       - HA_WG_PSK=${HA_PSK:-hR6YiSFUdRI5pQMnv9zIAcptCDrnH+TvVAnOUvN2za8=}
-      - HA_SYNC_TOKEN=${HA_SYNC_TOKEN:-ReplaceWithStrongHASyncToken2026!}
+      - HA_SYNC_TOKEN=${HA_SYNC_TOKEN:-}
+      - TRUSTED_PROXY_CIDR=${TRUSTED_PROXY_CIDR:-}
+      - WEBHOOK_ALLOW_PRIVATE_NETS=${WEBHOOK_ALLOW_PRIVATE_NETS:-false}
       - HA_HEARTBEAT_INTERVAL=2
       - HA_FAILOVER_TIMEOUT=7
       - HA_AUTO_FAILBACK=true
@@ -127,7 +133,8 @@ services:
     image: wg-hub-spoke-pqc-hub:latest
     container_name: wg-hub-3
     restart: unless-stopped
-    cap_add: [NET_ADMIN, SYS_MODULE]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
     devices:
       - /dev/net/tun:/dev/net/tun
     sysctls:
@@ -156,7 +163,9 @@ services:
       - HA_WG_LOCAL_IP_V6=fd10:250::3/64
       - HA_WG_PRIVATE_KEY=${HA_HUB3_PRIV:-GNYDW0Vw8Tghzfx0K9ZOdb9jwhida8wU8Bpx9KUbybY=}
       - HA_WG_PSK=${HA_PSK:-hR6YiSFUdRI5pQMnv9zIAcptCDrnH+TvVAnOUvN2za8=}
-      - HA_SYNC_TOKEN=${HA_SYNC_TOKEN:-ReplaceWithStrongHASyncToken2026!}
+      - HA_SYNC_TOKEN=${HA_SYNC_TOKEN:-}
+      - TRUSTED_PROXY_CIDR=${TRUSTED_PROXY_CIDR:-}
+      - WEBHOOK_ALLOW_PRIVATE_NETS=${WEBHOOK_ALLOW_PRIVATE_NETS:-false}
       - HA_HEARTBEAT_INTERVAL=2
       - HA_FAILOVER_TIMEOUT=7
       - HA_AUTO_FAILBACK=true
@@ -183,7 +192,8 @@ services:
     image: wg-hub-spoke-pqc-spoke:latest
     container_name: spoke-berlin
     depends_on: [wg-hub]
-    cap_add: [NET_ADMIN, SYS_MODULE]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
     devices:
       - /dev/net/tun:/dev/net/tun
     sysctls:
@@ -226,7 +236,8 @@ services:
     image: wg-hub-spoke-pqc-spoke:latest
     container_name: spoke-munich
     depends_on: [wg-hub]
-    cap_add: [NET_ADMIN, SYS_MODULE]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
     devices:
       - /dev/net/tun:/dev/net/tun
     sysctls:

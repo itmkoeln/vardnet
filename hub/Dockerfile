@@ -53,13 +53,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && (apt-get install -y --no-install-recommends softether-vpnserver softether-vpncmd || true) \
     && curl -fsSL "https://raw.githubusercontent.com/zerotier/ZeroTierOne/main/doc/contact%40zerotier.com.gpg" \
        | gpg --dearmor -o /usr/share/keyrings/zerotierone-archive-keyring.gpg \
-    && echo "deb [signed-by=/usr/share/keyrings/zerotierone-archive-keyring.gpg] http://download.zerotier.com/debian/noble noble main" \
+    && echo "deb [signed-by=/usr/share/keyrings/zerotierone-archive-keyring.gpg] https://download.zerotier.com/debian/noble noble main" \
        > /etc/apt/sources.list.d/zerotier.list \
     && apt-get update \
     && (apt-get install -y --no-install-recommends zerotier-one || true) \
     && ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
     && curl -fsSL "https://github.com/juanfont/headscale/releases/download/v${HEADSCALE_VERSION}/headscale_${HEADSCALE_VERSION}_linux_${ARCH}" \
        -o /usr/local/bin/headscale \
+    && curl -fsSL "https://github.com/juanfont/headscale/releases/download/v${HEADSCALE_VERSION}/checksums.txt" \
+       -o /tmp/headscale_checksums.txt \
+    && EXPECTED_SHA="$(grep "headscale_${HEADSCALE_VERSION}_linux_${ARCH}\$" /tmp/headscale_checksums.txt | awk '{print $1}')" \
+    && [ -n "${EXPECTED_SHA}" ] && echo "${EXPECTED_SHA}  /usr/local/bin/headscale" | sha256sum -c - \
+    && rm -f /tmp/headscale_checksums.txt \
     && chmod +x /usr/local/bin/headscale \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /usr/local/ssl/bin /var/log/nginx /etc/nginx/certs /var/www/certbot \
