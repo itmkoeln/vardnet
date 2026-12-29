@@ -14,25 +14,26 @@ permissions:
 
 jobs:
   unit-tests:
-    name: Python Unit Tests
+    name: Node.js 24 Unit Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - name: Set up Node.js 24 LTS
+        uses: actions/setup-node@v4
         with:
-          python-version: "3.12"
+          node-version: "24"
 
-      - name: Compile modules, validate compose & run unit tests
+      - name: Syntax check, validate compose & run Node.js 24 unit tests
         run: |
-          python -m py_compile hub/app/*.py spoke/app/*.py
-          python -m unittest discover -s tests -v
+          node -v
+          for f in hub/app/*.mjs spoke/app/*.mjs tests/*.mjs; do node --check "$f"; done
+          node --test tests/test_hub_backend.mjs
           docker compose config -q
 
   docker-build:
-    name: Build ${{ matrix.component }} Image (Ubuntu 26.04)
+    name: Build ${{ matrix.component }} Image (Ubuntu 26.04 + Node.js 24)
     needs: unit-tests
     runs-on: ubuntu-latest
     strategy:

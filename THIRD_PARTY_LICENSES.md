@@ -30,38 +30,17 @@ The VardNet Docker images (`vardnet-hub`, `vardnet-spoke`) and Python runtime in
 | **tcpdump** | Network packet diagnostics inside containers | BSD-3-Clause | https://www.tcpdump.org/ |
 | **GNU gettext (`gettext-base` / `envsubst`)** | Nginx configuration template rendering at container startup | GPL-3.0-or-later / LGPL-2.1-or-later | https://www.gnu.org/software/gettext/ |
 | **ca-certificates** | System root CA trust store | MPL-2.0 / GPL-2.0-or-later | https://salsa.debian.org/debian/ca-certificates |
-| **Python 3** | Hub & Spoke backend runtime | PSF-2.0 | https://docs.python.org/3/license.html |
+| **Node.js 24 LTS** (`node:24-slim`) | Hub, Spoke & CLI backend runtime | MIT | https://github.com/nodejs/node/blob/main/LICENSE |
 
 ---
 
-## 2. Python Runtime Dependencies (Direct & Transitive)
+## 2. Node.js 24 Runtime Dependencies
 
-Audited directly from the built `ubuntu:26.04` virtual environment (`/opt/venv`):
+Audited directly from `hub/app/package.json` & `spoke/app/package.json` (native `node:*` built-ins + 1 direct MIT package):
 
 | Package | Role | License | Upstream / Repository |
 | :--- | :--- | :--- | :--- |
-| **FastAPI** | Hub & Spoke REST API framework (direct) | MIT | https://github.com/fastapi/fastapi |
-| **Uvicorn** | ASGI HTTP server (direct) | BSD-3-Clause | https://github.com/encode/uvicorn |
-| **Pydantic** | Request & config schema validation (direct) | MIT | https://github.com/pydantic/pydantic |
-| **ItsDangerous** | Signed `HttpOnly` session cookies (direct) | BSD-3-Clause | https://github.com/pallets/itsdangerous |
-| **HTTPX** | Async HA Hub state replication client (direct) | BSD-3-Clause | https://github.com/encode/httpx |
-| **Segno** | Pure-Python offline SVG QR code generation for Roaming Clients & TOTP-MFA (direct) | BSD-3-Clause | https://github.com/heuer/segno |
-| **cryptography** | AES-256-GCM authenticated encryption for encrypted backups (direct) | Apache-2.0 / BSD-3-Clause | https://github.com/pyca/cryptography |
-| **cffi** | Foreign Function Interface for Python calling OpenSSL (via cryptography) | MIT | https://github.com/python-cffi/cffi |
-| **pycparser** | C parser in Python (via cffi) | BSD-3-Clause | https://github.com/eliben/pycparser |
-| **Starlette** | ASGI foundation (via FastAPI) | BSD-3-Clause | https://github.com/encode/starlette |
-| **pydantic-core** | Rust-backed validation core (via Pydantic) | MIT | https://github.com/pydantic/pydantic-core |
-| **annotated-types** | Reusable constraint types (via Pydantic) | MIT | https://github.com/annotated-types/annotated-types |
-| **annotated-doc** | Documentation metadata typing (via FastAPI) | MIT | https://github.com/fastapi/annotated-doc |
-| **typing-extensions** | Typing backports (via FastAPI/Pydantic) | PSF-2.0 | https://github.com/python/typing_extensions |
-| **typing-inspection** | Runtime type introspection (via Pydantic) | MIT | https://github.com/pydantic/typing-inspection |
-| **AnyIO** | Async networking & concurrency (via Starlette/HTTPX) | MIT | https://github.com/agronholm/anyio |
-| **httpcore** | Low-level HTTP transport (via HTTPX) | BSD-3-Clause | https://github.com/encode/httpcore |
-| **h11** | Pure-Python HTTP/1.1 protocol (via Uvicorn/httpcore) | MIT | https://github.com/python-hyper/h11 |
-| **Click** | CLI interface (via Uvicorn) | BSD-3-Clause | https://github.com/pallets/click |
-| **Certifi** | Mozilla CA bundle for Python (via HTTPX) | MPL-2.0 | https://github.com/certifi/python-certifi |
-| **IDNA** | Internationalized Domain Names (via AnyIO/HTTPX) | BSD-3-Clause | https://github.com/kjd/idna |
-| **opentelemetry-api** | Telemetry API interfaces (transitive) | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-python |
+| **qrcode** | Pure-JS offline SVG QR code generation for Roaming Clients & TOTP-MFA | MIT | https://github.com/soldair/node-qrcode |
 
 ---
 

@@ -7,6 +7,16 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.12.0.0] — *"Luma Leono"* (2026-12-29)
+*Luminous Lion — Full Backend Port to Node.js 24 LTS (ESM, Native `node:crypto`, `node:http`, `node:test`) with 100% Feature Parity*
+
+### Changed
+- **Complete Node.js 24 LTS Port (Hub, Spoke, Emergency CLI & Tests):** Ported the entire VardNet Hub (`hub/app/*.mjs`), Spoke (`spoke/app/server.mjs`), Emergency CLI (`hub/app/cli.mjs` → `/usr/local/bin/vardnet-cli`), and unit test suite (`tests/test_hub_backend.mjs`) from Python/FastAPI to **Node.js 24 LTS ESM** using zero-bloat built-in APIs (`node:http`, `node:https`, `node:net`, `node:dgram`, `node:crypto` native AES-256-GCM & X25519, native `fetch`, `node:test`) plus `qrcode` (MIT) for offline SVG QR generation.
+- **Docker Images (`ubuntu:26.04` + `node:24-slim` multi-stage):** Removed Python/pip/venv completely from `hub/Dockerfile` and `spoke/Dockerfile`, embedding the official Multi-Arch (`amd64` + `arm64`) **Node.js 24 LTS** runtime directly on Ubuntu 26.04 LTS alongside OpenSSL 3.5.5 PQC and all Multi-Protocol VPN daemons.
+- **GitHub Actions CI:** Upgraded `.github/workflows/docker-build.yml` to `actions/setup-node@v4` (`node-version: "24"`) executing native `node --check` and `node --test tests/test_hub_backend.mjs`.
+
+---
+
 ## [2026.11.0.0] — *"Kuraĝa Kolibro"* (2026-12-29)
 *Brave Hummingbird — Periodic & On-Demand Speedtests between Hub ↔ Hub Nodes (`wg-ha`) and Hub ↔ Spoke Nodes (`wg0`)*
 

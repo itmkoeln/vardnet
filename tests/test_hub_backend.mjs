@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { runCli } from "../hub/app/cli.mjs";
+import { GatewayManager } from "../hub/app/gateway_manager.mjs";
+import { InstallAndEnvManager, HUB_EDITABLE_ENV_KEYS } from "../hub/app/install_env.mjs";
+import { classifyCidr } from "../hub/app/ip_utils.mjs";
+import { MultiProtocolManager } from "../hub/app/protocols_manager.mjs";
+import {
+  AuditLogManager,
+  buildOtpAuthUri,
+  computeKeyAgeDays,
+  consumeRecoveryCode,
+  decryptBackupBundle,
+  encryptBackupBundle,
+  formatWebhookPayload,
+  generateRecoveryCodes,
+  generateTotpSecret,
+  renderPrometheusMetrics,
+  totpCode,
+  verifyMetricsAccess,
+  verifyTotp,
+} from "../hub/app/security_ops.mjs";
+import { signSpeedtestRequest, verifySpeedtestSignature } from "../hub/app/speedtest_manager.mjs";
+import { SSOTokenManager, deriveSpokeSsoKey, hashPassword, verifyPassword } from "../hub/app/sso_manager.mjs";
+import { StateStore } from "../hub/app/storage.mjs";
+import { WireGuardManager, electSpokeFailoverWinners, generateKeypair, generatePsk } from "../hub/app/wg_manager.mjs";
+
+function withTmpDir(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-n24-"));
+  try {
+    return fn(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("1. CIDR classification for IPv4, IPv6 ULA & IPv6 GUA", () => {
+  assert.equal(classifyCidr("192.168.10.0/24"), "ipv4");
+  assert.equal(classifyCidr("fd00:10::/64"), "ipv6-ula");
+  assert.equal(classifyCidr("fc12:3456::/48"), "ipv6-ula");
+  assert.equal(classifyCidr("2001:db8:10::/64"), "ipv6-gua");
+  assert.equal(classifyCidr("2a01:4f8:1234::/48"), "ipv6-gua");
+});
+
+test("2. Dual-stack Spoke creation, overlap detection & config rendering", () => {
+  withTmpDir((dir) => {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    store.updateHub({ public_endpoint: "hub1.example.com", failover_endpoints: ["hub2.example.com", "hub3.example.com"] });
+    const s1 = store.createSpoke({ name: "berlin", lan_subnets: ["172.30.10.0/24", "fd00:10::/64", "2001:db8:10::/64"] });
+    assert.equal(s1.tunnel_ip_v4, "10.100.0.2");
+    assert.equal(s1.tunnel_ip_v6, "fd10:100::2");
+    assert.throws(() => store.createSpoke({ name: "dup-v4", lan_subnets: ["172.30.10.128/25"] }));
+    assert.throws(() => store.createSpoke({ name: "dup-ula", lan_subnets: ["fd00:10::/64"] }));
+    assert.throws(() => store.createSpoke({ name: "dup-gua", lan_subnets: ["2001:db8:10::/64"] }));
+
+    const s2 = store.createSpoke({ name: "munich", lan_subnets: ["172.30.20.0/24", "fd00:20::/64"] });
+    const wg = new WireGuardManager(path.join(dir, "wg"));
+    const hubConf = wg.renderHubConfig(store.snapshot());
+    assert.match(hubConf, /10\.100\.0\.1\/24, fd10:100::1\/64/);
+    assert.match(hubConf, /PresharedKey =/);
+    const spokeConf = wg.renderSpokeConfig(store.snapshot(), s1.id);
+    assert.match(spokeConf, /172\.30\.20\.0\/24/);
+    assert.match(spokeConf, /Failover Hub #1 Endpoint: hub2\.example\.com:51820/);
+    assert.ok(s2.id);
+  });
+});
+
+test("3. Spoke Failover A/B shared LAN election & manual switch", () => {
+  withTmpDir((dir) => {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    const a = store.createSpoke({ name: "ber-a", lan_subnets: ["172.30.10.0/24"], failover_group: "berlin-hq", failover_role: "A", failover_priority: 100 });
+    const b = store.createSpoke({ name: "ber-b", lan_subnets: ["172.30.10.0/24"], failover_group: "berlin-hq", failover_role: "B", failover_priority: 90 });
+    assert.equal(electSpokeFailoverWinners(store.snapshot(), new Set([a.id, b.id]))["berlin-hq"], a.id);
+    assert.equal(electSpokeFailoverWinners(store.snapshot(), new Set([b.id]))["berlin-hq"], b.id);
+    store.setSpokeFailoverPin("berlin-hq", b.id);
+    assert.equal(electSpokeFailoverWinners(store.snapshot(), new Set([a.id, b.id]))["berlin-hq"], b.id);
+  });
+});
+
+test("4. Roaming Clients Multi-Hub profiles, One-Time Share burn & GUA auto-sync", () => {
+  withTmpDir((dir) => {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    store.updateHub({ public_endpoint: "hub1.example.com", failover_endpoints: ["hub2.example.com", "hub3.example.com"] });
+    const sp = store.createSpoke({ name: "berlin", lan_subnets: ["172.30.10.0/24", "fd00:10::/64", "2001:db8:10::/64"] });
+    const cli = store.createRoamingClient({ name: "iphone-thomas", tunnel_mode: "split", dns: "172.30.10.53", expires_at: "2099-01-01T00:00:00Z" });
+    const wg = new WireGuardManager(path.join(dir, "wg"));
+    const cfgs = wg.renderRoamingClientConfigs(store.snapshot(), cli);
+    assert.equal(cfgs.profiles.length, 3);
+
+    const tok = store.createClientShareToken(cli.id);
+    assert.ok(store.consumeClientShareToken(tok.token));
+    assert.equal(store.consumeClientShareToken(tok.token), null);
+    assert.equal(store.getRoamingClient(cli.id).private_key, null);
+
+    const upd = store.updateSpokeGuaPrefix(sp.id, "2003:e5:9a44:200::/64");
+    assert.ok(upd.lan_subnets.includes("2003:e5:9a44:200::/64"));
+    assert.ok(!upd.lan_subnets.includes("2001:db8:10::/64"));
+  });
+});
+
+test("5. TOTP-MFA (RFC 6238), 8 Recovery Codes & Docker CLI emergency reset", () => {
+  withTmpDir((dir) => {
+    const stateFile = path.join(dir, "state.json");
+    const store = new StateStore(stateFile, generateKeypair, generatePsk);
+    const secret = generateTotpSecret();
+    assert.match(buildOtpAuthUri("admin", secret), /^otpauth:\/\/totp\//);
+    const now = 1798500000;
+    const code = totpCode(secret, now);
+    assert.equal(code.length, 6);
+    assert.equal(verifyTotp(secret, code, { forTime: now }), true);
+    assert.equal(verifyTotp(secret, code, { forTime: now + 30 }), true);
+
+    const { plain, hashed } = generateRecoveryCodes(8);
+    assert.equal(plain.length, 8);
+    store.confirmUserMfaEnrollment("admin", secret, hashed);
+    assert.equal(store.getUserByUsername("admin").mfa_enabled, true);
+
+    const r1 = consumeRecoveryCode(plain[0], store.getUserByUsername("admin").mfa_recovery_hashes);
+    assert.equal(r1.ok, true);
+    assert.equal(r1.remaining.length, 7);
+    assert.equal(consumeRecoveryCode(plain[0], r1.remaining).ok, false);
+
+    assert.equal(runCli(["--state-file", stateFile, "reset-mfa", "--user", "admin"]), 0);
+    const reloaded = new StateStore(stateFile, generateKeypair, generatePsk);
+    assert.equal(reloaded.getUserByUsername("admin").mfa_enabled, false);
+  });
+});
+
+test("6. Tamper-evident SHA-256 hash-chained Audit Log", () => {
+  withTmpDir((dir) => {
+    const lf = path.join(dir, "audit.jsonl");
+    const audit = new AuditLogManager(lf, "hub-1");
+    const e1 = audit.append({ actor: "admin", action: "AUTH_LOGIN_OK", target: "hub" });
+    const e2 = audit.append({ actor: "admin", action: "WG_KEY_ROTATED", target: "berlin", severity: "warn" });
+    assert.equal(e2.prev_hash, e1.entry_hash);
+    assert.equal(audit.verifyChain().valid, true);
+
+    fs.writeFileSync(lf, fs.readFileSync(lf, "utf8").replace("AUTH_LOGIN_OK", "TAMPERED"));
+    const bad = audit.verifyChain();
+    assert.equal(bad.valid, false);
+    assert.equal(bad.first_broken_seq, 1);
+  });
+});
+
+test("7. AES-256-GCM Encrypted Backups roundtrip & tamper rejection", () => {
+  const sample = { hub: { public_endpoint: "hub1.vpn.example.com", private_key: "TOP_SECRET_KEY" } };
+  assert.throws(() => encryptBackupBundle(sample, "short"));
+  const env = encryptBackupBundle(sample, "StrongPassphrase2026!Node24");
+  assert.equal(env.cipher, "AES-256-GCM");
+  assert.ok(!JSON.stringify(env).includes("TOP_SECRET_KEY"));
+
+  const dec = decryptBackupBundle(env, "StrongPassphrase2026!Node24");
+  assert.equal(dec.hub.private_key, "TOP_SECRET_KEY");
+  assert.throws(() => decryptBackupBundle(env, "WrongPassphrase2026!Node24"));
+
+  const ctBuf = Buffer.from(env.ciphertext_b64, "base64");
+  ctBuf[0] ^= 0xff;
+  assert.throws(() => decryptBackupBundle({ ...env, ciphertext_b64: ctBuf.toString("base64") }, "StrongPassphrase2026!Node24"));
+});
+
+test("8. Multi-Protocol engine, SoftEther AEAD ciphers/HA SSTP & Spoke AllowedIPs", () => {
+  withTmpDir((dir) => {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    store.updateHub({ public_endpoint: "hub1.example.com", failover_endpoints: ["hub2.example.com"] });
+    const sp = store.createSpoke({ name: "berlin", lan_subnets: ["172.30.10.0/24"] });
+    assert.throws(() => store.updateSoftether({ cipher: "RC4-MD5" }));
+    store.updateSoftether({ enabled: true, cipher: "TLS_AES_256_GCM_SHA384", ha_failover_mode: "active-active", enable_sstp: true });
+    const seUser = store.addSoftetherUser("alice", "Pass2026!");
+    for (const p of ["strongswan", "ocserv", "headscale", "nebula", "zerotier", "tinc"]) store.updateProtocol(p, { enabled: true });
+
+    const wg = new WireGuardManager(path.join(dir, "wg"));
+    const spokeConf = wg.renderSpokeConfig(store.snapshot(), sp.id);
+    for (const cidr of ["10.130.0.0/24", "10.135.0.0/24", "100.64.0.0/10", "10.140.0.0/24", "10.145.0.0/24"]) {
+      assert.ok(spokeConf.includes(cidr), `Missing ${cidr} in Spoke AllowedIPs`);
+    }
+
+    const gw = new GatewayManager(path.join(dir, "gw"));
+    const sstp = gw.renderSstpClientScript(store.snapshot(), seUser.username, "windows");
+    assert.match(sstp.content, /VardNet-SSTP-Failover-1/);
+
+    const pm = new MultiProtocolManager(path.join(dir, "proto"), path.join(dir, "logs"));
+    assert.match(pm.renderSwanctlConf(store.snapshot()), /vardnet-ikev2/);
+    assert.match(pm.renderOcservConf(store.snapshot()), /ipv4-network = 10\.135\.0\.0\/24/);
+    assert.match(pm.renderHeadscaleConf(store.snapshot()), /vardnet\.internal/);
+    assert.match(pm.renderNebulaHubConf(store.snapshot()), /am_lighthouse: true/);
+  });
+});
+
+test("9. SSO replay protection, One-Time Install Key, Speedtest HMAC & Prometheus metrics", () => {
+  withTmpDir((dir) => {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    const sso = new SSOTokenManager();
+    const key = store.getSso().signing_key;
+    const tok = sso.issueToken({ signingKey: key, username: "admin", role: "admin", issuer: "hub-1", audience: "hub-2" });
+    assert.equal(sso.verifyToken(tok, key, "hub-2", true).sub, "admin");
+    assert.throws(() => sso.verifyToken(tok, key, "hub-2", true)); // replay blocked
+    assert.ok(verifyPassword("secret", hashPassword("secret")));
+    assert.equal(deriveSpokeSsoKey(key, "sp1").length, 64);
+
+    process.env.VARDNET_INSTALL_KEY = "VARD-1111-2222-3333-4444";
+    const envMgr = new InstallAndEnvManager(path.join(dir, "env"), HUB_EDITABLE_ENV_KEYS, "hub");
+    assert.equal(envMgr.isSetupRequired(), true);
+    assert.equal(envMgr.verifyAndBurnInstallKey("VARD-1111-2222-3333-4444"), true);
+    assert.equal(envMgr.isSetupRequired(), false);
+    delete process.env.VARDNET_INSTALL_KEY;
+
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = signSpeedtestRequest("st-key", ts, "download:4");
+    assert.equal(verifySpeedtestSignature("st-key", ts, sig, "download:4").ok, true);
+    assert.equal(verifySpeedtestSignature("st-key", ts, sig, "download:8").ok, false);
+
+    const mon = store.getMonitoring();
+    assert.equal(verifyMetricsAccess(`Bearer ${mon.metrics_token}`, "10.100.0.5", mon.metrics_token, ["10.100.0.0/24"]).ok, true);
+    assert.equal(verifyMetricsAccess(`Bearer ${mon.metrics_token}`, "198.51.100.9", mon.metrics_token, ["10.100.0.0/24"]).ok, false);
+
+    const prom = renderPrometheusMetrics({
+      snap: store.snapshot(),
+      haStatus: { node_id: "hub-1", is_active: true, has_quorum: true, cluster_size: 3, reachable_nodes: 3 },
+      telemetry: {},
+      auditHealth: { valid: true, total_entries: 2 },
+      speedtests: [{ target_type: "hub", target_id: "hub-2", target_name: "hub-2", download_mbps: 910.5, upload_mbps: 880.1, rtt_ms: 1.5, jitter_ms: 0.2, ok: true }],
+    });
+    assert.match(prom, /runtime="nodejs24"/);
+    assert.match(prom, /vardnet_speedtest_download_mbps.*910\.5/);
+    for (const prov of ["discord", "slack", "telegram", "gotify", "generic"]) {
+      const f = formatWebhookPayload({ provider: prov, url: "https://hooks.example.com/x", bot_token: "t", chat_id: "1" }, { eventType: "test", title: "T", message: "M" });
+      assert.ok(f.url.startsWith("https://"));
+    }
+    assert.ok(computeKeyAgeDays("2020-01-01T00:00:00Z") > 90);
+  });
+});

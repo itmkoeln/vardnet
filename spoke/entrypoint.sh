@@ -61,8 +61,5 @@ nginx -t
 nginx
 echo "[wg-spoke] Nginx PQC Web UI listening on [::]:8444"
 
-exec /opt/venv/bin/uvicorn main:app \
-    --app-dir /app \
-    --host 127.0.0.1 \
-    --port 8001 \
-    --log-level info
+echo "[wg-spoke] Runtime: Node.js $(/usr/local/bin/node -v)"
+exec /usr/local/bin/node /app/server.mjs

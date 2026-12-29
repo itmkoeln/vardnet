@@ -72,9 +72,6 @@ nginx -t
 nginx
 echo "[wg-hub] Nginx PQC reverse proxy listening on [::]:8443"
 
-# 5. Start FastAPI Hub Orchestrator (starts wg0, wg-ha failover mesh, and Web UI)
-exec /opt/venv/bin/uvicorn main:app \
-    --app-dir /app \
-    --host 0.0.0.0 \
-    --port 8000 \
-    --log-level info
+# 5. Start Node.js 24 LTS Hub Orchestrator (starts wg0, wg-ha failover mesh, Multi-Protocol & Web UI)
+echo "[wg-hub] Runtime: Node.js $(/usr/local/bin/node -v)"
+exec /usr/local/bin/node /app/server.mjs

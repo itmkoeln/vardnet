@@ -1,6 +1,6 @@
 # Vard网 (VardNet) — The Quantum-Safe Mesh Beacon
 
-> **Vard网 (VardNet)** *(Norwegian `varde` = guiding beacon + `网` = network)* — Release **2026.11.0.0 *"Kuraĝa Kolibro"***
+> **Vard网 (VardNet)** *(Norwegian `varde` = guiding beacon + `网` = network)* — Release **2026.12.0.0 *"Luma Leono"*** (Node.js 24 LTS)
 > **Self-healing, post-quantum WireGuard Dual-Stack Mesh** — built to link branch offices, homelabs, and datacenters with zero-trust speed and always-on resilience.
 >
 > Docker-based **WireGuard Dual-Stack Hub-and-Spoke** VPN platform for **IPv4 + IPv6 (ULA & GUA) LAN-to-LAN routing** on **Ubuntu 26.04 LTS**, featuring **Active/Active N-Node Hub HA (`wg-ha`)**, **Optional Direct Spoke-to-Spoke Links (`wg-direct`) with automatic Hub Failover**, **OpenVPN & SoftEther Cross-Protocol Gateways (Hub & Spokes)**, **Hub-to-Hub & Spoke SSO with RBAC**, **3D Rack & 2D Radar Telemetry Console**, **In-App Router Runbook** (Ubiquiti UDM Pro, OPNsense, FRITZ!Box, pfSense), and **Post-Quantum TLS 1.3** powered by Ubuntu 26.04's native OpenSSL 3.5.5 (**ML-KEM-1024**, **ML-KEM-768**, **ECDSA P-384**, and **ML-DSA-87**).

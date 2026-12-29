@@ -1,0 +1,878 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { GatewayManager } from "./gateway_manager.mjs";
+import { HAManager } from "./ha_manager.mjs";
+import { HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager } from "./install_env.mjs";
+import { classifyCidr } from "./ip_utils.mjs";
+import { applyPqcSettings, getCurrentPqcConfig, installCustomCert, issueCertbotCert } from "./pqc_manager.mjs";
+import { ALL_PROTOCOLS, MultiProtocolManager } from "./protocols_manager.mjs";
+import {
+  AuditLogManager,
+  buildOtpAuthUri,
+  computeKeyAgeDays,
+  consumeRecoveryCode,
+  decryptBackupBundle,
+  encryptBackupBundle,
+  generateRecoveryCodes,
+  generateTotpSecret,
+  renderPrometheusMetrics,
+  sendWebhookAlert,
+  verifyMetricsAccess,
+  verifyTotp,
+} from "./security_ops.mjs";
+import { SpeedtestManager, verifySpeedtestSignature } from "./speedtest_manager.mjs";
+import {
+  SSOTokenManager,
+  deriveSpokeSsoKey,
+  hashPassword,
+  safeEqual,
+  signSessionCookie,
+  verifyPassword,
+  verifySessionCookie,
+} from "./sso_manager.mjs";
+import { StateStore } from "./storage.mjs";
+import { HubTCPObfuscationServer } from "./tcp_relay.mjs";
+import {
+  WireGuardManager,
+  electSpokeFailoverWinners,
+  generateKeypair,
+  generatePsk,
+  isClientExpired,
+  spokesCanCommunicate,
+} from "./wg_manager.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const STATIC_DIR = path.join(__dirname, "static");
+const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
+const DATA_DIR = path.dirname(DATA_PATH);
+const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
+export const CURRENT_VERSION = "2026.12.0.0";
+
+const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
+let ADMIN_USER = process.env.ADMIN_USER || "admin";
+let ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "ChangeMePQC2026!";
+const SESSION_SECRET =
+  process.env.SESSION_SECRET ||
+  crypto.createHash("sha256").update(`${ADMIN_PASSWORD}:wg-pqc-hub`).digest("hex");
+const SESSION_COOKIE = "wg_pqc_session";
+const SESSION_MAX_AGE = 60 * 60 * 12;
+
+const store = new StateStore(DATA_PATH, generateKeypair, generatePsk);
+const wgMgr = new WireGuardManager(WG_CONFIG_DIR);
+const gwMgr = new GatewayManager(path.join(DATA_DIR, "gateways"));
+const protoMgr = new MultiProtocolManager(path.join(DATA_DIR, "protocols"), path.join(DATA_DIR, "logs"));
+const ssoMgr = new SSOTokenManager();
+const tcpRelay = new HubTCPObfuscationServer();
+const auditMgr = new AuditLogManager(path.join(DATA_DIR, "audit.jsonl"), process.env.HA_NODE_ID || "hub-1");
+
+let QRCode = null;
+try {
+  QRCode = (await import("qrcode")).default;
+} catch {
+  QRCode = null;
+}
+
+async function makeQrSvg(text) {
+  if (!QRCode) return "";
+  try {
+    return await QRCode.toString(text, { type: "svg", margin: 2, color: { dark: "#0b1220", light: "#ffffff" } });
+  } catch {
+    return "";
+  }
+}
+
+function getLocalOnlineSpokes() {
+  const hub = store.getHub();
+  const tel = wgMgr.getPeerTelemetry(hub.interface);
+  const out = {};
+  for (const s of store.listSpokes()) {
+    const t = tel[s.public_key];
+    if (t && t.status === "online" && t.latest_handshake > 0) out[s.id] = t.latest_handshake;
+  }
+  return out;
+}
+
+function onlineSpokeIdsClusterwide() {
+  const online = new Set(Object.keys(getLocalOnlineSpokes()));
+  for (const sid of Object.keys(haMgr.getRemoteSpokeTransitMap())) online.add(sid);
+  return online;
+}
+
+function syncWireguard(activate = null) {
+  const snap = store.snapshot();
+  const [prevV4, prevV6] = store.getManagedRoutes();
+  const shouldActivate = activate === null ? haMgr.isActive : activate;
+  const transitMap = haMgr.getRemoteSpokeTransitMap();
+  const winners = electSpokeFailoverWinners(snap, onlineSpokeIdsClusterwide());
+  const [actV4, actV6] = wgMgr.applyState(snap, prevV4, prevV6, {
+    activateInterface: shouldActivate,
+    remoteTransitMap: transitMap,
+    activeFailoverWinners: winners,
+  });
+  store.setManagedRoutes(actV4, actV6);
+  gwMgr.applyGateways(snap, shouldActivate);
+  protoMgr.applyAll(snap, shouldActivate);
+}
+
+function fireWebhooksBg(eventType, title, message, severity = "info", metadata = {}) {
+  const mon = store.getMonitoring();
+  const hooks = (mon.webhooks || []).filter((h) => h.enabled !== false && (h.events || []).includes(eventType));
+  for (const h of hooks) {
+    sendWebhookAlert(h, { eventType, title, message, severity, nodeId: haMgr.nodeId, metadata }).catch(() => {});
+  }
+}
+
+function auditEvent({ actor, action, target = "", severity = "info", detail = {}, alertEvent = null, alertTitle = null }) {
+  const entry = auditMgr.append({ actor, action, target, severity, detail });
+  if (alertEvent) {
+    fireWebhooksBg(alertEvent, alertTitle || action, target ? `${actor} -> ${action} (${target})` : `${actor} -> ${action}`, severity, detail);
+  }
+  return entry;
+}
+
+const haMgr = new HAManager({
+  getStateFn: () => store.snapshot(),
+  applySyncFn: (inc) => { if (store.replaceFromSync(inc)) syncWireguard(); },
+  onRoleChangeFn: (active) => {
+    syncWireguard(active);
+    auditEvent({ actor: "ha-manager", action: "HA_ROLE_CHANGED", target: haMgr.nodeId, severity: "warn", detail: { is_active: active }, alertEvent: "failover", alertTitle: `Hub ${haMgr.nodeId} -> ${active ? "ACTIVE" : "STANDBY"}` });
+  },
+  getOnlineSpokesFn: getLocalOnlineSpokes,
+  onTransitChangeFn: () => syncWireguard(),
+});
+
+const speedtestMgr = new SpeedtestManager({
+  historyPath: path.join(DATA_DIR, "speedtests.jsonl"),
+  getStateFn: () => store.snapshot(),
+  getHaStatusFn: () => haMgr.status(),
+  nodeId: haMgr.nodeId,
+});
+
+function parseCookies(req) {
+  const hdr = req.headers.cookie || "";
+  const out = {};
+  for (const part of hdr.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+  }
+  return out;
+}
+
+function setSessionCookie(res, user, role) {
+  const tok = signSessionCookie(SESSION_SECRET, { user, role });
+  res.setHeader("Set-Cookie", `${SESSION_COOKIE}=${encodeURIComponent(tok)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_MAX_AGE}`);
+}
+
+function getSession(req) {
+  const tok = parseCookies(req)[SESSION_COOKIE];
+  if (!tok) return null;
+  try {
+    const d = verifySessionCookie(SESSION_SECRET, tok, SESSION_MAX_AGE);
+    return { user: String(d.user || ADMIN_USER), role: String(d.role || "admin") };
+  } catch {
+    return null;
+  }
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  return raw ? JSON.parse(raw) : {};
+}
+
+function sendJson(res, status, obj) {
+  const body = Buffer.from(JSON.stringify(obj), "utf8");
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Content-Length": String(body.length) });
+  res.end(body);
+}
+
+function sendText(res, status, text, contentType = "text/plain; charset=utf-8", filename = null) {
+  const body = Buffer.from(String(text), "utf8");
+  const hdrs = { "Content-Type": contentType, "Content-Length": String(body.length) };
+  if (filename) hdrs["Content-Disposition"] = `attachment; filename="${filename}"`;
+  res.writeHead(status, hdrs);
+  res.end(body);
+}
+
+function sanitizedSso() {
+  const sso = store.getSso();
+  return {
+    enabled: sso.enabled !== false,
+    allow_hub_sso: sso.allow_hub_sso !== false,
+    allow_spoke_sso: sso.allow_spoke_sso !== false,
+    token_ttl_sec: sso.token_ttl_sec || 60,
+    key_fingerprint: crypto.createHash("sha256").update(sso.signing_key || "").digest("hex").slice(0, 12),
+    hub_webui_urls: sso.hub_webui_urls || {},
+    users: (sso.users || []).map((u) => ({
+      id: u.id,
+      username: u.username,
+      role: u.role,
+      enabled: u.enabled !== false,
+      mfa_enabled: Boolean(u.mfa_enabled),
+      recovery_codes_remaining: (u.mfa_recovery_hashes || []).length,
+      created_at: u.created_at,
+    })),
+  };
+}
+
+function sanitizedMonitoring(isAdmin) {
+  const mon = store.getMonitoring();
+  const tok = String(mon.metrics_token || "");
+  return {
+    metrics_enabled: mon.metrics_enabled !== false,
+    metrics_token: isAdmin ? tok : tok.length > 10 ? `${tok.slice(0, 6)}...${tok.slice(-4)}` : "***",
+    metrics_allowlist: mon.metrics_allowlist || [],
+    key_rotation_reminder_days: Number(mon.key_rotation_reminder_days ?? 90),
+    webhooks: (mon.webhooks || []).map((h) => ({
+      id: h.id, name: h.name, provider: h.provider, url: h.url || "", chat_id: h.chat_id || "",
+      has_secret: Boolean(h.bot_token || h.app_token), events: h.events || [], enabled: h.enabled !== false, created_at: h.created_at,
+    })),
+  };
+}
+
+function pushConfigToSpoke(spokeId, bundleOverride = null, applyDelayMs = 0) {
+  const snap = store.snapshot();
+  const spoke = snap.spokes.find((s) => s.id === spokeId);
+  if (!spoke) return Promise.resolve({ spoke_id: spokeId, ok: false, error: "Spoke not found" });
+  const signingKey = snap.sso?.signing_key || "";
+  if (!signingKey) return Promise.resolve({ spoke_id: spokeId, ok: false, error: "Signing key missing" });
+  const spokeKey = deriveSpokeSsoKey(signingKey, spoke.id);
+  const bundle = bundleOverride ? { ...bundleOverride } : wgMgr.renderSpokeBundle(snap, spoke.id);
+  if (applyDelayMs > 0) bundle.apply_delay_ms = applyDelayMs;
+  const bodyBytes = Buffer.from(JSON.stringify(bundle), "utf8");
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = crypto.createHmac("sha256", spokeKey).update(Buffer.concat([Buffer.from(`${ts}.`), bodyBytes])).digest("hex");
+  return new Promise((resolve) => {
+    const req = https.request(
+      {
+        hostname: spoke.tunnel_ip_v4,
+        port: 8444,
+        path: "/api/internal/config-push",
+        method: "POST",
+        rejectUnauthorized: false,
+        timeout: 4000,
+        headers: { "Content-Type": "application/json", "Content-Length": String(bodyBytes.length), "X-VardNet-Timestamp": ts, "X-VardNet-Signature": sig },
+      },
+      (res) => {
+        let txt = "";
+        res.on("data", (c) => (txt += c.toString("utf8")));
+        res.on("end", () => resolve({ spoke_id: spokeId, spoke_name: spoke.name, ok: res.statusCode === 200, error: res.statusCode === 200 ? null : `HTTP ${res.statusCode}: ${txt.slice(0, 120)}` }));
+      }
+    );
+    req.on("error", (err) => resolve({ spoke_id: spokeId, spoke_name: spoke.name, ok: false, error: String(err.message || err) }));
+    req.write(bodyBytes);
+    req.end();
+  });
+}
+
+function serveStatic(res, filePath) {
+  if (!fs.existsSync(filePath)) return sendText(res, 404, "Not found");
+  const ext = path.extname(filePath);
+  const types = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png" };
+  const buf = fs.readFileSync(filePath);
+  res.writeHead(200, { "Content-Type": types[ext] || "application/octet-stream", "Content-Length": String(buf.length) });
+  res.end(buf);
+}
+
+async function handleRequest(req, res) {
+  const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  const p = url.pathname;
+  const m = req.method || "GET";
+
+  try {
+    // Public endpoints
+    if (m === "GET" && p === "/healthz") {
+      return sendJson(res, 200, { ok: true, app: "vardnet-hub", runtime: `node-${process.version}`, version: CURRENT_VERSION, node_id: haMgr.nodeId, active: haMgr.isActive, has_quorum: haMgr.canWrite(), setup_required: envMgr.isSetupRequired() });
+    }
+    if (m === "GET" && p === "/") return serveStatic(res, path.join(STATIC_DIR, "index.html"));
+    if (m === "GET" && p.startsWith("/static/")) {
+      const rel = path.normalize(p.slice(8)).replace(/^(\.\.[/\\])+/, "");
+      return serveStatic(res, path.join(STATIC_DIR, rel));
+    }
+
+    // Prometheus /metrics (Bearer token + optional IP allowlist)
+    if (m === "GET" && p === "/metrics") {
+      const mon = store.getMonitoring();
+      if (mon.metrics_enabled === false) return sendJson(res, 404, { detail: "Prometheus metrics disabled." });
+      const clientIp = req.headers["x-real-ip"] || req.headers["x-forwarded-for"] || req.socket.remoteAddress || "";
+      const v = verifyMetricsAccess(req.headers.authorization, clientIp, mon.metrics_token, mon.metrics_allowlist);
+      if (!v.ok) return sendJson(res, 403, { detail: v.reason });
+      const snap = store.snapshot();
+      const body = renderPrometheusMetrics({
+        snap,
+        haStatus: haMgr.status(),
+        telemetry: wgMgr.getPeerTelemetry(snap.hub.interface),
+        auditHealth: auditMgr.verifyChain(),
+        speedtests: Object.values(speedtestMgr.latestByTarget()),
+        version: CURRENT_VERSION,
+      });
+      return sendText(res, 200, body, "text/plain; version=0.0.4; charset=utf-8");
+    }
+
+    // Internal HA sync & Speedtest endpoints
+    if (m === "POST" && p === "/api/ha/sync") {
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, haMgr.handleIncomingSync(body, req.headers["x-ha-token"] || ""));
+    }
+    if (p.startsWith("/api/internal/speedtest/")) {
+      const ts = req.headers["x-vardnet-timestamp"] || "";
+      const sig = req.headers["x-vardnet-signature"] || "";
+      const key = store.getSso().signing_key || "";
+      if (m === "GET" && p === "/api/internal/speedtest/ping") {
+        const v = verifySpeedtestSignature(key, ts, sig, "ping");
+        if (!v.ok) return sendJson(res, 403, { detail: v.reason });
+        return sendJson(res, 200, { pong: true, node_id: haMgr.nodeId, ts: Date.now() / 1000 });
+      }
+      if (m === "GET" && p === "/api/internal/speedtest/download") {
+        const mb = Math.max(1, Math.min(Number(url.searchParams.get("size_mb") || 4), 32));
+        const v = verifySpeedtestSignature(key, ts, sig, `download:${mb}`);
+        if (!v.ok) return sendJson(res, 403, { detail: v.reason });
+        const total = mb * 1024 * 1024;
+        res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": String(total) });
+        const chunk = Buffer.alloc(65536, 0xa5);
+        for (let i = 0; i < mb * 16; i++) res.write(chunk);
+        return res.end();
+      }
+      if (m === "POST" && p === "/api/internal/speedtest/upload") {
+        const v = verifySpeedtestSignature(key, ts, sig, "upload");
+        if (!v.ok) return sendJson(res, 403, { detail: v.reason });
+        const t0 = performance.now();
+        let total = 0;
+        for await (const c of req) total += c.length;
+        return sendJson(res, 200, { ok: true, received_bytes: total, elapsed_ms: Math.round((performance.now() - t0) * 100) / 100 });
+      }
+    }
+
+    // One-Time Client Share Link (unauthenticated, burns private key on first open)
+    const shareMatch = p.match(/^\/api\/share\/client\/([^/]+)$/);
+    if (m === "GET" && shareMatch) {
+      const cli = store.consumeClientShareToken(shareMatch[1]);
+      if (!cli) return sendJson(res, 404, { detail: "Share link expired or already consumed." });
+      const cfgs = wgMgr.renderRoamingClientConfigs(store.snapshot(), cli);
+      return sendText(res, 200, cfgs.profiles[0].wg_conf, "text/plain; charset=utf-8", `${cli.name}.conf`);
+    }
+
+    // Auth & Setup
+    if (m === "GET" && p === "/api/auth/me") {
+      const pqc = getCurrentPqcConfig();
+      const tls = { protocol: req.headers["x-tls-protocol"] || "direct", cipher: req.headers["x-tls-cipher"] || "", kem_group: req.headers["x-tls-curve"] || "", pqc_mode: pqc.mode, cert_algo: pqc.cert_algo, configured_groups: pqc.configured_groups };
+      const sess = getSession(req);
+      return sendJson(res, 200, { authenticated: Boolean(sess), setup_required: envMgr.isSetupRequired(), user: sess?.user || null, role: sess?.role || null, tls });
+    }
+    if (m === "POST" && p === "/api/setup/complete") {
+      const body = await readJsonBody(req);
+      envMgr.verifyAndBurnInstallKey(body.install_key);
+      ADMIN_USER = String(body.username || "admin").trim();
+      ADMIN_PASSWORD = String(body.password || "");
+      envMgr.updateEnvValues({ ADMIN_USER, ADMIN_PASSWORD });
+      const snap = store.snapshot();
+      const existing = snap.sso.users.find((u) => u.username === ADMIN_USER);
+      if (existing) existing.password_hash = hashPassword(ADMIN_PASSWORD);
+      else snap.sso.users.push({ id: "usr-admin", username: ADMIN_USER, role: "admin", password_hash: hashPassword(ADMIN_PASSWORD), enabled: true, mfa_enabled: false, mfa_recovery_hashes: [], created_at: new Date().toISOString() });
+      store.replaceFromSync({ ...snap, revision: snap.revision + 1 });
+      if (body.public_endpoint || body.base_domain) store.updateHub({ public_endpoint: body.public_endpoint || undefined, base_domain: body.base_domain || undefined });
+      if (body.client_isolation !== undefined) store.updateRoamingDefaults({ client_isolation: Boolean(body.client_isolation) });
+      setSessionCookie(res, ADMIN_USER, "admin");
+      return sendJson(res, 200, { ok: true, user: ADMIN_USER, role: "admin" });
+    }
+    if (m === "POST" && p === "/api/auth/login") {
+      const body = await readJsonBody(req);
+      const sso = store.getSso();
+      let matched = (sso.users || []).find((u) => u.enabled !== false && safeEqual(body.username, u.username) && verifyPassword(body.password, u.password_hash));
+      if (!matched && safeEqual(body.username, ADMIN_USER) && safeEqual(body.password, ADMIN_PASSWORD)) {
+        matched = { username: ADMIN_USER, role: "admin", mfa_enabled: false };
+      }
+      if (!matched) {
+        auditEvent({ actor: body.username || "unknown", action: "AUTH_LOGIN_FAILED", target: "hub-webui", severity: "warn", alertEvent: "auth", alertTitle: "Failed Hub Login" });
+        return sendJson(res, 401, { detail: "Invalid credentials." });
+      }
+      if (matched.mfa_enabled && matched.mfa_secret) {
+        const totp = String(body.totp_code || "").trim();
+        const rec = String(body.recovery_code || "").trim();
+        if (!totp && !rec) return sendJson(res, 200, { ok: false, mfa_required: true, user: matched.username });
+        let ok = false;
+        if (totp && verifyTotp(matched.mfa_secret, totp)) ok = true;
+        else if (rec) {
+          const r = consumeRecoveryCode(rec, matched.mfa_recovery_hashes || []);
+          if (r.ok) { ok = true; store.updateUserRecoveryHashes(matched.username, r.remaining); }
+        }
+        if (!ok) {
+          auditEvent({ actor: matched.username, action: "AUTH_MFA_FAILED", target: matched.username, severity: "warn", alertEvent: "auth", alertTitle: "Failed MFA Challenge" });
+          return sendJson(res, 401, { detail: "Invalid TOTP or Recovery Code." });
+        }
+      }
+      auditEvent({ actor: matched.username, action: "AUTH_LOGIN_OK", target: "hub-webui" });
+      setSessionCookie(res, matched.username, matched.role || "admin");
+      return sendJson(res, 200, { ok: true, mfa_required: false, user: matched.username, role: matched.role || "admin" });
+    }
+    if (m === "POST" && p === "/api/auth/logout") {
+      res.setHeader("Set-Cookie", `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0`);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (m === "GET" && p === "/api/auth/sso/callback") {
+      const tok = url.searchParams.get("token") || "";
+      const payload = ssoMgr.verifyToken(tok, store.getSso().signing_key, haMgr.nodeId, true);
+      setSessionCookie(res, payload.sub, payload.role || "admin");
+      res.writeHead(302, { Location: "/" });
+      return res.end();
+    }
+
+    // All remaining /api/* routes require valid session
+    const session = getSession(req);
+    if (!session) return sendJson(res, 401, { detail: "Not authenticated." });
+    const isAdmin = session.role === "admin";
+    const isOp = isAdmin || session.role === "operator";
+    const requireOp = () => { if (!isOp) throw Object.assign(new Error("Operator role required."), { status: 403 }); };
+    const requireAdmin = () => { if (!isAdmin) throw Object.assign(new Error("Admin role required."), { status: 403 }); };
+    const requireQuorum = () => { if (!haMgr.canWrite()) throw Object.assign(new Error("Cluster quorum lost (read-only fenced)."), { status: 503 }); };
+
+    // Status & Diagnostics
+    if (m === "GET" && p === "/api/status") {
+      const snap = store.snapshot();
+      const hub = { ...snap.hub }; delete hub.private_key;
+      const tel = wgMgr.getPeerTelemetry(hub.interface);
+      const spokes = snap.spokes || [];
+      const mon = snap.monitoring || {};
+      const remDays = Number(mon.key_rotation_reminder_days ?? 90);
+      const allLan = spokes.flatMap((s) => s.lan_subnets || []);
+      return sendJson(res, 200, {
+        hub: { ...hub, version: CURRENT_VERSION, runtime: `node-${process.version}` },
+        wireguard: {
+          live_mode: wgMgr.liveMode,
+          interface_active: wgMgr.interfaceActive,
+          last_error: wgMgr.lastError,
+          spokes_total: spokes.length,
+          spokes_enabled: spokes.filter((s) => s.enabled).length,
+          spokes_online: spokes.filter((s) => tel[s.public_key]?.status === "online").length,
+          routed_lan_subnets: allLan.length,
+          routed_v4: allLan.filter((c) => classifyCidr(c) === "ipv4").length,
+          routed_v6_ula: allLan.filter((c) => classifyCidr(c) === "ipv6-ula").length,
+          routed_v6_gua: allLan.filter((c) => classifyCidr(c) === "ipv6-gua").length,
+        },
+        ha: haMgr.status(),
+        gateways: gwMgr.status(snap),
+        obfs: tcpRelay.status(),
+        sso: sanitizedSso(),
+        security: {
+          audit: auditMgr.verifyChain(),
+          key_rotation_reminder_days: remDays,
+          overdue_key_rotations: remDays > 0 ? spokes.filter((s) => computeKeyAgeDays(s.keys_rotated_at || s.created_at) >= remDays).length : 0,
+          webhooks_enabled: (mon.webhooks || []).filter((h) => h.enabled !== false).length,
+          metrics_enabled: mon.metrics_enabled !== false,
+        },
+        pqc: { ...getCurrentPqcConfig(), negotiated_protocol: req.headers["x-tls-protocol"] || "direct", negotiated_cipher: req.headers["x-tls-cipher"] || "", negotiated_kem: req.headers["x-tls-curve"] || "" },
+      });
+    }
+    if (m === "GET" && p === "/api/diagnostics") return sendJson(res, 200, wgMgr.diagnostics(store.getHub().interface));
+    if (m === "GET" && p === "/api/update-check") {
+      return sendJson(res, 200, { current_version: CURRENT_VERSION, latest_version: CURRENT_VERSION, update_available: false, release_url: "https://github.com/itmkoeln/vardnet/releases" });
+    }
+    if (m === "GET" && p === "/api/env") return sendJson(res, 200, { items: envMgr.listEnvView() });
+    if (m === "PUT" && p === "/api/env") { requireAdmin(); const b = await readJsonBody(req); const applied = envMgr.updateEnvValues(b.values || {}); return sendJson(res, 200, { ok: true, applied_keys: Object.keys(applied), items: envMgr.listEnvView() }); }
+
+    // Hub & PQC & Obfs & HA
+    if (m === "PUT" && p === "/api/hub") { requireOp(); requireQuorum(); const h = store.updateHub(await readJsonBody(req)); syncWireguard(); delete h.private_key; return sendJson(res, 200, h); }
+    if (m === "PUT" && p === "/api/pqc") { requireAdmin(); const b = await readJsonBody(req); return sendJson(res, 200, applyPqcSettings({ mode: b.mode, certAlgo: b.cert_algo })); }
+    if (m === "POST" && p === "/api/pqc/cert-upload") { requireAdmin(); const b = await readJsonBody(req); return sendJson(res, 200, installCustomCert(b.cert_pem, b.key_pem, b.ca_chain_pem)); }
+    if (m === "POST" && p === "/api/pqc/certbot") { requireAdmin(); const b = await readJsonBody(req); return sendJson(res, 200, issueCertbotCert(b.domain, b.email, Boolean(b.staging))); }
+    if (m === "GET" && p === "/api/npm/config") {
+      const hub = store.getHub();
+      const bd = hub.base_domain || "vpn.example.com";
+      return sendJson(res, 200, { base_domain: bd, hub_fqdn: `${haMgr.nodeId}.${bd}`, certbot_enabled: true, acme_webroot: "/var/www/certbot", proxy_hosts: [{ fqdn: `${haMgr.nodeId}.${bd}`, target: "wg-hub:8443", scheme: "https" }] });
+    }
+    if (m === "GET" && p === "/api/obfs") return sendJson(res, 200, tcpRelay.status());
+    if (m === "PUT" && p === "/api/obfs") { requireOp(); const b = await readJsonBody(req); return sendJson(res, 200, await tcpRelay.apply({ enabled: b.enabled, port: b.port, secret: b.secret, wgPort: store.getHub().listen_port })); }
+    if (m === "GET" && p === "/api/ha/status") return sendJson(res, 200, haMgr.status());
+    if (m === "POST" && p === "/api/ha/promote") { requireAdmin(); return sendJson(res, 200, haMgr.promote()); }
+    if (m === "POST" && p === "/api/ha/demote") { requireAdmin(); return sendJson(res, 200, haMgr.demote()); }
+
+    // Spokes CRUD, Push, Config, Key Rotation, Failover A/B, Routing Overview
+    if (m === "GET" && p === "/api/spokes") {
+      const snap = store.snapshot();
+      const tel = wgMgr.getPeerTelemetry(snap.hub.interface);
+      return sendJson(res, 200, snap.spokes.map((s) => ({
+        ...s,
+        private_key: undefined,
+        subnet_tags: (s.lan_subnets || []).map((c) => ({ cidr: c, kind: classifyCidr(c) })),
+        telemetry: tel[s.public_key] || { status: "offline", rx_bytes: 0, tx_bytes: 0, metric: 999, quality: 0, tier: "OFFLINE" },
+      })));
+    }
+    if (m === "POST" && p === "/api/spokes") { requireOp(); requireQuorum(); const sp = store.createSpoke(await readJsonBody(req)); syncWireguard(); return sendJson(res, 201, sp); }
+    const spMatch = p.match(/^\/api\/spokes\/([^/]+)$/);
+    if (m === "PUT" && spMatch) { requireOp(); requireQuorum(); const sp = store.updateSpoke(spMatch[1], await readJsonBody(req)); syncWireguard(); return sendJson(res, 200, sp); }
+    if (m === "DELETE" && spMatch) { requireOp(); requireQuorum(); if (!store.deleteSpoke(spMatch[1])) return sendJson(res, 404, { detail: "Spoke not found." }); syncWireguard(); return sendJson(res, 200, { ok: true }); }
+    const spCfgMatch = p.match(/^\/api\/spokes\/([^/]+)\/(config|download)$/);
+    if (m === "GET" && spCfgMatch) {
+      const snap = store.snapshot();
+      if (spCfgMatch[2] === "download") return sendText(res, 200, wgMgr.renderSpokeConfig(snap, spCfgMatch[1]), "text/plain; charset=utf-8", `wg0-${spCfgMatch[1]}.conf`);
+      return sendJson(res, 200, wgMgr.renderSpokeBundle(snap, spCfgMatch[1]));
+    }
+    const spPushMatch = p.match(/^\/api\/spokes\/([^/]+)\/push-config$/);
+    if (m === "POST" && spPushMatch) { requireOp(); return sendJson(res, 200, await pushConfigToSpoke(spPushMatch[1])); }
+    if (m === "POST" && p === "/api/spokes/push-config") {
+      requireOp();
+      const results = await Promise.all(store.listSpokes().filter((s) => s.enabled).map((s) => pushConfigToSpoke(s.id)));
+      return sendJson(res, 200, { ok: true, results });
+    }
+    if (m === "GET" && p === "/api/keys/status") {
+      const snap = store.snapshot();
+      const rem = Number(store.getMonitoring().key_rotation_reminder_days ?? 90);
+      const rows = (snap.spokes || []).map((s) => {
+        const age = computeKeyAgeDays(s.keys_rotated_at || s.created_at);
+        return { id: s.id, name: s.name, tunnel_ip_v4: s.tunnel_ip_v4, keys_rotated_at: s.keys_rotated_at || s.created_at, age_days: age, overdue: rem > 0 && age >= rem };
+      });
+      return sendJson(res, 200, { reminder_days: rem, overdue_count: rows.filter((r) => r.overdue).length, spokes: rows });
+    }
+    const spRotMatch = p.match(/^\/api\/spokes\/([^/]+)\/rotate-keys$/);
+    if (m === "POST" && spRotMatch) {
+      requireAdmin(); requireQuorum();
+      const b = await readJsonBody(req);
+      const newPsk = b.rotate_psk !== false ? generatePsk() : null;
+      const newKp = b.rotate_keypair ? generateKeypair() : null;
+      let pushRes = null;
+      if (b.push_live !== false) {
+        const prevSnap = store.snapshot();
+        const target = prevSnap.spokes.find((s) => s.id === spRotMatch[1]);
+        if (target) {
+          if (newPsk) target.preshared_key = newPsk;
+          if (newKp) { target.private_key = newKp[0]; target.public_key = newKp[1]; }
+          pushRes = await pushConfigToSpoke(spRotMatch[1], wgMgr.renderSpokeBundle(prevSnap, spRotMatch[1]), 500);
+        }
+      }
+      const updated = store.rotateSpokeKeys(spRotMatch[1], { rotatePsk: b.rotate_psk !== false, rotateKeypair: Boolean(b.rotate_keypair), newPsk, newKeypair: newKp });
+      syncWireguard();
+      auditEvent({ actor: session.user, action: "WG_SPOKE_KEYS_ROTATED", target: updated.name, severity: "warn", alertEvent: "rotation", alertTitle: `Keys Rotated: ${updated.name}` });
+      return sendJson(res, 200, { ok: true, spoke_id: updated.id, spoke_name: updated.name, keys_rotated_at: updated.keys_rotated_at, push: pushRes });
+    }
+    if (m === "POST" && p === "/api/spokes/rotate-all-keys") {
+      requireAdmin(); requireQuorum();
+      const b = await readJsonBody(req);
+      const results = [];
+      for (const s of store.listSpokes().filter((x) => x.enabled)) {
+        const updated = store.rotateSpokeKeys(s.id, { rotatePsk: b.rotate_psk !== false, rotateKeypair: Boolean(b.rotate_keypair) });
+        results.push({ spoke_id: updated.id, spoke_name: updated.name, ok: true });
+      }
+      syncWireguard();
+      return sendJson(res, 200, { ok: true, rotated: results.length, results });
+    }
+    if (m === "GET" && p === "/api/spoke-failover") {
+      const snap = store.snapshot();
+      const winners = electSpokeFailoverWinners(snap, onlineSpokeIdsClusterwide());
+      return sendJson(res, 200, { winners, pins: snap.spoke_failover_pins || {}, spokes: snap.spokes });
+    }
+    const sfMatch = p.match(/^\/api\/spoke-failover\/([^/]+)\/switch$/);
+    if (m === "POST" && sfMatch) { requireOp(); const b = await readJsonBody(req); store.setSpokeFailoverPin(sfMatch[1], b.spoke_id || null); syncWireguard(); return sendJson(res, 200, { ok: true }); }
+    if (m === "GET" && p === "/api/routing-overview") {
+      const snap = store.snapshot();
+      const routes = [];
+      for (const a of snap.spokes || []) {
+        for (const b of snap.spokes || []) {
+          if (!spokesCanCommunicate(a, b)) continue;
+          for (const cidr of b.lan_subnets || []) {
+            routes.push({ source: a.name, source_nets: (a.lan_subnets || []).join(", "), destination: b.name, target_cidr: cidr, cidr_kind: classifyCidr(cidr), via: `wg0 (${haMgr.nodeId})`, hop_type: "HUB", protocol: "WIREGUARD <-> WIREGUARD", metric: 20, status: "LIVE" });
+          }
+        }
+      }
+      return sendJson(res, 200, { ha_mode: haMgr.haMode, total_routes: routes.length, routes });
+    }
+
+    // Direct Links
+    if (m === "GET" && p === "/api/direct-links") return sendJson(res, 200, store.listDirectLinks());
+    if (m === "POST" && p === "/api/direct-links") { requireOp(); requireQuorum(); return sendJson(res, 201, store.createDirectLink(await readJsonBody(req))); }
+    const dlMatch = p.match(/^\/api\/direct-links\/([^/]+)$/);
+    if (m === "DELETE" && dlMatch) { requireOp(); requireQuorum(); return sendJson(res, 200, { ok: store.deleteDirectLink(dlMatch[1]) }); }
+
+    // Roaming Clients
+    if (m === "GET" && p === "/api/roaming/defaults") return sendJson(res, 200, store.getRoamingDefaults());
+    if (m === "PUT" && p === "/api/roaming/defaults") { requireOp(); return sendJson(res, 200, store.updateRoamingDefaults(await readJsonBody(req))); }
+    if (m === "GET" && p === "/api/clients") {
+      const tel = wgMgr.getPeerTelemetry(store.getHub().interface);
+      return sendJson(res, 200, store.listRoamingClients().map((c) => ({ ...c, private_key: undefined, expired: isClientExpired(c), telemetry: tel[c.public_key] || { status: "offline", rx_bytes: 0, tx_bytes: 0 } })));
+    }
+    if (m === "POST" && p === "/api/clients") {
+      requireOp(); requireQuorum();
+      const cli = store.createRoamingClient(await readJsonBody(req));
+      syncWireguard();
+      const cfgs = wgMgr.renderRoamingClientConfigs(store.snapshot(), cli);
+      for (const prof of cfgs.profiles) prof.qr_svg = await makeQrSvg(prof.wg_conf);
+      return sendJson(res, 201, { client: { ...cli, private_key: undefined }, ...cfgs });
+    }
+    const cliActMatch = p.match(/^\/api\/clients\/([^/]+)(?:\/(configs|confirm-reset|reissue-key|share))?$/);
+    if (cliActMatch) {
+      const cid = cliActMatch[1];
+      const act = cliActMatch[2];
+      if (m === "DELETE" && !act) { requireOp(); requireQuorum(); store.deleteRoamingClient(cid); syncWireguard(); return sendJson(res, 200, { ok: true }); }
+      if (m === "PUT" && !act) { requireOp(); requireQuorum(); const c = store.updateRoamingClient(cid, await readJsonBody(req)); syncWireguard(); return sendJson(res, 200, c); }
+      if (m === "GET" && act === "configs") {
+        const c = store.getRoamingClient(cid);
+        if (!c) return sendJson(res, 404, { detail: "Client not found." });
+        const cfgs = wgMgr.renderRoamingClientConfigs(store.snapshot(), c);
+        for (const prof of cfgs.profiles) prof.qr_svg = await makeQrSvg(prof.wg_conf);
+        return sendJson(res, 200, cfgs);
+      }
+      if (m === "POST" && act === "confirm-reset") { requireOp(); return sendJson(res, 200, { ok: true, client: store.burnRoamingClientPrivateKey(cid) }); }
+      if (m === "POST" && act === "reissue-key") { requireOp(); const c = store.reissueRoamingClientKey(cid); syncWireguard(); return sendJson(res, 200, { ok: true, client: { ...c, private_key: undefined } }); }
+      if (m === "POST" && act === "share") { requireOp(); const t = store.createClientShareToken(cid); return sendJson(res, 200, { ...t, share_path: `/api/share/client/${t.token}` }); }
+    }
+
+    // Gateways (OpenVPN + SoftEther/SSTP)
+    if (m === "GET" && p === "/api/gateways") return sendJson(res, 200, gwMgr.status(store.snapshot()));
+    if (m === "PUT" && p === "/api/gateways/openvpn") { requireOp(); store.updateOpenvpn(await readJsonBody(req)); syncWireguard(); return sendJson(res, 200, gwMgr.status(store.snapshot()).openvpn); }
+    if (m === "POST" && p === "/api/gateways/openvpn/clients") { requireOp(); const b = await readJsonBody(req); return sendJson(res, 201, store.addOpenvpnClient(b.name)); }
+    const ovMatch = p.match(/^\/api\/gateways\/openvpn\/clients\/([^/]+)(\/ovpn)?$/);
+    if (ovMatch) {
+      if (m === "DELETE" && !ovMatch[2]) { requireOp(); return sendJson(res, 200, { ok: store.deleteOpenvpnClient(ovMatch[1]) }); }
+      if (m === "GET" && ovMatch[2]) {
+        const snap = store.snapshot();
+        const cli = snap.gateways.openvpn.clients.find((c) => c.id === ovMatch[1]);
+        if (!cli) return sendJson(res, 404, { detail: "OpenVPN client not found." });
+        return sendText(res, 200, gwMgr.renderOvpnClientProfile(snap, cli.name), "text/plain; charset=utf-8", `${cli.name}.ovpn`);
+      }
+    }
+    if (m === "PUT" && p === "/api/gateways/softether") { requireOp(); store.updateSoftether(await readJsonBody(req)); syncWireguard(); return sendJson(res, 200, gwMgr.status(store.snapshot()).softether); }
+    if (m === "POST" && p === "/api/gateways/softether/users") { requireOp(); const b = await readJsonBody(req); const u = store.addSoftetherUser(b.username, b.password); syncWireguard(); return sendJson(res, 201, u); }
+    const seMatch = p.match(/^\/api\/gateways\/softether\/users\/([^/]+)(?:\/(profile|sstp))?$/);
+    if (seMatch) {
+      const snap = store.snapshot();
+      if (m === "DELETE" && !seMatch[2]) { requireOp(); store.deleteSoftetherUser(seMatch[1]); syncWireguard(); return sendJson(res, 200, { ok: true }); }
+      const usr = snap.gateways.softether.users.find((u) => u.id === seMatch[1]);
+      if (!usr) return sendJson(res, 404, { detail: "SoftEther user not found." });
+      if (m === "GET" && seMatch[2] === "profile") return sendText(res, 200, gwMgr.renderSoftetherClientGuide(snap, usr.username, usr.password), "text/plain; charset=utf-8", `softether-${usr.username}.txt`);
+      if (m === "GET" && seMatch[2] === "sstp") {
+        const r = gwMgr.renderSstpClientScript(snap, usr.username, url.searchParams.get("fmt") || "windows");
+        return sendText(res, 200, r.content, "text/plain; charset=utf-8", r.filename);
+      }
+    }
+
+    // Encrypted Backups ONLY
+    if (m === "GET" && p === "/api/config/export") {
+      return sendJson(res, 400, { detail: "Plaintext secret export is permanently disabled. Use POST /api/config/export-encrypted (AES-256-GCM)." });
+    }
+    if (m === "POST" && p === "/api/config/export-encrypted") {
+      requireAdmin();
+      const b = await readJsonBody(req);
+      const snap = store.snapshot();
+      snap.pqc = getCurrentPqcConfig();
+      snap.app = "vardnet-hub";
+      const env = encryptBackupBundle(snap, b.passphrase, CURRENT_VERSION);
+      auditEvent({ actor: session.user, action: "BACKUP_ENCRYPTED_EXPORT", target: "state.json", alertEvent: "backup", alertTitle: "Encrypted Backup Exported" });
+      return sendJson(res, 200, env);
+    }
+    if (m === "POST" && p === "/api/config/import-encrypted") {
+      requireAdmin(); requireQuorum();
+      const b = await readJsonBody(req);
+      const bundle = decryptBackupBundle(b.envelope, b.passphrase);
+      const r = store.importBundle(bundle, b);
+      syncWireguard();
+      auditEvent({ actor: session.user, action: "BACKUP_ENCRYPTED_IMPORT", target: "state.json", severity: "critical", alertEvent: "backup", alertTitle: "Encrypted Backup Restored" });
+      return sendJson(res, 200, r);
+    }
+
+    // SSO, MFA, Audit, Monitoring & Webhooks
+    if (m === "GET" && p === "/api/sso/config") return sendJson(res, 200, sanitizedSso());
+    if (m === "PUT" && p === "/api/sso/config") { requireAdmin(); store.updateSso(await readJsonBody(req)); return sendJson(res, 200, sanitizedSso()); }
+    if (m === "POST" && p === "/api/sso/rotate-key") { requireAdmin(); store.rotateSsoKey(); return sendJson(res, 200, sanitizedSso()); }
+    if (m === "POST" && p === "/api/sso/users") { requireAdmin(); const b = await readJsonBody(req); return sendJson(res, 201, store.addSsoUser(b.username, b.password, b.role)); }
+    const ssoU = p.match(/^\/api\/sso\/users\/([^/]+)$/);
+    if (m === "DELETE" && ssoU) { requireAdmin(); return sendJson(res, 200, { ok: store.deleteSsoUser(ssoU[1]) }); }
+    if (m === "POST" && p === "/api/sso/issue") {
+      const b = await readJsonBody(req);
+      const sso = store.getSso();
+      const key = b.target_type === "spoke" ? deriveSpokeSsoKey(sso.signing_key, b.target_id) : sso.signing_key;
+      const tok = ssoMgr.issueToken({ signingKey: key, username: session.user, role: session.role, issuer: haMgr.nodeId, audience: b.target_id, ttlSec: sso.token_ttl_sec });
+      const base = b.target_url || (b.target_type === "hub" ? (sso.hub_webui_urls || {})[b.target_id] : store.getSpoke(b.target_id)?.webui_url) || "";
+      return sendJson(res, 200, { token: tok, redirect_url: base ? `${base.replace(/\/$/, "")}/api/auth/sso/callback?token=${tok}` : "", ttl_sec: sso.token_ttl_sec || 60 });
+    }
+    if (m === "GET" && p === "/api/mfa/status") {
+      const u = store.getUserByUsername(session.user);
+      return sendJson(res, 200, { username: session.user, mfa_enabled: Boolean(u?.mfa_enabled), recovery_codes_remaining: (u?.mfa_recovery_hashes || []).length, pending: Boolean(u?.mfa_pending_secret) });
+    }
+    if (m === "POST" && p === "/api/mfa/enroll") {
+      const secret = generateTotpSecret();
+      store.beginUserMfaEnrollment(session.user, secret);
+      const uri = buildOtpAuthUri(session.user, secret, `VardNet (${haMgr.nodeId})`);
+      return sendJson(res, 200, { username: session.user, secret, otpauth_uri: uri, qr_svg: await makeQrSvg(uri) });
+    }
+    if (m === "POST" && p === "/api/mfa/verify") {
+      const b = await readJsonBody(req);
+      const u = store.getUserByUsername(session.user);
+      if (!u?.mfa_pending_secret || !verifyTotp(u.mfa_pending_secret, b.totp_code)) return sendJson(res, 400, { detail: "Invalid 6-digit TOTP code." });
+      const { plain, hashed } = generateRecoveryCodes(8);
+      store.confirmUserMfaEnrollment(session.user, u.mfa_pending_secret, hashed);
+      auditEvent({ actor: session.user, action: "MFA_ENABLED", target: session.user, alertEvent: "mfa", alertTitle: "TOTP-MFA Enabled" });
+      return sendJson(res, 200, { ok: true, username: session.user, mfa_enabled: true, recovery_codes: plain });
+    }
+    if (m === "POST" && p === "/api/mfa/disable") {
+      const b = await readJsonBody(req);
+      const u = store.getUserByUsername(session.user);
+      if (!u || !verifyPassword(b.password, u.password_hash)) return sendJson(res, 403, { detail: "Password verification failed." });
+      const r = store.disableUserMfa(session.user);
+      auditEvent({ actor: session.user, action: "MFA_DISABLED", target: session.user, severity: "warn", alertEvent: "mfa", alertTitle: "TOTP-MFA Disabled" });
+      return sendJson(res, 200, { ok: true, ...r });
+    }
+    if (m === "GET" && p === "/api/audit") {
+      return sendJson(res, 200, { integrity: auditMgr.verifyChain(), entries: auditMgr.listEntries({ limit: url.searchParams.get("limit") || 100, severity: url.searchParams.get("severity"), action: url.searchParams.get("action") }) });
+    }
+    if (m === "GET" && p === "/api/audit/verify") return sendJson(res, 200, auditMgr.verifyChain());
+    if (m === "GET" && p === "/api/audit/export") { requireAdmin(); return sendText(res, 200, auditMgr.exportJsonl(), "application/x-ndjson", "vardnet-audit.jsonl"); }
+
+    if (m === "GET" && p === "/api/monitoring") return sendJson(res, 200, sanitizedMonitoring(isAdmin));
+    if (m === "PUT" && p === "/api/monitoring") { requireAdmin(); store.updateMonitoring(await readJsonBody(req)); return sendJson(res, 200, sanitizedMonitoring(true)); }
+    if (m === "POST" && p === "/api/monitoring/rotate-token") { requireAdmin(); return sendJson(res, 200, { ok: true, metrics_token: store.rotateMetricsToken() }); }
+    if (m === "POST" && p === "/api/monitoring/webhooks") { requireAdmin(); return sendJson(res, 201, store.addWebhook(await readJsonBody(req))); }
+    const whMatch = p.match(/^\/api\/monitoring\/webhooks\/([^/]+)(\/test)?$/);
+    if (whMatch) {
+      if (m === "DELETE" && !whMatch[2]) { requireAdmin(); return sendJson(res, 200, { ok: store.deleteWebhook(whMatch[1]) }); }
+      if (m === "POST" && whMatch[2]) {
+        requireOp();
+        const hook = (store.getMonitoring().webhooks || []).find((h) => h.id === whMatch[1]);
+        if (!hook) return sendJson(res, 404, { detail: "Webhook not found." });
+        return sendJson(res, 200, await sendWebhookAlert(hook, { eventType: "test", title: "VardNet Webhook Test", message: `Triggered by ${session.user} on ${haMgr.nodeId} (Node.js 24)`, nodeId: haMgr.nodeId }));
+      }
+    }
+
+    // Multi-Protocol Engine, Inter-Protocol Matrix & Process Supervisor
+    if (m === "GET" && p === "/api/protocols") return sendJson(res, 200, { protocols: protoMgr.status(store.snapshot()), inter_protocol: store.getInterProtocol(), all_protocol_keys: ALL_PROTOCOLS });
+    if (m === "GET" && p === "/api/inter-protocol") return sendJson(res, 200, { config: store.getInterProtocol(), protocols: ALL_PROTOCOLS });
+    if (m === "PUT" && p === "/api/inter-protocol") { requireOp(); const c = store.updateInterProtocol(await readJsonBody(req)); syncWireguard(); return sendJson(res, 200, { config: c, protocols: ALL_PROTOCOLS }); }
+    if (m === "POST" && p === "/api/protocols/headscale/preauth") {
+      requireOp();
+      const b = await readJsonBody(req);
+      try { protoMgr.headscaleCli(["users", "create", b.user || "vardnet"]); } catch { /* exists */ }
+      return sendJson(res, 200, protoMgr.headscaleCli(["preauthkeys", "create", "--user", b.user || "vardnet", "--expiration", b.expiration || "24h", ...(b.reusable !== false ? ["--reusable"] : []), "-o", "json"]));
+    }
+    if (m === "GET" && p === "/api/protocols/headscale/download") {
+      const r = protoMgr.renderHeadscaleClientScript(store.snapshot(), url.searchParams.get("auth_key") || "<PREAUTH_KEY>");
+      return sendText(res, 200, r.content, "text/plain; charset=utf-8", r.filename);
+    }
+    if (m === "GET" && p === "/api/protocols/zerotier/download") {
+      const r = protoMgr.renderZerotierClientScript(store.snapshot());
+      return sendText(res, 200, r.content, "text/plain; charset=utf-8", r.filename);
+    }
+    const prDlMatch = p.match(/^\/api\/protocols\/(strongswan|ocserv|nebula|tinc)\/(users|nodes)\/([^/]+)\/download$/);
+    if (m === "GET" && prDlMatch) {
+      const [, proto, kind, id] = prDlMatch;
+      const snap = store.snapshot();
+      const item = (snap.protocols[proto][kind] || []).find((x) => x.id === id);
+      if (!item) return sendJson(res, 404, { detail: "Item not found." });
+      let r;
+      if (proto === "strongswan") r = protoMgr.renderStrongswanClientBundle(snap, item.username, item.password, url.searchParams.get("fmt") || "mobileconfig");
+      else if (proto === "ocserv") r = protoMgr.renderOcservClientProfile(snap, item.username);
+      else if (proto === "nebula") r = protoMgr.renderNebulaNodeBundle(snap, item);
+      else r = protoMgr.renderTincNodeBundle(snap, item);
+      return sendText(res, 200, r.content, "text/plain; charset=utf-8", r.filename);
+    }
+    const prSubMatch = p.match(/^\/api\/protocols\/([^/]+)\/(users|nodes)(?:\/([^/]+))?$/);
+    if (prSubMatch) {
+      const [, proto, kind, id] = prSubMatch;
+      if (m === "POST" && !id) {
+        requireOp();
+        const b = await readJsonBody(req);
+        const created = kind === "users" ? store.addProtocolUser(proto, b.username, b.password) : store.addProtocolNode(proto, b.name, b.groups);
+        syncWireguard();
+        return sendJson(res, 201, created);
+      }
+      if (m === "DELETE" && id) {
+        requireOp();
+        const ok = kind === "users" ? store.deleteProtocolUser(proto, id) : store.deleteProtocolNode(proto, id);
+        syncWireguard();
+        return sendJson(res, 200, { ok });
+      }
+    }
+    const prUpdMatch = p.match(/^\/api\/protocols\/([^/]+)$/);
+    if (m === "PUT" && prUpdMatch) { requireOp(); store.updateProtocol(prUpdMatch[1], await readJsonBody(req)); syncWireguard(); return sendJson(res, 200, protoMgr.status(store.snapshot())[prUpdMatch[1]] || {}); }
+
+    // Unified Process Supervisor
+    if (m === "GET" && p === "/api/processes") {
+      const snap = store.snapshot();
+      const gw = gwMgr.status(snap);
+      const pr = protoMgr.status(snap);
+      const ha = haMgr.status();
+      const ob = tcpRelay.status();
+      return sendJson(res, 200, {
+        processes: [
+          { name: "wireguard", label: "WireGuard Core (wg0)", installed: true, enabled: true, running: wgMgr.interfaceActive, pid: null, interface: snap.hub.interface, error: wgMgr.lastError },
+          { name: "wg-ha", label: "HA Cluster Mesh (wg-ha)", installed: true, enabled: true, running: Boolean(ha.wg_ha_up), pid: null, interface: "wg-ha", error: ha.last_sync_error },
+          { name: "openvpn", label: "OpenVPN Gateway", installed: gw.openvpn.installed, enabled: gw.openvpn.enabled, running: gw.openvpn.running, pid: gw.openvpn.pid, interface: "tun0", error: gw.openvpn.error },
+          { name: "softether", label: `SoftEther + SSTP (${(gw.softether.ha_failover_mode || "active-standby").toUpperCase()})`, installed: gw.softether.installed, enabled: gw.softether.enabled, running: gw.softether.running, pid: null, interface: "tap_se", error: gw.softether.error },
+          { name: "strongswan", label: "strongSwan (IKEv2/IPsec)", ...pr.strongswan },
+          { name: "ocserv", label: "ocserv (OpenConnect)", ...pr.ocserv },
+          { name: "headscale", label: "Headscale (Tailscale CP)", ...pr.headscale },
+          { name: "nebula", label: "Nebula VPN (Lighthouse)", ...pr.nebula },
+          { name: "zerotier", label: "ZeroTier One", ...pr.zerotier },
+          { name: "tinc", label: "Tinc Mesh VPN", ...pr.tinc },
+          { name: "tcp-obfs", label: "WireGuard TCP Obfuscation", installed: true, enabled: ob.enabled, running: ob.running, pid: null, interface: `tcp:${ob.port}`, error: null },
+        ],
+      });
+    }
+    const procLogMatch = p.match(/^\/api\/processes\/([^/]+)\/logs$/);
+    if (m === "GET" && procLogMatch) return sendJson(res, 200, { name: procLogMatch[1], logs: protoMgr.readLogs(procLogMatch[1], url.searchParams.get("lines") || 80) });
+    const procActMatch = p.match(/^\/api\/processes\/([^/]+)\/(start|stop|restart)$/);
+    if (m === "POST" && procActMatch) {
+      requireOp();
+      const [, name, action] = procActMatch;
+      const snap = store.snapshot();
+      let out;
+      if (["strongswan", "ocserv", "headscale", "nebula", "zerotier", "tinc"].includes(name)) out = protoMgr.controlProcess(name, action, snap, haMgr.isActive);
+      else if (name === "openvpn") { if (action === "stop") gwMgr.stopOpenvpn(); else gwMgr.applyGateways(snap, haMgr.isActive); out = { name, action, running: gwMgr.ovpnRunning }; }
+      else if (name === "softether") { if (action === "stop") gwMgr.stopSoftether(); else gwMgr.applyGateways(snap, haMgr.isActive); out = { name, action, running: gwMgr.seRunning }; }
+      else if (name === "wireguard") { syncWireguard(); out = { name, action, running: wgMgr.interfaceActive }; }
+      else if (name === "tcp-obfs") { if (action === "stop") await tcpRelay.stop(); else await tcpRelay.apply({ enabled: true, wgPort: snap.hub.listen_port }); out = { name, action, running: tcpRelay.running }; }
+      else return sendJson(res, 404, { detail: `Unknown process '${name}'.` });
+      return sendJson(res, 200, out);
+    }
+
+    // Periodic & On-Demand Speedtests
+    if (m === "GET" && p === "/api/speedtest") return sendJson(res, 200, speedtestMgr.statusSummary());
+    if (m === "PUT" && p === "/api/speedtest/config") { requireOp(); store.updateSpeedtest(await readJsonBody(req)); return sendJson(res, 200, speedtestMgr.statusSummary()); }
+    if (m === "POST" && p === "/api/speedtest/run") { requireOp(); const r = await speedtestMgr.runAll(`manual:${session.user}`); return sendJson(res, 200, { ok: true, count: r.length, results: r, ...speedtestMgr.statusSummary() }); }
+    const stRunMatch = p.match(/^\/api\/speedtest\/run\/(hub|spoke)\/([^/]+)$/);
+    if (m === "POST" && stRunMatch) {
+      requireOp();
+      const [, tt, tid] = stRunMatch;
+      const snap = store.snapshot();
+      const cfg = snap.speedtest || {};
+      const key = snap.sso?.signing_key || "";
+      if (tt === "hub") {
+        const peer = (haMgr.status().peers || []).find((x) => x.node_id === tid);
+        if (!peer?.wg_ip_v4) return sendJson(res, 404, { detail: "HA Hub peer not found." });
+        return sendJson(res, 200, await speedtestMgr.measureTarget({ targetType: "hub", targetId: tid, targetName: tid, baseUrl: `https://${peer.wg_ip_v4}:8443`, sharedKey: key, payloadMb: cfg.payload_mb || 4, trigger: `manual:${session.user}` }));
+      }
+      const sp = store.getSpoke(tid);
+      if (!sp?.tunnel_ip_v4) return sendJson(res, 404, { detail: "Spoke not found." });
+      return sendJson(res, 200, await speedtestMgr.measureTarget({ targetType: "spoke", targetId: sp.id, targetName: sp.name, baseUrl: `https://${sp.tunnel_ip_v4}:8444`, sharedKey: deriveSpokeSsoKey(key, sp.id), payloadMb: cfg.payload_mb || 4, trigger: `manual:${session.user}` }));
+    }
+
+    return sendJson(res, 404, { detail: `Endpoint not found: ${m} ${p}` });
+  } catch (err) {
+    const code = err?.status || (err?.name === "StateError" ? 400 : 500);
+    return sendJson(res, code, { detail: String(err?.message || err) });
+  }
+}
+
+// Startup
+syncWireguard();
+haMgr.start();
+speedtestMgr.start();
+if (tcpRelay.enabled) tcpRelay.apply({ enabled: true, wgPort: store.getHub().listen_port }).catch(() => {});
+
+const PORT = Number(process.env.HUB_PORT || "8000");
+const server = http.createServer(handleRequest);
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`[vardnet-hub] Node.js ${process.version} listening on 0.0.0.0:${PORT} (v${CURRENT_VERSION})`);
+});
+
+process.on("SIGTERM", async () => {
+  speedtestMgr.stop();
+  haMgr.stop();
+  protoMgr.stopAll();
+  await tcpRelay.stop();
+  server.close(() => process.exit(0));
+});
