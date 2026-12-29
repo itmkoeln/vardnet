@@ -109,9 +109,10 @@ export function consumeRecoveryCode(code, storedHashes = []) {
 }
 
 // =============================================================================
-// 2. Tamper-Evident SHA-256 Hash-Chained Audit Log
+// 2. Tamper-Evident SHA-256 Hash-Chained Change Audit Log + Configurable Retention
 // =============================================================================
 export const GENESIS_HASH = "0".repeat(64);
+const SENSITIVE_KEY_RE = /(password|secret|private_key|preshared_key|signing_key|token|passphrase|mfa_secret|recovery_hashes)/i;
 
 function canonicalJson(obj) {
   if (obj === null || typeof obj !== "object") return JSON.stringify(obj);
@@ -120,11 +121,80 @@ function canonicalJson(obj) {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
 }
 
+function redactValue(key, val) {
+  if (SENSITIVE_KEY_RE.test(String(key))) return val ? "[REDACTED]" : "";
+  return val;
+}
+
+/**
+ * Computes structured before/after diffs for Change Audit Log (`settings_changed`),
+ * automatically redacting sensitive keys (passwords, private keys, PSKs, tokens).
+ */
+export function diffSettings(before = {}, after = {}) {
+  const diff = {};
+  const b = before && typeof before === "object" ? before : {};
+  const a = after && typeof after === "object" ? after : {};
+  const keys = new Set([...Object.keys(b), ...Object.keys(a)]);
+  for (const k of keys) {
+    if (["updated_at", "revision", "created_at"].includes(k)) continue;
+    const oldVal = b[k];
+    const newVal = a[k];
+    if (canonicalJson(oldVal === undefined ? null : oldVal) === canonicalJson(newVal === undefined ? null : newVal)) continue;
+    diff[k] = {
+      from: redactValue(k, oldVal === undefined ? null : oldVal),
+      to: redactValue(k, newVal === undefined ? null : newVal),
+    };
+  }
+  return diff;
+}
+
 export class AuditLogManager {
-  constructor(logPath, nodeId = "hub-1") {
+  constructor(logPath, nodeId = "hub-1", { retentionDays = 90, maxEntries = 5000 } = {}) {
     this.logPath = String(logPath);
+    this.retentionPath = path.join(path.dirname(this.logPath), "audit-retention.json");
     this.nodeId = nodeId;
     fs.mkdirSync(path.dirname(this.logPath), { recursive: true });
+    this._retention = { retention_days: Number(retentionDays) || 90, max_entries: Number(maxEntries) || 5000 };
+    this._loadRetention();
+  }
+
+  _loadRetention() {
+    if (!fs.existsSync(this.retentionPath)) return;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.retentionPath, "utf8"));
+      if (parsed && typeof parsed === "object") {
+        if (parsed.retention_days !== undefined) this._retention.retention_days = Math.max(0, Math.min(Number(parsed.retention_days) || 0, 3650));
+        if (parsed.max_entries !== undefined) this._retention.max_entries = Math.max(0, Math.min(Number(parsed.max_entries) || 0, 100000));
+      }
+    } catch {
+      // ignore corrupt retention config
+    }
+  }
+
+  getRetention() {
+    return { ...this._retention };
+  }
+
+  setRetention({ retention_days, max_entries, actor = "admin" } = {}) {
+    const before = this.getRetention();
+    if (retention_days !== undefined) this._retention.retention_days = Math.max(0, Math.min(Number(retention_days) || 0, 3650));
+    if (max_entries !== undefined) this._retention.max_entries = Math.max(0, Math.min(Number(max_entries) || 0, 100000));
+    fs.mkdirSync(path.dirname(this.retentionPath), { recursive: true });
+    fs.writeFileSync(this.retentionPath, JSON.stringify(this._retention, null, 2), "utf8");
+    const pruned = this.applyRetention({ actor });
+    const changed = diffSettings(before, this._retention);
+    if (Object.keys(changed).length) {
+      this.append({
+        actor,
+        category: "config",
+        action: "AUDIT_RETENTION_UPDATED",
+        target: "audit-log",
+        severity: "info",
+        settings_changed: changed,
+        detail: { pruned_entries: pruned.pruned },
+      });
+    }
+    return { retention: this.getRetention(), pruned: pruned.pruned, remaining: pruned.remaining };
   }
 
   static computeHash(body) {
@@ -147,35 +217,111 @@ export class AuditLogManager {
     return out;
   }
 
-  append({ actor = "system", action, target = "", severity = "info", detail = {} }) {
+  /**
+   * Applies configured retention policy (retention_days & max_entries) and cleanly
+   * re-anchors the SHA-256 hash chain if entries were pruned so tamper-evidence stays intact.
+   */
+  applyRetention({ retentionDays = null, maxEntries = null, nowMs = Date.now(), actor = "system" } = {}) {
+    const days = retentionDays !== null ? Math.max(0, Number(retentionDays) || 0) : this._retention.retention_days;
+    const cap = maxEntries !== null ? Math.max(0, Number(maxEntries) || 0) : this._retention.max_entries;
+    const all = this._readAll().filter((e) => !e._corrupt_line);
+    if (!all.length) return { pruned: 0, remaining: 0 };
+
+    let kept = all;
+    if (days > 0) {
+      const cutoff = nowMs - days * 86400 * 1000;
+      kept = kept.filter((e) => {
+        const t = Date.parse(e.ts || "");
+        return Number.isNaN(t) || t >= cutoff;
+      });
+    }
+    if (cap > 0 && kept.length > cap) {
+      kept = kept.slice(kept.length - cap);
+    }
+    const prunedCount = all.length - kept.length;
+    if (prunedCount <= 0) return { pruned: 0, remaining: all.length };
+
+    // Re-anchor hash chain cleanly from GENESIS_HASH starting with a retention checkpoint
+    const checkpointBody = {
+      seq: 1,
+      ts: new Date(nowMs).toISOString(),
+      node_id: this.nodeId,
+      actor: String(actor || "system"),
+      category: "security",
+      action: "AUDIT_RETENTION_PRUNED",
+      target: "audit-log",
+      severity: "info",
+      settings_changed: { pruned_entries: { from: all.length, to: kept.length + 1 } },
+      detail: { retention_days: days, max_entries: cap, pruned_count: prunedCount },
+      prev_hash: GENESIS_HASH,
+    };
+    const rebuilt = [{ ...checkpointBody, entry_hash: AuditLogManager.computeHash(checkpointBody) }];
+    let prevHash = rebuilt[0].entry_hash;
+    let seq = 2;
+    for (const old of kept) {
+      const { entry_hash: _oldHash, ...rest } = old;
+      const body = { ...rest, seq, prev_hash: prevHash };
+      const nextHash = AuditLogManager.computeHash(body);
+      rebuilt.push({ ...body, entry_hash: nextHash });
+      prevHash = nextHash;
+      seq++;
+    }
+    fs.mkdirSync(path.dirname(this.logPath), { recursive: true });
+    fs.writeFileSync(this.logPath, `${rebuilt.map(canonicalJson).join("\n")}\n`, "utf8");
+    return { pruned: prunedCount, remaining: rebuilt.length };
+  }
+
+  append({ actor = "system", action, target = "", severity = "info", category = null, settings_changed = null, detail = {}, ts = null }) {
     const existing = this._readAll();
     const last = existing.length ? existing[existing.length - 1] : null;
     const prevHash = last && last.entry_hash ? String(last.entry_hash) : GENESIS_HASH;
     const nextSeq = last && last.seq ? Number(last.seq) + 1 : 1;
     const sev = ["info", "warn", "critical"].includes(severity) ? severity : "info";
+    const inferredCat = category || (
+      /METRIC|SPEED/i.test(action) ? "metric" :
+      /FAILOVER|HA_ROLE|SELFHEAL|REROUTE/i.test(action) ? "failover" :
+      /ROUTE|DIRECT|WG_/i.test(action) ? "routing" :
+      /AUTH|MFA|BACKUP|AUDIT|SSO/i.test(action) ? "security" :
+      "config"
+    );
     const body = {
       seq: nextSeq,
-      ts: new Date().toISOString(),
+      ts: ts || new Date().toISOString(),
       node_id: this.nodeId,
       actor: String(actor || "system"),
+      category: inferredCat,
       action: String(action),
       target: String(target || ""),
       severity: sev,
+      settings_changed: settings_changed && Object.keys(settings_changed).length ? settings_changed : {},
       detail: detail || {},
       prev_hash: prevHash,
     };
     const entry = { ...body, entry_hash: AuditLogManager.computeHash(body) };
     fs.mkdirSync(path.dirname(this.logPath), { recursive: true });
     fs.appendFileSync(this.logPath, `${canonicalJson(entry)}\n`, "utf8");
+    // Enforce max_entries cap periodically when exceeded by >10%
+    if (this._retention.max_entries > 0 && nextSeq > Math.ceil(this._retention.max_entries * 1.1)) {
+      this.applyRetention({ actor: "audit-retention" });
+    }
     return entry;
   }
 
-  listEntries({ limit = 100, severity = null, action = null } = {}) {
+  listEntries({ limit = 100, severity = null, action = null, category = null, actor = null, search = null } = {}) {
     let entries = this._readAll().filter((e) => !e._corrupt_line);
     if (severity) entries = entries.filter((e) => e.severity === severity);
+    if (category && category !== "all") entries = entries.filter((e) => (e.category || "config") === category);
+    if (actor) {
+      const qa = String(actor).toLowerCase();
+      entries = entries.filter((e) => String(e.actor || "").toLowerCase().includes(qa));
+    }
     if (action) {
       const q = String(action).toLowerCase();
       entries = entries.filter((e) => String(e.action || "").toLowerCase().includes(q));
+    }
+    if (search) {
+      const qs = String(search).toLowerCase();
+      entries = entries.filter((e) => canonicalJson(e).toLowerCase().includes(qs));
     }
     entries.reverse();
     return entries.slice(0, Math.max(1, Math.min(Number(limit) || 100, 1000)));

@@ -44,12 +44,14 @@ function postJson(urlStr, body, token) {
 }
 
 export class HAManager {
-  constructor({ getStateFn, applySyncFn, onRoleChangeFn, getOnlineSpokesFn, onTransitChangeFn }) {
+  constructor({ getStateFn, applySyncFn, onRoleChangeFn, getOnlineSpokesFn, onTransitChangeFn, onPeerStateChangeFn }) {
     this.getStateFn = getStateFn;
     this.applySyncFn = applySyncFn;
     this.onRoleChangeFn = onRoleChangeFn;
     this.getOnlineSpokesFn = getOnlineSpokesFn;
     this.onTransitChangeFn = onTransitChangeFn;
+    this.onPeerStateChangeFn = onPeerStateChangeFn;
+    this._lastTransitKey = "";
 
     this.nodeId = process.env.HA_NODE_ID || "hub-1";
     this.configuredRole = (process.env.HA_ROLE || "standalone").toLowerCase();
@@ -159,6 +161,7 @@ export class HAManager {
     const localSpokes = Object.keys(this.getOnlineSpokesFn ? this.getOnlineSpokesFn() : {});
     for (const peer of this.peers) {
       if (!peer.wg_ip_v4) continue;
+      const wasReachable = peer.reachable;
       try {
         const res = await postJson(
           `http://${peer.wg_ip_v4}:8000/api/ha/sync`,
@@ -171,11 +174,27 @@ export class HAManager {
           peer.reported_active = Boolean(res.json?.is_active);
           peer.online_spokes = res.json?.online_spokes || [];
           peer.last_error = null;
+          if (!wasReachable) {
+            this.events.push({ timestamp: Date.now() / 1000, node: peer.node_id, event: "PEER_RECOVERED", detail: `${peer.node_id} reachable over wg-ha` });
+            this.onPeerStateChangeFn?.({ peer_id: peer.node_id, reachable: true, prev_reachable: false });
+          }
         }
       } catch (err) {
-        if (Date.now() / 1000 - peer.last_seen_ts > 7) peer.reachable = false;
+        if (Date.now() / 1000 - peer.last_seen_ts > 7) {
+          peer.reachable = false;
+          if (wasReachable) {
+            this.events.push({ timestamp: Date.now() / 1000, node: peer.node_id, event: "PEER_LOST", detail: `${peer.node_id} unreachable: ${err?.message || err}` });
+            this.onPeerStateChangeFn?.({ peer_id: peer.node_id, reachable: false, prev_reachable: true, error: String(err?.message || err) });
+          }
+        }
         peer.last_error = String(err?.message || err);
       }
+    }
+    const transitMap = this.getRemoteSpokeTransitMap();
+    const transitKey = JSON.stringify(transitMap);
+    if (transitKey !== this._lastTransitKey) {
+      this._lastTransitKey = transitKey;
+      this.onTransitChangeFn?.(transitMap);
     }
   }
 

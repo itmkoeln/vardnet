@@ -20,6 +20,7 @@ import {
   computeKeyAgeDays,
   consumeRecoveryCode,
   decryptBackupBundle,
+  diffSettings,
   encryptBackupBundle,
   generateRecoveryCodes,
   generateTotpSecret,
@@ -55,7 +56,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.16.0.0";
+export const CURRENT_VERSION = "2026.17.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -107,12 +108,59 @@ function onlineSpokeIdsClusterwide() {
   return online;
 }
 
+let _prevTransitBySpoke = {};
+let _prevFailoverWinners = {};
+
 function syncWireguard(activate = null) {
   const snap = store.snapshot();
   const [prevV4, prevV6] = store.getManagedRoutes();
   const shouldActivate = activate === null ? haMgr.isActive : activate;
   const transitMap = haMgr.getRemoteSpokeTransitMap();
   const winners = electSpokeFailoverWinners(snap, onlineSpokeIdsClusterwide());
+
+  // Audit automatic Self-Healing Hub Reroutes (wg-ha transit changes)
+  const spokeNameMap = Object.fromEntries((snap.spokes || []).map((s) => [s.id, s.name]));
+  const allTransitSids = new Set([...Object.keys(_prevTransitBySpoke), ...Object.keys(transitMap)]);
+  for (const sid of allTransitSids) {
+    const prevHub = _prevTransitBySpoke[sid] || haMgr.nodeId;
+    const nextHub = transitMap[sid]?.node_id || haMgr.nodeId;
+    if (prevHub !== nextHub) {
+      auditEvent({
+        actor: "ha-selfhealing",
+        category: "routing",
+        action: "HA_SELFHEALING_REROUTE",
+        target: spokeNameMap[sid] || sid,
+        severity: "warn",
+        settings_changed: { via_hub: { from: prevHub, to: nextHub } },
+        detail: { spoke_id: sid, transit_ip_v4: transitMap[sid]?.wg_ip_v4 || null },
+        alertEvent: "failover",
+        alertTitle: `Self-Healing Reroute: ${spokeNameMap[sid] || sid} (${prevHub} -> ${nextHub})`,
+      });
+    }
+  }
+  _prevTransitBySpoke = Object.fromEntries(Object.entries(transitMap).map(([k, v]) => [k, v.node_id]));
+
+  // Audit automatic Spoke A/B Failover Winner switches
+  const allGroups = new Set([...Object.keys(_prevFailoverWinners), ...Object.keys(winners)]);
+  for (const grp of allGroups) {
+    const prevW = _prevFailoverWinners[grp] || null;
+    const nextW = winners[grp] || null;
+    if (prevW && nextW && prevW !== nextW) {
+      auditEvent({
+        actor: "spoke-failover-watchdog",
+        category: "failover",
+        action: "SPOKE_FAILOVER_AUTO_SWITCH",
+        target: grp,
+        severity: "warn",
+        settings_changed: { active_spoke: { from: spokeNameMap[prevW] || prevW, to: spokeNameMap[nextW] || nextW } },
+        detail: { group: grp, from_spoke_id: prevW, to_spoke_id: nextW },
+        alertEvent: "failover",
+        alertTitle: `Spoke A/B Failover (${grp}): ${spokeNameMap[prevW] || prevW} -> ${spokeNameMap[nextW] || nextW}`,
+      });
+    }
+  }
+  _prevFailoverWinners = { ...winners };
+
   const [actV4, actV6] = wgMgr.applyState(snap, prevV4, prevV6, {
     activateInterface: shouldActivate,
     remoteTransitMap: transitMap,
@@ -131,10 +179,10 @@ function fireWebhooksBg(eventType, title, message, severity = "info", metadata =
   }
 }
 
-function auditEvent({ actor, action, target = "", severity = "info", detail = {}, alertEvent = null, alertTitle = null }) {
-  const entry = auditMgr.append({ actor, action, target, severity, detail });
+function auditEvent({ actor, action, target = "", severity = "info", category = null, settings_changed = null, detail = {}, alertEvent = null, alertTitle = null }) {
+  const entry = auditMgr.append({ actor, action, target, severity, category, settings_changed, detail });
   if (alertEvent) {
-    fireWebhooksBg(alertEvent, alertTitle || action, target ? `${actor} -> ${action} (${target})` : `${actor} -> ${action}`, severity, detail);
+    fireWebhooksBg(alertEvent, alertTitle || action, target ? `${actor} -> ${action} (${target})` : `${actor} -> ${action}`, severity, { ...detail, settings_changed });
   }
   return entry;
 }
@@ -144,16 +192,55 @@ const haMgr = new HAManager({
   applySyncFn: (inc) => { if (store.replaceFromSync(inc)) syncWireguard(); },
   onRoleChangeFn: (active) => {
     syncWireguard(active);
-    auditEvent({ actor: "ha-manager", action: "HA_ROLE_CHANGED", target: haMgr.nodeId, severity: "warn", detail: { is_active: active }, alertEvent: "failover", alertTitle: `Hub ${haMgr.nodeId} -> ${active ? "ACTIVE" : "STANDBY"}` });
+    auditEvent({
+      actor: "ha-selfhealing",
+      category: "failover",
+      action: "HA_ROLE_CHANGED",
+      target: haMgr.nodeId,
+      severity: "warn",
+      settings_changed: { ha_role_active: { from: !active, to: active } },
+      detail: { is_active: active },
+      alertEvent: "failover",
+      alertTitle: `Hub ${haMgr.nodeId} -> ${active ? "ACTIVE" : "STANDBY"}`,
+    });
   },
   getOnlineSpokesFn: getLocalOnlineSpokes,
   onTransitChangeFn: () => syncWireguard(),
+  onPeerStateChangeFn: ({ peer_id, reachable, prev_reachable, error }) => {
+    auditEvent({
+      actor: "ha-selfhealing",
+      category: "failover",
+      action: reachable ? "HA_PEER_RECOVERED" : "HA_PEER_FAILOVER_LOST",
+      target: peer_id,
+      severity: reachable ? "info" : "warn",
+      settings_changed: { peer_reachable: { from: prev_reachable, to: reachable } },
+      detail: error ? { error } : {},
+      alertEvent: "failover",
+      alertTitle: `HA Peer ${peer_id}: ${reachable ? "RECOVERED" : "UNREACHABLE"}`,
+    });
+  },
 });
 
 const speedtestMgr = new SpeedtestManager({
   historyPath: path.join(DATA_DIR, "speedtests.jsonl"),
   getStateFn: () => store.snapshot(),
   getHaStatusFn: () => haMgr.status(),
+  onMetricChangeFn: (ev) => {
+    auditEvent({
+      actor: "speedtest-metric-engine",
+      category: "metric",
+      action: "SPEED_METRIC_CHANGED",
+      target: `${ev.target_type}:${ev.target_name}`,
+      severity: "info",
+      settings_changed: {
+        routing_metric: { from: ev.prev_metric, to: ev.new_metric },
+        download_mbps: { from: ev.prev_download_mbps, to: ev.download_mbps },
+        upload_mbps: { from: ev.prev_upload_mbps, to: ev.upload_mbps },
+        rtt_ms: { from: ev.prev_rtt_ms, to: ev.rtt_ms },
+      },
+      detail: { trigger: ev.trigger, target_type: ev.target_type, target_id: ev.target_id },
+    });
+  },
   nodeId: haMgr.nodeId,
 });
 
@@ -547,11 +634,34 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, { current_version: CURRENT_VERSION, latest_version: CURRENT_VERSION, update_available: false, release_url: "https://github.com/itmkoeln/vardnet/releases" });
     }
     if (m === "GET" && p === "/api/env") return sendJson(res, 200, { items: envMgr.listEnvView() });
-    if (m === "PUT" && p === "/api/env") { requireAdmin(); const b = await readJsonBody(req); const applied = envMgr.updateEnvValues(b.values || {}); return sendJson(res, 200, { ok: true, applied_keys: Object.keys(applied), items: envMgr.listEnvView() }); }
+    if (m === "PUT" && p === "/api/env") {
+      requireAdmin();
+      const b = await readJsonBody(req);
+      const applied = envMgr.updateEnvValues(b.values || {});
+      const diff = Object.fromEntries(Object.keys(applied).map((k) => [k, { from: "(prev)", to: /(PASS|SECRET|KEY|TOKEN)/i.test(k) ? "[REDACTED]" : applied[k] }]));
+      if (Object.keys(diff).length) auditEvent({ actor: session.user, category: "config", action: "RUNTIME_ENV_CHANGED", target: haMgr.nodeId, settings_changed: diff });
+      return sendJson(res, 200, { ok: true, applied_keys: Object.keys(applied), items: envMgr.listEnvView() });
+    }
 
     // Hub & PQC & Obfs & HA
-    if (m === "PUT" && p === "/api/hub") { requireOp(); requireQuorum(); const h = store.updateHub(await readJsonBody(req)); syncWireguard(); delete h.private_key; return sendJson(res, 200, h); }
-    if (m === "PUT" && p === "/api/pqc") { requireAdmin(); const b = await readJsonBody(req); return sendJson(res, 200, applyPqcSettings({ mode: b.mode, certAlgo: b.cert_algo })); }
+    if (m === "PUT" && p === "/api/hub") {
+      requireOp(); requireQuorum();
+      const before = store.getHub();
+      const h = store.updateHub(await readJsonBody(req));
+      syncWireguard();
+      const changed = diffSettings(before, h);
+      if (Object.keys(changed).length) auditEvent({ actor: session.user, category: "config", action: "HUB_SETTINGS_CHANGED", target: haMgr.nodeId, settings_changed: changed });
+      delete h.private_key;
+      return sendJson(res, 200, h);
+    }
+    if (m === "PUT" && p === "/api/pqc") {
+      requireAdmin();
+      const before = getCurrentPqcConfig();
+      const b = await readJsonBody(req);
+      const after = applyPqcSettings({ mode: b.mode, certAlgo: b.cert_algo });
+      auditEvent({ actor: session.user, category: "security", action: "PQC_SETTINGS_CHANGED", target: haMgr.nodeId, settings_changed: diffSettings({ mode: before.mode, cert_algo: before.cert_algo }, { mode: after.mode, cert_algo: after.cert_algo }) });
+      return sendJson(res, 200, after);
+    }
     if (m === "POST" && p === "/api/pqc/cert-upload") { requireAdmin(); const b = await readJsonBody(req); return sendJson(res, 200, installCustomCert(b.cert_pem, b.key_pem, b.ca_chain_pem)); }
     if (m === "POST" && p === "/api/pqc/certbot") { requireAdmin(); const b = await readJsonBody(req); return sendJson(res, 200, issueCertbotCert(b.domain, b.email, Boolean(b.staging))); }
     if (m === "GET" && p === "/api/npm/config") {
@@ -576,10 +686,31 @@ async function handleRequest(req, res) {
         telemetry: tel[s.public_key] || { status: "offline", rx_bytes: 0, tx_bytes: 0, metric: 999, quality: 0, tier: "OFFLINE" },
       })));
     }
-    if (m === "POST" && p === "/api/spokes") { requireOp(); requireQuorum(); const sp = store.createSpoke(await readJsonBody(req)); syncWireguard(); return sendJson(res, 201, sp); }
+    if (m === "POST" && p === "/api/spokes") {
+      requireOp(); requireQuorum();
+      const sp = store.createSpoke(await readJsonBody(req));
+      syncWireguard();
+      auditEvent({ actor: session.user, category: "config", action: "SPOKE_CREATED", target: sp.name, settings_changed: { lan_subnets: { from: null, to: sp.lan_subnets }, tunnel_ip_v4: { from: null, to: sp.tunnel_ip_v4 } } });
+      return sendJson(res, 201, sp);
+    }
     const spMatch = p.match(/^\/api\/spokes\/([^/]+)$/);
-    if (m === "PUT" && spMatch) { requireOp(); requireQuorum(); const sp = store.updateSpoke(spMatch[1], await readJsonBody(req)); syncWireguard(); return sendJson(res, 200, sp); }
-    if (m === "DELETE" && spMatch) { requireOp(); requireQuorum(); if (!store.deleteSpoke(spMatch[1])) return sendJson(res, 404, { detail: "Spoke not found." }); syncWireguard(); return sendJson(res, 200, { ok: true }); }
+    if (m === "PUT" && spMatch) {
+      requireOp(); requireQuorum();
+      const before = store.getSpoke(spMatch[1]) || {};
+      const sp = store.updateSpoke(spMatch[1], await readJsonBody(req));
+      syncWireguard();
+      const changed = diffSettings(before, sp);
+      if (Object.keys(changed).length) auditEvent({ actor: session.user, category: "config", action: "SPOKE_SETTINGS_CHANGED", target: sp.name, settings_changed: changed });
+      return sendJson(res, 200, sp);
+    }
+    if (m === "DELETE" && spMatch) {
+      requireOp(); requireQuorum();
+      const prev = store.getSpoke(spMatch[1]);
+      if (!store.deleteSpoke(spMatch[1])) return sendJson(res, 404, { detail: "Spoke not found." });
+      syncWireguard();
+      auditEvent({ actor: session.user, category: "config", action: "SPOKE_DELETED", target: prev?.name || spMatch[1], severity: "warn" });
+      return sendJson(res, 200, { ok: true });
+    }
     const spCfgMatch = p.match(/^\/api\/spokes\/([^/]+)\/(config|download)$/);
     if (m === "GET" && spCfgMatch) {
       const snap = store.snapshot();
@@ -913,13 +1044,37 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, { ok: true, ...r });
     }
     if (m === "GET" && p === "/api/audit") {
-      return sendJson(res, 200, { integrity: auditMgr.verifyChain(), entries: auditMgr.listEntries({ limit: url.searchParams.get("limit") || 100, severity: url.searchParams.get("severity"), action: url.searchParams.get("action") }) });
+      return sendJson(res, 200, {
+        integrity: auditMgr.verifyChain(),
+        retention: auditMgr.getRetention(),
+        entries: auditMgr.listEntries({
+          limit: url.searchParams.get("limit") || 150,
+          severity: url.searchParams.get("severity"),
+          action: url.searchParams.get("action"),
+          category: url.searchParams.get("category"),
+          actor: url.searchParams.get("actor"),
+          search: url.searchParams.get("q"),
+        }),
+      });
+    }
+    if (m === "PUT" && p === "/api/audit/retention") {
+      requireAdmin();
+      const b = await readJsonBody(req);
+      const out = auditMgr.setRetention({ retention_days: b.retention_days, max_entries: b.max_entries, actor: session.user });
+      return sendJson(res, 200, { ok: true, ...out, integrity: auditMgr.verifyChain() });
     }
     if (m === "GET" && p === "/api/audit/verify") return sendJson(res, 200, auditMgr.verifyChain());
     if (m === "GET" && p === "/api/audit/export") { requireAdmin(); return sendText(res, 200, auditMgr.exportJsonl(), "application/x-ndjson", "vardnet-audit.jsonl"); }
 
     if (m === "GET" && p === "/api/monitoring") return sendJson(res, 200, sanitizedMonitoring(isAdmin));
-    if (m === "PUT" && p === "/api/monitoring") { requireAdmin(); store.updateMonitoring(await readJsonBody(req)); return sendJson(res, 200, sanitizedMonitoring(true)); }
+    if (m === "PUT" && p === "/api/monitoring") {
+      requireAdmin();
+      const before = store.getMonitoring();
+      store.updateMonitoring(await readJsonBody(req));
+      const changed = diffSettings(before, store.getMonitoring());
+      if (Object.keys(changed).length) auditEvent({ actor: session.user, category: "config", action: "MONITORING_SETTINGS_CHANGED", target: haMgr.nodeId, settings_changed: changed });
+      return sendJson(res, 200, sanitizedMonitoring(true));
+    }
     if (m === "POST" && p === "/api/monitoring/rotate-token") { requireAdmin(); return sendJson(res, 200, { ok: true, metrics_token: store.rotateMetricsToken() }); }
     if (m === "POST" && p === "/api/monitoring/webhooks") { requireAdmin(); return sendJson(res, 201, store.addWebhook(await readJsonBody(req))); }
     const whMatch = p.match(/^\/api\/monitoring\/webhooks\/([^/]+)(\/test)?$/);
@@ -982,7 +1137,17 @@ async function handleRequest(req, res) {
       }
     }
     const prUpdMatch = p.match(/^\/api\/protocols\/([^/]+)$/);
-    if (m === "PUT" && prUpdMatch) { requireOp(); store.updateProtocol(prUpdMatch[1], await readJsonBody(req)); syncWireguard(); return sendJson(res, 200, protoMgr.status(store.snapshot())[prUpdMatch[1]] || {}); }
+    if (m === "PUT" && prUpdMatch) {
+      requireOp();
+      const protoName = prUpdMatch[1];
+      const before = store.snapshot().protocols?.[protoName] || {};
+      store.updateProtocol(protoName, await readJsonBody(req));
+      syncWireguard();
+      const after = store.snapshot().protocols?.[protoName] || {};
+      const changed = diffSettings(before, after);
+      if (Object.keys(changed).length) auditEvent({ actor: session.user, category: "config", action: "PROTOCOL_SETTINGS_CHANGED", target: protoName, settings_changed: changed });
+      return sendJson(res, 200, protoMgr.status(store.snapshot())[protoName] || {});
+    }
 
     // Unified Process Supervisor
     if (m === "GET" && p === "/api/processes") {

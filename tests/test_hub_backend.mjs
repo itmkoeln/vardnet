@@ -18,6 +18,7 @@ import {
   computeKeyAgeDays,
   consumeRecoveryCode,
   decryptBackupBundle,
+  diffSettings,
   encryptBackupBundle,
   formatWebhookPayload,
   generateRecoveryCodes,
@@ -27,7 +28,7 @@ import {
   verifyMetricsAccess,
   verifyTotp,
 } from "../hub/app/security_ops.mjs";
-import { signSpeedtestRequest, verifySpeedtestSignature } from "../hub/app/speedtest_manager.mjs";
+import { computeSpeedMetric, signSpeedtestRequest, verifySpeedtestSignature } from "../hub/app/speedtest_manager.mjs";
 import { SSOTokenManager, deriveSpokeSsoKey, hashPassword, verifyPassword } from "../hub/app/sso_manager.mjs";
 import { StateStore } from "../hub/app/storage.mjs";
 import { WireGuardManager, electSpokeFailoverWinners, generateKeypair, generatePsk } from "../hub/app/wg_manager.mjs";
@@ -384,5 +385,51 @@ test("13. Spoke LAN Known MAC Discovery (ARP/NDP) & Real Connection Tester (ICMP
         srv.close(() => reject(err));
       }
     });
+  });
+});
+
+test("14. Change Audit Log (Who/What/When/Settings Diff, Self-Healing/Metric & Configurable Retention)", () => {
+  withTmpDir((dir) => {
+    const diff = diffSettings(
+      { mtu: 1380, public_endpoint: "hub1.old", private_key: "SECRET_OLD" },
+      { mtu: 1420, public_endpoint: "hub1.new", private_key: "SECRET_NEW" }
+    );
+    assert.deepEqual(diff.mtu, { from: 1380, to: 1420 });
+    assert.deepEqual(diff.public_endpoint, { from: "hub1.old", to: "hub1.new" });
+    assert.deepEqual(diff.private_key, { from: "[REDACTED]", to: "[REDACTED]" });
+
+    const audit = new AuditLogManager(path.join(dir, "audit.jsonl"), "hub-1", { retentionDays: 90, maxEntries: 5000 });
+    // Old entry (120 days ago) should be pruned when retention is set to 30 days
+    const oldTs = new Date(Date.now() - 120 * 86400 * 1000).toISOString();
+    audit.append({ actor: "admin", category: "config", action: "HUB_SETTINGS_CHANGED", target: "hub-1", settings_changed: diff, ts: oldTs });
+    audit.append({
+      actor: "ha-selfhealing",
+      category: "routing",
+      action: "HA_SELFHEALING_REROUTE",
+      target: "spoke-berlin",
+      severity: "warn",
+      settings_changed: { via_hub: { from: "hub-1", to: "hub-2" } },
+    });
+    const m1 = computeSpeedMetric(950, 900, 2);
+    const m2 = computeSpeedMetric(120, 100, 45);
+    assert.ok(m2 > m1);
+    audit.append({
+      actor: "speedtest-metric-engine",
+      category: "metric",
+      action: "SPEED_METRIC_CHANGED",
+      target: "spoke:berlin",
+      settings_changed: { routing_metric: { from: m1, to: m2 } },
+    });
+
+    assert.equal(audit.listEntries({ category: "metric" }).length, 1);
+    assert.equal(audit.listEntries({ search: "hub-2" }).length, 1);
+    assert.equal(audit.verifyChain().valid, true);
+
+    // Apply 30-day retention -> prunes the 120-day-old entry & re-anchors hash chain cleanly
+    const ret = audit.setRetention({ retention_days: 30, max_entries: 1000, actor: "admin" });
+    assert.equal(ret.pruned, 1);
+    assert.equal(ret.retention.retention_days, 30);
+    assert.equal(audit.verifyChain().valid, true);
+    assert.ok(audit.listEntries({ action: "AUDIT_RETENTION_PRUNED" }).length >= 1);
   });
 });

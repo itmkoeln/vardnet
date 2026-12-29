@@ -2435,37 +2435,86 @@ async function renderSecurityOps() {
     }
 
     if (audit) {
-      const badge = document.getElementById("audit-chain-badge");
-      if (badge && audit.integrity) {
-        badge.textContent = audit.integrity.valid
-          ? `CHAIN VERIFIED (${audit.integrity.total_entries})`
-          : `TAMPER DETECTED @ #${audit.integrity.first_broken_seq}`;
-        badge.className = `hud-tag ${audit.integrity.valid ? "cyan" : "alarm"}`;
+      if (audit.retention && document.activeElement?.id !== "audit-ret-days" && document.activeElement?.id !== "audit-ret-max") {
+        const rd = document.getElementById("audit-ret-days");
+        const rm = document.getElementById("audit-ret-max");
+        if (rd) rd.value = audit.retention.retention_days ?? 90;
+        if (rm) rm.value = audit.retention.max_entries ?? 5000;
       }
-      const atb = document.getElementById("audit-tbody");
-      if (atb) {
-        atb.innerHTML = (audit.entries || []).length
-          ? audit.entries
-              .map(
-                (e) => `
-              <tr>
-                <td class="mono">#${e.seq}</td>
-                <td class="mono" style="font-size:10px">${escapeHtml((e.ts || "").replace("T", " ").slice(0, 19))}</td>
-                <td class="mono">${escapeHtml(e.actor || "")}</td>
-                <td class="mono"><strong>${escapeHtml(e.action || "")}</strong></td>
-                <td class="mono">${escapeHtml(e.target || "-")}</td>
-                <td><span class="hud-tag ${e.severity === "critical" ? "alarm" : e.severity === "warn" ? "amber" : "muted"}">${escapeHtml((e.severity || "info").toUpperCase())}</span></td>
-                <td class="mono" style="font-size:10px">${escapeHtml((e.entry_hash || "").slice(0, 12))}</td>
-              </tr>`
-              )
-              .join("")
-          : `<tr><td colspan="7" class="empty-cell">NO AUDIT ENTRIES YET.</td></tr>`;
-      }
+      renderAuditTable(audit);
     }
   } catch (err) {
     console.warn("Security Ops panel error:", err);
   }
 }
+
+function formatSettingsChanged(sc) {
+  if (!sc || !Object.keys(sc).length) return `<span class="panel-note">—</span>`;
+  return Object.entries(sc)
+    .slice(0, 6)
+    .map(([k, v]) => {
+      const f = v && typeof v === "object" && "from" in v ? JSON.stringify(v.from) : "";
+      const t = v && typeof v === "object" && "to" in v ? JSON.stringify(v.to) : JSON.stringify(v);
+      return `<div class="mono" style="font-size:10px"><strong>${escapeHtml(k)}:</strong> ${escapeHtml(f)} &rarr; ${escapeHtml(t)}</div>`;
+    })
+    .join("");
+}
+
+function renderAuditTable(audit) {
+  const badge = document.getElementById("audit-chain-badge");
+  if (badge && audit.integrity) {
+    badge.textContent = audit.integrity.valid
+      ? `CHAIN VERIFIED (${audit.integrity.total_entries})`
+      : `TAMPER DETECTED @ #${audit.integrity.first_broken_seq}`;
+    badge.className = `hud-tag ${audit.integrity.valid ? "cyan" : "alarm"}`;
+  }
+  const atb = document.getElementById("audit-tbody");
+  if (!atb) return;
+  const catColor = { metric: "cyan", failover: "amber", routing: "amber", security: "alarm", config: "muted" };
+  atb.innerHTML = (audit.entries || []).length
+    ? audit.entries
+        .map(
+          (e) => `
+        <tr>
+          <td class="mono">#${e.seq}</td>
+          <td class="mono" style="font-size:10px">${escapeHtml((e.ts || "").replace("T", " ").slice(0, 19))}</td>
+          <td class="mono">${escapeHtml(e.actor || "")}</td>
+          <td><span class="hud-tag ${catColor[e.category] || "muted"}">${escapeHtml((e.category || "config").toUpperCase())}</span></td>
+          <td class="mono"><strong>${escapeHtml(e.action || "")}</strong></td>
+          <td class="mono">${escapeHtml(e.target || "-")}</td>
+          <td>${formatSettingsChanged(e.settings_changed)}</td>
+          <td class="mono" style="font-size:10px">${escapeHtml((e.entry_hash || "").slice(0, 12))}</td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="8" class="empty-cell">NO AUDIT ENTRIES MATCHING FILTER.</td></tr>`;
+}
+
+async function reloadFilteredAudit() {
+  const cat = document.getElementById("audit-filter-cat")?.value || "all";
+  const q = document.getElementById("audit-filter-q")?.value.trim() || "";
+  const params = new URLSearchParams({ limit: "150" });
+  if (cat && cat !== "all") params.set("category", cat);
+  if (q) params.set("q", q);
+  const audit = await api(`/api/audit?${params.toString()}`);
+  renderAuditTable(audit);
+}
+
+document.getElementById("btn-audit-refresh")?.addEventListener("click", reloadFilteredAudit);
+document.getElementById("audit-filter-cat")?.addEventListener("change", reloadFilteredAudit);
+document.getElementById("btn-audit-ret-save")?.addEventListener("click", async () => {
+  const msg = document.getElementById("audit-ret-msg");
+  const days = parseInt(document.getElementById("audit-ret-days").value, 10) || 0;
+  const maxE = parseInt(document.getElementById("audit-ret-max").value, 10) || 0;
+  msg.textContent = "SPEICHERE RETENTION...";
+  try {
+    const res = await api("/api/audit/retention", { method: "PUT", body: JSON.stringify({ retention_days: days, max_entries: maxE }) });
+    msg.textContent = `RETENTION AKTIV (${res.retention.retention_days}d / max ${res.retention.max_entries}) · ${res.pruned} BEREINIGT.`;
+    await reloadFilteredAudit();
+  } catch (err) {
+    msg.textContent = `FEHLER: ${err.message}`;
+  }
+});
 
 document.getElementById("key-rotation-badge")?.addEventListener("click", () => {
   document.querySelector('.hud-tab[data-tab="security"]')?.click();

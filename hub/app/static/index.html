@@ -1158,25 +1158,58 @@
           </div>
         </div>
 
-        <!-- Tamper-Evident SHA-256 Hash-Chained Audit Log -->
+        <!-- Tamper-Evident SHA-256 Hash-Chained Change Audit Log + Configurable Retention -->
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
           <span class="corner bl"></span><span class="corner br"></span>
           <div class="panel-head">
             <div>
-              <div class="panel-eyebrow">APPEND-ONLY SHA-256 HASH CHAIN // TAMPER-EVIDENT COMPLIANCE TRAIL</div>
-              <h2>SECURITY AUDIT LOG</h2>
+              <div class="panel-eyebrow">SHA-256 HASH CHAIN // WAS · WER · WANN · SETTINGS · SELF-HEALING · FAILOVER · METRIK</div>
+              <h2>CHANGE AUDIT LOG &amp; RETENTION</h2>
             </div>
-            <div class="head-actions">
+            <div class="head-actions" style="flex-wrap:wrap;gap:6px">
               <span id="audit-chain-badge" class="hud-tag cyan">CHAIN: VERIFIED</span>
               <button id="btn-audit-verify" class="hud-btn ghost sm" type="button">VERIFY CHAIN</button>
               <a class="hud-btn ghost sm" href="/api/audit/export" download>EXPORT JSONL</a>
             </div>
           </div>
+
+          <!-- Configurable Retention & Filter Bar -->
+          <div class="form-grid" style="margin-bottom:12px">
+            <label class="hud-field">
+              <span>RETENTION (TAGE, 0 = UNBEGRENZT)</span>
+              <input type="number" id="audit-ret-days" min="0" max="3650" value="90" />
+            </label>
+            <label class="hud-field">
+              <span>MAX EINTRÄGE (0 = UNBEGRENZT)</span>
+              <input type="number" id="audit-ret-max" min="0" max="100000" value="5000" />
+            </label>
+            <label class="hud-field">
+              <span>KATEGORIE FILTER</span>
+              <select id="audit-filter-cat">
+                <option value="all">ALLE KATEGORIEN</option>
+                <option value="config">CONFIG / SETTINGS</option>
+                <option value="routing">ROUTING / SELF-HEALING</option>
+                <option value="failover">FAILOVER / HA</option>
+                <option value="metric">METRIK / SPEEDTEST</option>
+                <option value="security">SECURITY / AUTH / MFA</option>
+              </select>
+            </label>
+            <label class="hud-field">
+              <span>SUCHE (WER / WAS / SETTING)</span>
+              <input type="text" id="audit-filter-q" placeholder="z.B. admin, metric, reroute..." />
+            </label>
+            <div class="full-width form-actions">
+              <button id="btn-audit-ret-save" class="hud-btn primary sm" type="button">RETENTION SPEICHERN &amp; ANWENDEN</button>
+              <button id="btn-audit-refresh" class="hud-btn ghost sm" type="button">FILTER ANWENDEN</button>
+              <span id="audit-ret-msg" class="panel-note"></span>
+            </div>
+          </div>
+
           <div class="table-wrap">
             <table class="hud-table">
-              <thead><tr><th>#</th><th>TIMESTAMP (UTC)</th><th>ACTOR</th><th>ACTION</th><th>TARGET</th><th>SEV</th><th>HASH</th></tr></thead>
-              <tbody id="audit-tbody"><tr><td colspan="7" class="empty-cell">NO AUDIT ENTRIES YET.</td></tr></tbody>
+              <thead><tr><th>#</th><th>WANN (UTC)</th><th>WER (ACTOR)</th><th>KAT</th><th>WAS (ACTION)</th><th>ZIEL</th><th>GEÄNDERTE SETTINGS</th><th>HASH</th></tr></thead>
+              <tbody id="audit-tbody"><tr><td colspan="8" class="empty-cell">NO AUDIT ENTRIES YET.</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -1422,7 +1455,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.16.0.0 "PURA PANTERO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.17.0.0 "RAPIDA RINO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

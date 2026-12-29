@@ -1,6 +1,6 @@
 {
   "name": "vardnet-hub",
-  "version": "2026.16.0.0",
+  "version": "2026.17.0.0",
   "type": "module",
   "private": true,
   "engines": {

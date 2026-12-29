@@ -7,6 +7,22 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.17.0.0] — *"Rapida Rino"* (2026-12-29)
+*Swift Rhino — Full Change Audit Log (Who/What/When/Settings Diff) with Configurable Retention, Self-Healing Reroutes, Failovers & Speed-Based Metric Changes*
+
+### Added & Changed
+- **Structured Change Audit Log & Settings Diff (`hub/app/security_ops.mjs`, `diffSettings`):**
+  - Every config change (`PUT /api/hub`, `POST/PUT/DELETE /api/spokes`, `PUT /api/pqc`, `PUT /api/env`, `PUT /api/monitoring`, `PUT /api/protocols/{proto}`) now records **Who (`actor`)**, **What (`action` + `category`)**, **When (`ts`)**, **Target**, and exact **Before → After `settings_changed`** diffs with automatic `[REDACTED]` masking for secrets/keys/passwords.
+- **Automatic Self-Healing, Failover & Speed-Metric Change Auditing:**
+  - **HA Self-Healing Reroutes (`HA_SELFHEALING_REROUTE`) & Peer Transitions (`HA_PEER_FAILOVER_LOST` / `HA_PEER_RECOVERED`):** Logged automatically whenever `HAManager` / `syncWireguard` reroutes a Spoke across HA Hubs over `wg-ha`.
+  - **Spoke A/B Failover Switches (`SPOKE_FAILOVER_AUTO_SWITCH`):** Logged automatically whenever the active Spoke A/B winner changes.
+  - **Speed-Based Routing Metric Shifts (`SPEED_METRIC_CHANGED`):** `SpeedtestManager` computes real OSPF-style metrics (`computeSpeedMetric`) from Download/Upload Mbps + RTT and logs every metric change (`routing_metric`, `download_mbps`, `upload_mbps`, `rtt_ms`: `from → to`).
+- **Configurable Retention Policy (`PUT /api/audit/retention` & `09 // SECURITY & OPS`):**
+  - Configure `retention_days` (0 = unlimited, up to 3650d) and `max_entries` (0 = unlimited, up to 100k) directly in the Web UI. Pruning cleanly re-anchors the **SHA-256 hash chain** with an `AUDIT_RETENTION_PRUNED` checkpoint so chain integrity verification stays 100% valid.
+  - Added live Category filter (`config`, `routing`, `failover`, `metric`, `security`) and full-text Search in the Web UI.
+
+---
+
 ## [2026.16.0.0] — *"Pura Pantero"* (2026-12-29)
 *Pure Panther — Spoke LAN Known MAC Inventory (ARP/NDP Discovery) & End-to-End LAN Client Connection Tester*
 

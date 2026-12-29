@@ -54,14 +54,22 @@ function httpsRequest(urlStr, { method = "GET", headers = {}, bodyChunks = null,
   });
 }
 
+export function computeSpeedMetric(downloadMbps, uploadMbps, rttMs = 0) {
+  const avg = ((Number(downloadMbps) || 0) + (Number(uploadMbps) || 0)) / 2;
+  if (avg <= 0) return 999;
+  return Math.max(10, Math.round(10000 / Math.max(1, avg) + (Number(rttMs) || 0) * 2));
+}
+
 export class SpeedtestManager {
-  constructor({ historyPath, getStateFn, getHaStatusFn, nodeId = "hub-1" }) {
+  constructor({ historyPath, getStateFn, getHaStatusFn, onMetricChangeFn = null, nodeId = "hub-1" }) {
     this.historyPath = String(historyPath);
     this.getStateFn = getStateFn;
     this.getHaStatusFn = getHaStatusFn;
+    this.onMetricChangeFn = onMetricChangeFn;
     this.nodeId = nodeId;
     this._runningNow = false;
     this._lastRunTs = 0;
+    this._lastMetrics = {};
     this._timer = null;
     fs.mkdirSync(path.dirname(this.historyPath), { recursive: true });
   }
@@ -190,11 +198,38 @@ export class SpeedtestManager {
       if (ul.statusCode !== 200) throw new Error(`Upload HTTP ${ul.statusCode}`);
       const ulSec = Math.max(0.001, (performance.now() - tUl) / 1000);
       rec.upload_mbps = Math.round(((totalBytes * 8) / ulSec / 1e6) * 100) / 100;
+      rec.computed_metric = computeSpeedMetric(rec.download_mbps, rec.upload_mbps, rec.rtt_ms);
       rec.ok = true;
     } catch (err) {
       rec.error = String(err?.message || err);
     }
     this._appendResult(rec, retentionLimit);
+    if (rec.ok) {
+      const mKey = `${targetType}:${targetId}`;
+      const prev = this._lastMetrics[mKey] || null;
+      this._lastMetrics[mKey] = {
+        metric: rec.computed_metric,
+        download_mbps: rec.download_mbps,
+        upload_mbps: rec.upload_mbps,
+        rtt_ms: rec.rtt_ms,
+      };
+      if (!prev || prev.metric !== rec.computed_metric) {
+        this.onMetricChangeFn?.({
+          target_type: targetType,
+          target_id: targetId,
+          target_name: targetName,
+          trigger,
+          prev_metric: prev ? prev.metric : null,
+          new_metric: rec.computed_metric,
+          prev_download_mbps: prev ? prev.download_mbps : null,
+          download_mbps: rec.download_mbps,
+          prev_upload_mbps: prev ? prev.upload_mbps : null,
+          upload_mbps: rec.upload_mbps,
+          prev_rtt_ms: prev ? prev.rtt_ms : null,
+          rtt_ms: rec.rtt_ms,
+        });
+      }
+    }
     return rec;
   }
 
