@@ -8,6 +8,7 @@ import test from "node:test";
 import { runCli } from "../hub/app/cli.mjs";
 import { buildHubExpansionArtifacts, buildSpokeExpansionArtifacts, generateOneTimeSetupKey } from "../hub/app/deploy_generator.mjs";
 import { DnsManager, parseBlocklistText } from "../hub/app/dns_manager.mjs";
+import { FrrManager } from "../hub/app/frr_manager.mjs";
 import { LanDeviceManager, expandIpv4CidrHosts, parseIpNeighOutput, parseProcNetArp, probeTcpPort } from "../spoke/app/lan_discovery.mjs";
 import { GatewayManager } from "../hub/app/gateway_manager.mjs";
 import { InstallAndEnvManager, HUB_EDITABLE_ENV_KEYS } from "../hub/app/install_env.mjs";
@@ -582,5 +583,42 @@ test("18. Live Traffic Time-Series Collector & Linux tc/HTB QoS Plan (Priority C
     assert.equal(hist.count, 2);
     assert.equal(hist.peak_rx_mbps, 85.0);
     assert.equal(hist.peak_tx_mbps, 31.4);
+  });
+});
+
+test("19. FRRouting Dual-Stack (BGP + OSPF + OSPF6 + BFD), Prefix-List Leak Guard & Router Exports", () => {
+  withTmpDir((dir) => {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    const frr = new FrrManager(path.join(dir, "frr"));
+    frr.updateConfig(
+      {
+        enabled: true,
+        router_id: "10.100.0.1",
+        local_asn: 65100,
+        bgp_enabled: true,
+        ospf_enabled: true,
+        ospf6_enabled: true,
+        bfd_enabled: true,
+        allow_default_route: false,
+        bgp_neighbors: [
+          { ip: "10.100.0.2", remote_asn: 65101, password_md5: "BgpSecret2026", description: "Berlin-OPNsense" },
+          { ip: "fd10:100::2", remote_asn: 65101, description: "Berlin-V6" },
+        ],
+      },
+      store.snapshot()
+    );
+    const conf = frr.renderFrrConf(store.snapshot());
+    assert.match(conf, /ip prefix-list VARDNET-NO-DEFAULT seq 5 deny 0\.0\.0\.0\/0/);
+    assert.match(conf, /ipv6 prefix-list VARDNET-NO-DEFAULT6 seq 5 deny ::\/0/);
+    assert.match(conf, /profile vardnet-fast/);
+    assert.match(conf, /router bgp 65100/);
+    assert.match(conf, /neighbor 10\.100\.0\.2 password BgpSecret2026/);
+    assert.match(conf, /neighbor 10\.100\.0\.2 prefix-list VARDNET-NO-DEFAULT in/);
+    assert.match(conf, /router ospf6/);
+
+    for (const vendor of ["opnsense", "pfsense", "udm"]) {
+      const exp = frr.renderRouterPeerExport(store.snapshot(), vendor);
+      assert.ok(exp.content.includes("65100"));
+    }
   });
 });

@@ -3912,4 +3912,83 @@ document.getElementById("qos-form")?.addEventListener("submit", async (e) => {
   }
 });
 
+// ============================================================================
+// TAB 12: FRROUTING (BGP + OSPF + OSPF6 + BFD)
+// ============================================================================
+async function loadFrrPanel() {
+  try {
+    const d = await api("/api/frr");
+    const c = d.config || {};
+    const tag = document.getElementById("frr-status-tag");
+    if (tag) {
+      tag.textContent = !c.enabled ? "DISABLED" : d.running ? "FRR LIVE" : d.installed ? "CONFIGURED" : "NOT INSTALLED";
+      tag.className = `hud-tag ${d.running ? "cyan" : c.enabled ? "amber" : "muted"}`;
+    }
+    if (document.activeElement?.closest("#frr-form") === null) {
+      document.getElementById("frr-enabled").checked = Boolean(c.enabled);
+      document.getElementById("frr-router-id").value = c.router_id || "10.100.0.1";
+      document.getElementById("frr-asn").value = c.local_asn || 65100;
+      document.getElementById("frr-bgp").checked = c.bgp_enabled !== false;
+      document.getElementById("frr-ospf").checked = c.ospf_enabled !== false;
+      document.getElementById("frr-ospf6").checked = c.ospf6_enabled !== false;
+      document.getElementById("frr-bfd").checked = c.bfd_enabled !== false;
+      document.getElementById("frr-allow-def").checked = Boolean(c.allow_default_route);
+      document.getElementById("frr-neighbors").value = (c.bgp_neighbors || [])
+        .map((n) => `${n.ip}|${n.remote_asn}|${n.password_md5 || ""}|${n.description || ""}`)
+        .join("\n");
+    }
+    const confOut = document.getElementById("frr-conf-out");
+    if (confOut) confOut.textContent = d.rendered_conf || "";
+  } catch (err) {
+    console.warn("FRR panel error:", err);
+  }
+}
+
+document.querySelector('.hud-tab[data-tab="frr"]')?.addEventListener("click", loadFrrPanel);
+
+document.getElementById("frr-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("frr-msg");
+  msg.textContent = "SCHREIBE & STARTE FRROUTING...";
+  try {
+    const neighbors = document.getElementById("frr-neighbors").value
+      .split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+      .map((l) => {
+        const [ip, asn, md5, desc] = l.split("|").map((x) => (x || "").trim());
+        return ip ? { ip, remote_asn: parseInt(asn, 10) || 65101, password_md5: md5 || "", description: desc || "", bfd: true } : null;
+      }).filter(Boolean);
+    await api("/api/frr", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: document.getElementById("frr-enabled").checked,
+        router_id: document.getElementById("frr-router-id").value.trim(),
+        local_asn: parseInt(document.getElementById("frr-asn").value, 10) || 65100,
+        bgp_enabled: document.getElementById("frr-bgp").checked,
+        ospf_enabled: document.getElementById("frr-ospf").checked,
+        ospf6_enabled: document.getElementById("frr-ospf6").checked,
+        bfd_enabled: document.getElementById("frr-bfd").checked,
+        allow_default_route: document.getElementById("frr-allow-def").checked,
+        bgp_neighbors: neighbors,
+      }),
+    });
+    msg.textContent = "FRR KONFIGURATION AKTIV (BGP / OSPF / OSPF6 / BFD).";
+    await loadFrrPanel();
+  } catch (err) {
+    msg.textContent = `FEHLER: ${err.message}`;
+  }
+});
+
+document.getElementById("btn-frr-vtysh")?.addEventListener("click", async () => {
+  const out = document.getElementById("frr-vtysh-out");
+  out.textContent = "QUERYING VTYSH...";
+  try {
+    const v = await api("/api/frr/vtysh");
+    out.textContent = v.ok
+      ? `=== BGP SUMMARY ===\n${v.bgp || "(none)"}\n\n=== OSPF NEIGHBORS ===\n${v.ospf || "(none)"}\n\n=== OSPF6 NEIGHBORS ===\n${v.ospf6 || "(none)"}\n\n=== BFD PEERS ===\n${v.bfd || "(none)"}\n\n=== ROUTES ===\n${v.routes || "(none)"}`
+      : `VTYSH UNAVAILABLE: ${v.error}`;
+  } catch (err) {
+    out.textContent = `ERR: ${err.message}`;
+  }
+});
+
 initAuth();

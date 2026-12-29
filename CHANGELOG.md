@@ -7,6 +7,18 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.23.0.0] — *"Arda Alko"* (2026-12-29)
+*Fiery Elk — Complete Dual-Stack FRRouting (`zebra`, `bgpd`, `ospfd`, `ospf6d`, `bfdd`) on Hub & Spoke, Prefix-List Leak Guard, Live `vtysh` & Router Peer Export*
+
+### Added
+- **Complete FRRouting Engine (`hub/app/frr_manager.mjs`, `frr` installed in `hub/Dockerfile` & `spoke/Dockerfile`):**
+  - Dual-Stack IPv4 + IPv6 **BGP (`bgpd`)**, **OSPF (`ospfd`)**, **OSPF6 (`ospf6d`)**, and **BFD (`bfdd` 300ms fast failover)** running in Coexistence Mode (off by default, per-Hub node Router-ID & private ASN `65100+`).
+  - Automatic **Prefix-List Leak Guard** (`VARDNET-NO-DEFAULT` / `VARDNET-NO-DEFAULT6`) blocking accidental `0.0.0.0/0` & `::/0` default route announcements unless explicitly permitted, plus optional BGP MD5 authentication.
+- **Dedicated Web UI Page (`12 // FRR ROUTING`):**
+  - Manage BGP/OSPF/OSPF6/BFD settings & BGP neighbors, inspect live **`vtysh`** output (`GET /api/frr/vtysh`), and 1-click export ready-to-use peer configurations for **OPNsense (`os-frr`)**, **pfSense (`frr`)**, and **Ubiquiti UDM Pro** (`GET /api/frr/export`).
+
+---
+
 ## [2026.22.0.0] — *"Zorga Zebro"* (2026-12-29)
 *Careful Zebra — Live Traffic SVG Graphs, Time-Series History Collector & Linux Kernel `tc`/HTB QoS Bandwidth Shaping*
 

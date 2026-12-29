@@ -25,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     iputils-ping \
     tcpdump \
     openvpn \
+    frr \
     certbot \
     ca-certificates \
     gettext-base \
@@ -39,7 +40,7 @@ COPY nginx/nginx.conf.template /etc/nginx/nginx.conf.template
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-EXPOSE 80/tcp 8444/tcp 51822/udp 1194/udp 5555/tcp
+EXPOSE 80/tcp 179/tcp 3784/udp 8444/tcp 51822/udp 1194/udp 5555/tcp
 
 VOLUME ["/data", "/etc/wireguard"]
 

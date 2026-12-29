@@ -46,6 +46,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     nebula \
     dnsmasq-base \
     dnsutils \
+    frr \
     certbot \
     ca-certificates \
     gettext-base \
@@ -76,7 +77,7 @@ RUN chmod +x /entrypoint.sh /app/cli.mjs \
     && printf '#!/bin/sh\nexec /usr/local/bin/node /app/cli.mjs "$@"\n' > /usr/local/bin/vardnet-cli \
     && chmod +x /usr/local/bin/vardnet-cli
 
-EXPOSE 53/tcp 53/udp 80/tcp 500/udp 4500/udp 655/tcp 655/udp 1194/udp 4242/udp 4443/tcp 4443/udp 5555/tcp 8085/tcp 8443/tcp 8449/tcp 9993/udp 51820/udp 51821/udp
+EXPOSE 53/tcp 53/udp 80/tcp 179/tcp 500/udp 3784/udp 4500/udp 655/tcp 655/udp 1194/udp 4242/udp 4443/tcp 4443/udp 5555/tcp 8085/tcp 8443/tcp 8449/tcp 9993/udp 51820/udp 51821/udp
 
 VOLUME ["/data", "/etc/wireguard"]
 

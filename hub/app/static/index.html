@@ -111,6 +111,7 @@
         <button class="hud-tab" data-tab="security">09 // SECURITY &amp; OPS</button>
         <button class="hud-tab" data-tab="runbook">10 // RUNBOOK</button>
         <button class="hud-tab" data-tab="dns">11 // SPLIT-DNS &amp; FILTER</button>
+        <button class="hud-tab" data-tab="frr">12 // FRR ROUTING</button>
       </nav>
 
       <!-- TAB 00: ONE-CLICK-FITS-ALL ASSISTANT -->
@@ -1643,9 +1644,65 @@
           </div>
         </div>
       </section>
+
+      <!-- TAB 12: FRROUTING (BGP + OSPF + OSPF6 + BFD DUAL-STACK) -->
+      <section id="tab-frr" class="tab-panel hidden">
+        <div class="grid-2">
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">ZEBRA + BGPD + OSPFD + OSPF6D + BFDD // COEXISTENCE MODE · PER-HUB NODE</div>
+                <h2>FRR DYNAMIC ROUTING (BGP / OSPF / BFD)</h2>
+              </div>
+              <span id="frr-status-tag" class="hud-tag muted">DISABLED</span>
+            </div>
+            <form id="frr-form" class="form-grid">
+              <label class="checkbox-row full-width"><input type="checkbox" id="frr-enabled" /><span>ENABLE FRROUTING ON THIS HUB NODE (COEXISTENCE MODE)</span></label>
+              <label class="hud-field"><span>ROUTER ID (IPV4)</span><input type="text" id="frr-router-id" value="10.100.0.1" /></label>
+              <label class="hud-field"><span>LOCAL PRIVATE ASN (64512+)</span><input type="number" id="frr-asn" value="65100" min="64512" /></label>
+              <label class="checkbox-row"><input type="checkbox" id="frr-bgp" checked /><span>BGP (IPV4 + IPV6 UNICAST)</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="frr-ospf" checked /><span>OSPF (IPV4 AREA 0)</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="frr-ospf6" checked /><span>OSPF6 (IPV6)</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="frr-bfd" checked /><span>BFD FAST FAILOVER (300ms)</span></label>
+              <label class="checkbox-row full-width"><input type="checkbox" id="frr-allow-def" /><span>ALLOW 0.0.0.0/0 &amp; ::/0 DEFAULT ROUTES (UNCHECKED = PREFIX-LIST LEAK GUARD AKTIV)</span></label>
+              <label class="hud-field full-width">
+                <span>BGP NEIGHBORS (EIN PRO ZEILE: ip|remote_asn|optional_md5|description)</span>
+                <textarea id="frr-neighbors" class="code-box" style="min-height:70px" placeholder="10.100.0.2|65101||Spoke-Berlin-OPNsense&#10;fd10:100::2|65101||Spoke-Berlin-V6"></textarea>
+              </label>
+              <div class="full-width form-actions">
+                <button type="submit" class="hud-btn primary sm">SAVE &amp; APPLY FRR.CONF</button>
+                <button type="button" id="btn-frr-vtysh" class="hud-btn ghost sm">REFRESH VTYSH LIVE</button>
+                <span id="frr-msg" class="panel-note"></span>
+              </div>
+            </form>
+          </div>
+
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">LIVE VTYSH TELEMETRY &amp; ROUTER PEER CONFIG EXPORT</div>
+                <h2>VTYSH NEIGHBORS &amp; ROUTER EXPORT</h2>
+              </div>
+              <div class="head-actions" style="gap:6px">
+                <a class="hud-btn ghost sm" href="/api/frr/export?vendor=opnsense&download=1" download>OPNSENSE</a>
+                <a class="hud-btn ghost sm" href="/api/frr/export?vendor=pfsense&download=1" download>PFSENSE</a>
+                <a class="hud-btn ghost sm" href="/api/frr/export?vendor=udm&download=1" download>UDM PRO</a>
+              </div>
+            </div>
+            <div class="panel-eyebrow" style="margin-bottom:4px">LIVE VTYSH (BGP / OSPF / OSPF6 / BFD / ROUTES)</div>
+            <pre id="frr-vtysh-out" class="code-box" style="max-height:190px;overflow:auto;margin-bottom:10px">CLICK "REFRESH VTYSH LIVE" TO QUERY RUNNING FRR DAEMONS.</pre>
+            <div class="panel-eyebrow" style="margin-bottom:4px">GENERATED /etc/frr/frr.conf</div>
+            <pre id="frr-conf-out" class="code-box" style="max-height:200px;overflow:auto"></pre>
+          </div>
+        </div>
+      </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.22.0.0 "ZORGA ZEBRO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.23.0.0 "ARDA ALKO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

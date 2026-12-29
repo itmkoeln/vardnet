@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { buildHubExpansionArtifacts, buildSpokeExpansionArtifacts } from "./deploy_generator.mjs";
 import { DnsManager } from "./dns_manager.mjs";
+import { FrrManager } from "./frr_manager.mjs";
 import { GatewayManager } from "./gateway_manager.mjs";
 import { HAManager } from "./ha_manager.mjs";
 import { HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager } from "./install_env.mjs";
@@ -59,7 +60,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.22.0.0";
+export const CURRENT_VERSION = "2026.23.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -75,6 +76,7 @@ const wgMgr = new WireGuardManager(WG_CONFIG_DIR);
 const gwMgr = new GatewayManager(path.join(DATA_DIR, "gateways"));
 const protoMgr = new MultiProtocolManager(path.join(DATA_DIR, "protocols"), path.join(DATA_DIR, "logs"));
 const dnsMgr = new DnsManager(path.join(DATA_DIR, "dns"), path.join(DATA_DIR, "logs"));
+const frrMgr = new FrrManager(path.join(DATA_DIR, "frr"));
 const qosMgr = new QosTrafficManager({
   historyPath: path.join(DATA_DIR, "traffic-ts.jsonl"),
   getStateFn: () => store.snapshot(),
@@ -180,6 +182,7 @@ function syncWireguard(activate = null) {
   protoMgr.applyAll(snap, shouldActivate);
   dnsMgr.apply(snap, shouldActivate, readSpokeLanCache());
   qosMgr.applyQos(snap, shouldActivate);
+  frrMgr.apply(snap, shouldActivate);
 }
 
 function fireWebhooksBg(eventType, title, message, severity = "info", metadata = {}) {
@@ -1246,6 +1249,34 @@ async function handleRequest(req, res) {
       const tf = url.searchParams.get("timeframe") || "1h";
       const target = url.searchParams.get("target") || "all";
       return sendJson(res, 200, qosMgr.queryHistory({ timeframe: tf, target }));
+    }
+
+    // Complete FRRouting (zebra + bgpd + ospfd + ospf6d + bfdd) — per-Hub node config in Coexistence Mode
+    if (m === "GET" && p === "/api/frr") {
+      return sendJson(res, 200, frrMgr.status(store.snapshot()));
+    }
+    if (m === "PUT" && p === "/api/frr") {
+      requireAdmin();
+      const snap = store.snapshot();
+      const before = frrMgr.getConfig(snap);
+      const updated = frrMgr.updateConfig(await readJsonBody(req), snap);
+      frrMgr.apply(snap, haMgr.isActive);
+      const changed = diffSettings(before, updated);
+      if (Object.keys(changed).length) {
+        auditEvent({ actor: session.user, category: "routing", action: "FRR_SETTINGS_CHANGED", target: haMgr.nodeId, settings_changed: changed });
+      }
+      return sendJson(res, 200, frrMgr.status(snap));
+    }
+    if (m === "GET" && p === "/api/frr/vtysh") {
+      return sendJson(res, 200, frrMgr.liveVtysh());
+    }
+    if (m === "GET" && p === "/api/frr/export") {
+      const vendor = url.searchParams.get("vendor") || "opnsense";
+      const out = frrMgr.renderRouterPeerExport(store.snapshot(), vendor);
+      if (url.searchParams.get("download") === "1") {
+        return sendText(res, 200, out.content, "text/plain; charset=utf-8", out.filename);
+      }
+      return sendJson(res, 200, out);
     }
     if (m === "POST" && p === "/api/protocols/headscale/preauth") {
       requireOp();
