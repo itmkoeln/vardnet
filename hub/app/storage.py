@@ -119,6 +119,7 @@ class StateStore:
                 "inter_protocol": self._default_inter_protocol(),
                 "sso": self._default_sso(),
                 "monitoring": self._default_monitoring(),
+                "speedtest": self._default_speedtest(),
                 "managed_routes_v4": [],
                 "managed_routes_v6": [],
             }
@@ -167,6 +168,17 @@ class StateStore:
             ],
             "webhooks": [],
             "key_rotation_reminder_days": int(os.getenv("KEY_ROTATION_REMINDER_DAYS", "90")),
+        }
+
+    @staticmethod
+    def _default_speedtest() -> dict[str, Any]:
+        return {
+            "enabled": os.getenv("SPEEDTEST_ENABLED", "true").lower() == "true",
+            "interval_minutes": int(os.getenv("SPEEDTEST_INTERVAL_MIN", "60")),
+            "payload_mb": int(os.getenv("SPEEDTEST_PAYLOAD_MB", "4")),
+            "test_hub_to_hub": True,
+            "test_hub_to_spoke": True,
+            "retention_limit": 200,
         }
 
     @staticmethod
@@ -332,6 +344,9 @@ class StateStore:
             changed = True
         if "inter_protocol" not in self._state:
             self._state["inter_protocol"] = self._default_inter_protocol()
+            changed = True
+        if "speedtest" not in self._state:
+            self._state["speedtest"] = self._default_speedtest()
             changed = True
         se = self._state.get("gateways", {}).get("softether", {})
         if "ha_failover_mode" not in se:
@@ -1625,6 +1640,35 @@ class StateStore:
             self._bump_revision()
             self._save()
             return json.loads(json.dumps(ip_cfg))
+
+    def get_speedtest(self) -> dict[str, Any]:
+        with self._lock:
+            return json.loads(json.dumps(self._state.setdefault("speedtest", self._default_speedtest())))
+
+    def update_speedtest(self, updates: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            st = self._state.setdefault("speedtest", self._default_speedtest())
+            for bf in ("enabled", "test_hub_to_hub", "test_hub_to_spoke"):
+                if bf in updates and updates[bf] is not None:
+                    st[bf] = bool(updates[bf])
+            if "interval_minutes" in updates and updates["interval_minutes"] is not None:
+                iv = int(updates["interval_minutes"])
+                if not (5 <= iv <= 1440):
+                    raise StateError("interval_minutes must be between 5 and 1440.")
+                st["interval_minutes"] = iv
+            if "payload_mb" in updates and updates["payload_mb"] is not None:
+                mb = int(updates["payload_mb"])
+                if not (1 <= mb <= 32):
+                    raise StateError("payload_mb must be between 1 and 32 MB.")
+                st["payload_mb"] = mb
+            if "retention_limit" in updates and updates["retention_limit"] is not None:
+                ret = int(updates["retention_limit"])
+                if not (20 <= ret <= 2000):
+                    raise StateError("retention_limit must be between 20 and 2000.")
+                st["retention_limit"] = ret
+            self._bump_revision()
+            self._save()
+            return json.loads(json.dumps(st))
 
     def delete_sso_user(self, user_id: str) -> bool:
         with self._lock:

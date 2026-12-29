@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, Field
@@ -669,7 +669,7 @@ async def lifespan(_app: FastAPI):
     await controller.stop()
 
 
-app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.10.0.0", lifespan=lifespan)
+app = FastAPI(title="Vard网 (VardNet) — Dual-Stack Spoke PQC Console", version="2026.11.0.0", lifespan=lifespan)
 
 
 def _set_cookie(response: Response, username: str, role: str = "admin") -> None:
@@ -1255,6 +1255,69 @@ async def receive_signed_config_push(
     }
 
 
+def _verify_spoke_speedtest_auth(x_vardnet_timestamp: str, x_vardnet_signature: str, scope: str) -> None:
+    shared_key = (controller.settings.get("sso") or {}).get("shared_key") or ""
+    if not shared_key:
+        raise HTTPException(status_code=503, detail="Spoke shared signing key not configured.")
+    try:
+        ts_int = int(x_vardnet_timestamp)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid X-VardNet-Timestamp header.") from exc
+    if abs(int(time.time()) - ts_int) > 90:
+        raise HTTPException(status_code=401, detail="Speedtest request timestamp expired.")
+    expected = hmac.new(
+        shared_key.encode("utf-8"),
+        f"{ts_int}.{scope}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(expected, x_vardnet_signature or ""):
+        raise HTTPException(status_code=403, detail="Invalid HMAC-SHA256 speedtest signature.")
+
+
+@app.get("/api/internal/speedtest/ping")
+def internal_speedtest_ping(
+    x_vardnet_timestamp: str = Header(default=""),
+    x_vardnet_signature: str = Header(default=""),
+) -> dict[str, Any]:
+    _verify_spoke_speedtest_auth(x_vardnet_timestamp, x_vardnet_signature, "ping")
+    return {"pong": True, "spoke": SPOKE_NAME, "ts": time.time()}
+
+
+@app.get("/api/internal/speedtest/download")
+def internal_speedtest_download(
+    size_mb: int = Query(4, ge=1, le=32),
+    x_vardnet_timestamp: str = Header(default=""),
+    x_vardnet_signature: str = Header(default=""),
+) -> StreamingResponse:
+    _verify_spoke_speedtest_auth(x_vardnet_timestamp, x_vardnet_signature, f"download:{size_mb}")
+    total_bytes = size_mb * 1024 * 1024
+    chunk_64k = b"\xa5" * 65536
+
+    def _gen():
+        rem = total_bytes
+        while rem > 0:
+            n = min(rem, 65536)
+            yield chunk_64k if n == 65536 else chunk_64k[:n]
+            rem -= n
+
+    return StreamingResponse(_gen(), media_type="application/octet-stream", headers={"Content-Length": str(total_bytes)})
+
+
+@app.post("/api/internal/speedtest/upload")
+async def internal_speedtest_upload(
+    request: Request,
+    x_vardnet_timestamp: str = Header(default=""),
+    x_vardnet_signature: str = Header(default=""),
+) -> dict[str, Any]:
+    _verify_spoke_speedtest_auth(x_vardnet_timestamp, x_vardnet_signature, "upload")
+    t0 = time.perf_counter()
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    return {"ok": True, "received_bytes": total, "elapsed_ms": elapsed_ms}
+
+
 @app.get("/api/obfs")
 def get_spoke_obfs(_u: str = Depends(_verify_session)) -> dict[str, Any]:
     return tcp_relay.status()
@@ -1294,7 +1357,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 @app.get("/api/update-check")
 async def spoke_update_check(_u: str = Depends(_verify_session)) -> dict[str, Any]:
     import urllib.request
-    cur = "2026.10.0.0"
+    cur = "2026.11.0.0"
     out = {"current_version": cur, "latest_version": cur, "update_available": False, "release_url": "https://github.com/itmkoeln/vardnet/releases"}
     try:
         req = urllib.request.Request("https://api.github.com/repos/itmkoeln/vardnet/releases/latest", headers={"Accept": "application/vnd.github+json", "User-Agent": "VardNet"})
@@ -1312,7 +1375,7 @@ async def spoke_update_check(_u: str = Depends(_verify_session)) -> dict[str, An
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "app": "vardnet-spoke", "version": "2026.10.0.0", "spoke_name": SPOKE_NAME, "live": controller.live_mode, "setup_required": env_mgr.is_setup_required()}
+    return {"ok": True, "app": "vardnet-spoke", "version": "2026.11.0.0", "spoke_name": SPOKE_NAME, "live": controller.live_mode, "setup_required": env_mgr.is_setup_required()}
 
 
 @app.get("/")

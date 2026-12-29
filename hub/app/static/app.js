@@ -121,6 +121,7 @@ async function refreshAll() {
     renderRoamingClients();
     renderSecurityOps();
     renderMultiProtocolPanel();
+    renderSpeedtestPanel();
     checkHubUpdates();
   } catch (err) {
     console.error("Telemetry sync error:", err);
@@ -2870,6 +2871,106 @@ document.getElementById("btn-hs-preauth")?.addEventListener("click", async () =>
     out.classList.remove("hidden");
   }
 });
+
+// ---------------------------------------------------------------------------
+// PERIODIC & ON-DEMAND SPEEDTESTS (HUB <-> HUB & HUB <-> SPOKE)
+// ---------------------------------------------------------------------------
+async function renderSpeedtestPanel() {
+  try {
+    const data = await api("/api/speedtest").catch(() => null);
+    if (!data) return;
+    const cfg = data.config || {};
+    const tag = document.getElementById("st-status-tag");
+    if (tag) {
+      tag.textContent = data.running
+        ? "RUNNING..."
+        : cfg.enabled
+        ? `EVERY ${cfg.interval_minutes || 60} MIN (${cfg.payload_mb || 4} MB)`
+        : "SCHEDULER: OFF";
+      tag.className = `hud-tag ${data.running ? "amber" : cfg.enabled ? "cyan" : "muted"}`;
+    }
+    if (document.activeElement?.closest("#speedtest-config-form") === null) {
+      if (document.getElementById("st-enabled")) document.getElementById("st-enabled").checked = Boolean(cfg.enabled);
+      if (document.getElementById("st-h2h")) document.getElementById("st-h2h").checked = Boolean(cfg.test_hub_to_hub);
+      if (document.getElementById("st-h2s")) document.getElementById("st-h2s").checked = Boolean(cfg.test_hub_to_spoke);
+      if (document.getElementById("st-interval")) document.getElementById("st-interval").value = cfg.interval_minutes || 60;
+      if (document.getElementById("st-payload")) document.getElementById("st-payload").value = cfg.payload_mb || 4;
+    }
+    const tbody = document.getElementById("speedtest-tbody");
+    const rows = data.history || [];
+    if (tbody) {
+      tbody.innerHTML = rows.length
+        ? rows
+            .slice(0, 30)
+            .map(
+              (r) => `
+            <tr>
+              <td class="mono" style="font-size:10px">${escapeHtml((r.ts || "").replace("T", " ").slice(0, 19))}</td>
+              <td><span class="hud-tag ${r.target_type === "hub" ? "cyan" : "amber"}">${r.target_type === "hub" ? "HUB ↔ HUB" : "HUB ↔ SPOKE"}</span></td>
+              <td class="mono"><strong>${escapeHtml(r.target_name || r.target_id)}</strong></td>
+              <td class="mono">${r.download_mbps != null ? `<strong>${r.download_mbps} Mbps</strong>` : "—"}</td>
+              <td class="mono">${r.upload_mbps != null ? `<strong>${r.upload_mbps} Mbps</strong>` : "—"}</td>
+              <td class="mono">${r.rtt_ms != null ? `${r.rtt_ms} ms / ±${r.jitter_ms ?? 0} ms` : "—"}</td>
+              <td>
+                ${r.ok ? '<span class="hud-tag cyan">OK</span>' : `<span class="hud-tag alarm" title="${escapeHtml(r.error || "")}">FAIL</span>`}
+                <button class="hud-btn ghost sm" onclick="runSingleSpeedtest('${escapeHtml(r.target_type)}','${escapeHtml(r.target_id)}')">RE-TEST</button>
+              </td>
+            </tr>`
+            )
+            .join("")
+        : `<tr><td colspan="7" class="empty-cell">NO SPEEDTEST RESULTS YET — CLICK "RUN ALL SPEEDTESTS NOW".</td></tr>`;
+    }
+  } catch (err) {
+    console.warn("Speedtest panel error:", err);
+  }
+}
+
+document.getElementById("speedtest-config-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("st-msg");
+  try {
+    await api("/api/speedtest/config", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: document.getElementById("st-enabled").checked,
+        test_hub_to_hub: document.getElementById("st-h2h").checked,
+        test_hub_to_spoke: document.getElementById("st-h2s").checked,
+        interval_minutes: parseInt(document.getElementById("st-interval").value, 10) || 60,
+        payload_mb: parseInt(document.getElementById("st-payload").value, 10) || 4,
+      }),
+    });
+    msg.textContent = "SPEEDTEST SCHEDULE SAVED.";
+    renderSpeedtestPanel();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("btn-run-speedtest-all")?.addEventListener("click", async () => {
+  const msg = document.getElementById("st-msg");
+  msg.textContent = "MEASURING HUB ↔ HUB & HUB ↔ SPOKE LINKS...";
+  try {
+    const res = await api("/api/speedtest/run", { method: "POST" });
+    msg.textContent = `COMPLETED ${res.count || 0} SPEEDTEST(S).`;
+    renderSpeedtestPanel();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+window.runSingleSpeedtest = async function (targetType, targetId) {
+  const msg = document.getElementById("st-msg");
+  msg.textContent = `MEASURING ${targetType.toUpperCase()} ${targetId}...`;
+  try {
+    const res = await api(`/api/speedtest/run/${targetType}/${targetId}`, { method: "POST" });
+    msg.textContent = res.ok
+      ? `${res.target_name}: ↓ ${res.download_mbps} Mbps / ↑ ${res.upload_mbps} Mbps (${res.rtt_ms} ms)`
+      : `FAILED: ${res.error}`;
+    renderSpeedtestPanel();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+};
 
 (function setDynamicCopyright() {
   const el = document.getElementById("vardnet-copyright");

@@ -1,6 +1,6 @@
 # Vard网 (VardNet) — The Quantum-Safe Mesh Beacon
 
-> **Vard网 (VardNet)** *(Norwegian `varde` = guiding beacon + `网` = network)* — Release **2026.10.0.0 *"Juna Jaguaro"***
+> **Vard网 (VardNet)** *(Norwegian `varde` = guiding beacon + `网` = network)* — Release **2026.11.0.0 *"Kuraĝa Kolibro"***
 > **Self-healing, post-quantum WireGuard Dual-Stack Mesh** — built to link branch offices, homelabs, and datacenters with zero-trust speed and always-on resilience.
 >
 > Docker-based **WireGuard Dual-Stack Hub-and-Spoke** VPN platform for **IPv4 + IPv6 (ULA & GUA) LAN-to-LAN routing** on **Ubuntu 26.04 LTS**, featuring **Active/Active N-Node Hub HA (`wg-ha`)**, **Optional Direct Spoke-to-Spoke Links (`wg-direct`) with automatic Hub Failover**, **OpenVPN & SoftEther Cross-Protocol Gateways (Hub & Spokes)**, **Hub-to-Hub & Spoke SSO with RBAC**, **3D Rack & 2D Radar Telemetry Console**, **In-App Router Runbook** (Ubiquiti UDM Pro, OPNsense, FRITZ!Box, pfSense), and **Post-Quantum TLS 1.3** powered by Ubuntu 26.04's native OpenSSL 3.5.5 (**ML-KEM-1024**, **ML-KEM-768**, **ECDSA P-384**, and **ML-DSA-87**).
@@ -44,7 +44,7 @@
   - HMAC-SHA256 one-time SSO tickets with `jti` replay protection, per-Spoke derived keys, automatic `wg-ha` cluster sync, PBKDF2-HMAC-SHA256 user store, enforced `admin` / `operator` / `viewer` roles, built-in **RFC 6238 TOTP-MFA** with offline QR codes + **8 PBKDF2-hashed one-time Recovery Codes**, and Docker emergency CLI (`docker exec wg-hub vardnet-cli reset-mfa --user admin`).
 - **Security & Operations (`09 // SECURITY & OPS`):**
   - **Tamper-Evident SHA-256 Hash-Chained Audit Log** (`/data/audit.jsonl`) with chain verification (`GET /api/audit/verify`, `vardnet-cli verify-audit`) and JSONL export.
-  - **Prometheus `/metrics`** protected by rotatable Bearer Token + optional IP CIDR allowlist, plus **Multi-Provider Webhook Alerting** (Discord, Slack, Telegram, Gotify, Generic JSON).
+  - **Prometheus `/metrics`** protected by rotatable Bearer Token + optional IP CIDR allowlist (including **Periodic Hub ↔ Hub & Hub ↔ Spoke Speedtest** gauges for Download/Upload Mbps, RTT & Jitter), plus **Multi-Provider Webhook Alerting** (Discord, Slack, Telegram, Gotify, Generic JSON).
   - **Encrypted Backups ONLY (AES-256-GCM + PBKDF2-HMAC-SHA256):** Passphrase-protected `.vardnet.enc` export/restore; plaintext secret export permanently disabled.
   - **1-Click WireGuard PSK/Key Rotation** with HMAC-SHA256 signed Live Push over `wg0` and configurable 90-day rotation reminder.
 - **Telemetry Console & In-App Router Runbook:**

@@ -638,8 +638,53 @@
         </div>
       </section>
 
-      <!-- TAB 05: KERNEL DIAGNOSTICS -->
+      <!-- TAB 05: KERNEL DIAGNOSTICS & PERIODIC SPEEDTESTS -->
       <section id="tab-diagnostics" class="tab-panel hidden">
+        <!-- Periodic & On-Demand Speedtests (Hub <-> Hub & Hub <-> Spoke) -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">PERIODIC &amp; ON-DEMAND BENCHMARK // HUB &harr; HUB (WG-HA) &amp; HUB &harr; SPOKE (WG0)</div>
+              <h2>WIREGUARD TUNNEL SPEEDTESTS</h2>
+            </div>
+            <div class="head-actions">
+              <span id="st-status-tag" class="hud-tag cyan">SCHEDULER: ON</span>
+              <button id="btn-run-speedtest-all" class="hud-btn primary sm" type="button">RUN ALL SPEEDTESTS NOW</button>
+            </div>
+          </div>
+          <form id="speedtest-config-form" class="form-grid" style="margin-bottom:10px">
+            <label class="checkbox-row"><input type="checkbox" id="st-enabled" checked /><span>ENABLE PERIODIC SPEEDTESTS</span></label>
+            <label class="checkbox-row"><input type="checkbox" id="st-h2h" checked /><span>TEST HUB &harr; HUB PEERS (WG-HA)</span></label>
+            <label class="checkbox-row"><input type="checkbox" id="st-h2s" checked /><span>TEST HUB &harr; SPOKE NODES (WG0)</span></label>
+            <label class="hud-field"><span>INTERVAL (MINUTES, 5–1440)</span><input type="number" id="st-interval" value="60" min="5" max="1440" /></label>
+            <label class="hud-field"><span>PAYLOAD SIZE (MB, 1–32)</span><input type="number" id="st-payload" value="4" min="1" max="32" /></label>
+            <div class="form-actions" style="align-items:flex-end">
+              <button type="submit" class="hud-btn primary sm">SAVE SCHEDULE</button>
+              <span id="st-msg" class="panel-note"></span>
+            </div>
+          </form>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead>
+                <tr>
+                  <th>TIMESTAMP (UTC)</th>
+                  <th>LINK TYPE</th>
+                  <th>TARGET</th>
+                  <th>DOWNLOAD</th>
+                  <th>UPLOAD</th>
+                  <th>RTT / JITTER</th>
+                  <th>STATUS / ACTION</th>
+                </tr>
+              </thead>
+              <tbody id="speedtest-tbody">
+                <tr><td colspan="7" class="empty-cell">NO SPEEDTEST RESULTS YET — CLICK "RUN ALL SPEEDTESTS NOW".</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="two-col">
           <div class="hud-panel"><span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span><div class="panel-head"><h2>WG SHOW (WG0)</h2><button id="btn-reload-diag" class="hud-btn ghost">REFRESH</button></div><pre id="diag-wg" class="code-box">LOADING...</pre></div>
           <div class="hud-panel"><span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span><div class="panel-head"><h2>WG-HA INTERNAL MESH</h2></div><pre id="diag-wgha" class="code-box">LOADING...</pre></div>
@@ -1166,7 +1211,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.10.0.0 "JUNA JAGUARO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.11.0.0 "KURAĜA KOLIBRO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

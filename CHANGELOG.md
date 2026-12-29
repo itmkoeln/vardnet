@@ -7,6 +7,18 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.11.0.0] — *"Kuraĝa Kolibro"* (2026-12-29)
+*Brave Hummingbird — Periodic & On-Demand Speedtests between Hub ↔ Hub Nodes (`wg-ha`) and Hub ↔ Spoke Nodes (`wg0`)*
+
+### Added
+- **Periodic & On-Demand WireGuard Tunnel Speedtest Engine (`hub/app/speedtest_manager.py`):**
+  - Measures real **Download Mbps**, **Upload Mbps**, **RTT (ms)**, and **Jitter (ms)** over the encrypted `wg-ha` mesh (**Hub ↔ Hub**) and `wg0` tunnel (**Hub ↔ Spoke**) using HMAC-SHA256 authenticated streaming endpoints (`/api/internal/speedtest/ping`, `/download`, `/upload`) on both Hub and Spoke containers (`client_max_body_size 40m` in Nginx).
+  - Configurable periodic scheduler (`enabled`, `interval_minutes` 5–1440, `payload_mb` 1–32 MB, separate `test_hub_to_hub` & `test_hub_to_spoke` toggles) with persistent JSONL history (`/data/speedtests.jsonl`).
+  - **1-Click Web UI Controls (`05 // KERNEL DIAGNOSTICS`):** Configure schedule, trigger **`RUN ALL SPEEDTESTS NOW`** or single-node **`RE-TEST`**, and inspect live historical throughput/latency results.
+  - **Prometheus Metrics Export:** Exposes `vardnet_speedtest_download_mbps`, `vardnet_speedtest_upload_mbps`, `vardnet_speedtest_rtt_ms`, and `vardnet_speedtest_jitter_ms` on `/metrics`.
+
+---
+
 ## [2026.10.0.0] — *"Juna Jaguaro"* (2026-12-29)
 *Young Jaguar — Multi-Protocol Hub Engine (Headscale, strongSwan IKEv2/IPsec, ocserv OpenConnect, Nebula VPN, ZeroTier One, Tinc & SoftEther SSTP), Cross-Protocol Interaccess Matrix, SoftEther Multi-Hub HA Failover & Unified Process Supervisor*
 

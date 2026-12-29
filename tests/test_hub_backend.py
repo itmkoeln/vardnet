@@ -914,6 +914,50 @@ class TestWireGuardPQCHub(unittest.TestCase):
             self.assertIn("ACTIVE-ACTIVE", se_guide)
             self.assertIn("hub2.vpn.example.com", se_guide)
 
+    def test_periodic_speedtest_auth_storage_and_prometheus_metrics(self) -> None:
+        import time
+        from security_ops import render_prometheus_metrics
+        from speedtest_manager import sign_speedtest_request, verify_speedtest_signature
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            store = self._make_store(tmp)
+            st_cfg = store.update_speedtest({"enabled": True, "interval_minutes": 15, "payload_mb": 8})
+            self.assertEqual(st_cfg["interval_minutes"], 15)
+            self.assertEqual(st_cfg["payload_mb"], 8)
+            with self.assertRaises(StateError):
+                store.update_speedtest({"interval_minutes": 1})
+            with self.assertRaises(StateError):
+                store.update_speedtest({"payload_mb": 64})
+
+            ts = str(int(time.time()))
+            sig = sign_speedtest_request("cluster-secret-key", ts, "download:4")
+            self.assertTrue(verify_speedtest_signature("cluster-secret-key", ts, sig, "download:4")[0])
+            self.assertFalse(verify_speedtest_signature("cluster-secret-key", ts, sig, "download:8")[0])
+            self.assertFalse(verify_speedtest_signature("cluster-secret-key", "1000000", sig, "download:4")[0])
+
+            prom = render_prometheus_metrics(
+                snap=store.snapshot(),
+                ha_status={"node_id": "hub-1", "is_active": True, "has_quorum": True, "cluster_size": 3, "reachable_nodes": 3},
+                telemetry={},
+                audit_health={"valid": True, "total_entries": 1},
+                speedtests=[
+                    {
+                        "target_type": "hub",
+                        "target_id": "hub-2",
+                        "target_name": "hub-2",
+                        "download_mbps": 842.5,
+                        "upload_mbps": 790.2,
+                        "rtt_ms": 1.8,
+                        "jitter_ms": 0.25,
+                        "ok": True,
+                    }
+                ],
+                version="2026.11.0.0",
+            )
+            self.assertIn('vardnet_speedtest_download_mbps{node="hub-1",target_type="hub",target="hub-2"} 842.5', prom)
+            self.assertIn('vardnet_speedtest_upload_mbps{node="hub-1",target_type="hub",target="hub-2"} 790.2', prom)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

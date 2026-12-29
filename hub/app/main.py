@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, Field
@@ -24,6 +24,7 @@ from ha_manager import HAManager
 from install_env import HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager
 from pqc_manager import apply_pqc_settings, get_current_pqc_config, install_custom_cert, issue_certbot_cert
 from protocols_manager import ALL_PROTOCOLS, MultiProtocolManager
+from speedtest_manager import SpeedtestManager, verify_speedtest_signature
 from security_ops import (
     AuditLogManager,
     build_otpauth_uri,
@@ -233,6 +234,12 @@ ha_mgr = HAManager(
     get_online_spokes_fn=_get_local_online_spokes,
     on_transit_change_fn=lambda: _sync_wireguard(),
 )
+speedtest_mgr = SpeedtestManager(
+    history_path=DATA_PATH.parent / "speedtests.jsonl",
+    get_state_fn=store.snapshot,
+    get_ha_status_fn=ha_mgr.status,
+    node_id=ha_mgr.node_id,
+)
 
 
 def _seed_demo_spokes_if_requested() -> None:
@@ -281,7 +288,7 @@ def _seed_demo_spokes_if_requested() -> None:
 
 
 _update_cache: dict[str, Any] = {"ts": 0.0, "data": None}
-CURRENT_VERSION = "2026.10.0.0"
+CURRENT_VERSION = "2026.11.0.0"
 
 
 async def _expiry_reaper_loop() -> None:
@@ -307,6 +314,7 @@ async def lifespan(_app: FastAPI):
         _seed_demo_spokes_if_requested()
     _sync_wireguard()
     ha_mgr.start()
+    speedtest_mgr.start()
     reaper_task = asyncio.create_task(_expiry_reaper_loop())
     if tcp_relay.enabled:
         await tcp_relay.apply(enabled=True, wg_port=store.get_hub()["listen_port"])
@@ -316,6 +324,7 @@ async def lifespan(_app: FastAPI):
         await reaper_task
     except asyncio.CancelledError:
         pass
+    await speedtest_mgr.stop()
     proto_mgr.stop_all()
     await tcp_relay.stop()
     await ha_mgr.stop()
@@ -563,6 +572,15 @@ class InterProtocolUpdateRequest(BaseModel):
     enabled: bool | None = None
     allow_all: bool | None = None
     allowed_pairs: list[list[str]] | None = None
+
+
+class SpeedtestConfigRequest(BaseModel):
+    enabled: bool | None = None
+    interval_minutes: int | None = None
+    payload_mb: int | None = None
+    test_hub_to_hub: bool | None = None
+    test_hub_to_spoke: bool | None = None
+    retention_limit: int | None = None
 
 
 class SoftEtherUserCreateRequest(BaseModel):
@@ -2338,6 +2356,7 @@ def prometheus_metrics(request: Request) -> PlainTextResponse:
         ha_status=ha_mgr.status(),
         telemetry=tel,
         audit_health=audit_mgr.verify_chain(),
+        speedtests=list(speedtest_mgr.latest_by_target().values()),
         version=CURRENT_VERSION,
     )
     return PlainTextResponse(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
@@ -2867,6 +2886,134 @@ def get_hub_process_logs(
     _user: dict[str, str] = Depends(_verify_session),
 ) -> dict[str, Any]:
     return {"name": name, "logs": proto_mgr.read_logs(name, tail_lines=lines)}
+
+
+# ---------------------------------------------------------------------------
+# Periodic & On-Demand Speedtests (Hub <-> Hub over wg-ha & Hub <-> Spoke over wg0)
+# ---------------------------------------------------------------------------
+def _verify_hub_speedtest_auth(x_vardnet_timestamp: str, x_vardnet_signature: str, scope: str) -> None:
+    signing_key = (store.get_sso() or {}).get("signing_key") or ""
+    ok, reason = verify_speedtest_signature(signing_key, x_vardnet_timestamp, x_vardnet_signature, scope)
+    if not ok:
+        raise HTTPException(status_code=403, detail=reason)
+
+
+@app.get("/api/internal/speedtest/ping")
+def hub_internal_speedtest_ping(
+    x_vardnet_timestamp: str = Header(default=""),
+    x_vardnet_signature: str = Header(default=""),
+) -> dict[str, Any]:
+    _verify_hub_speedtest_auth(x_vardnet_timestamp, x_vardnet_signature, "ping")
+    return {"pong": True, "node_id": ha_mgr.node_id, "ts": time.time()}
+
+
+@app.get("/api/internal/speedtest/download")
+def hub_internal_speedtest_download(
+    size_mb: int = Query(4, ge=1, le=32),
+    x_vardnet_timestamp: str = Header(default=""),
+    x_vardnet_signature: str = Header(default=""),
+) -> StreamingResponse:
+    _verify_hub_speedtest_auth(x_vardnet_timestamp, x_vardnet_signature, f"download:{size_mb}")
+    total_bytes = size_mb * 1024 * 1024
+    chunk_64k = b"\xa5" * 65536
+
+    def _gen():
+        rem = total_bytes
+        while rem > 0:
+            n = min(rem, 65536)
+            yield chunk_64k if n == 65536 else chunk_64k[:n]
+            rem -= n
+
+    return StreamingResponse(_gen(), media_type="application/octet-stream", headers={"Content-Length": str(total_bytes)})
+
+
+@app.post("/api/internal/speedtest/upload")
+async def hub_internal_speedtest_upload(
+    request: Request,
+    x_vardnet_timestamp: str = Header(default=""),
+    x_vardnet_signature: str = Header(default=""),
+) -> dict[str, Any]:
+    _verify_hub_speedtest_auth(x_vardnet_timestamp, x_vardnet_signature, "upload")
+    t0 = time.perf_counter()
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    return {"ok": True, "received_bytes": total, "elapsed_ms": elapsed_ms}
+
+
+@app.get("/api/speedtest")
+def get_speedtest_status(_user: dict[str, str] = Depends(_verify_session)) -> dict[str, Any]:
+    return speedtest_mgr.status_summary()
+
+
+@app.put("/api/speedtest/config")
+def update_speedtest_config(
+    body: SpeedtestConfigRequest,
+    session: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    _require_quorum_write()
+    try:
+        cfg = store.update_speedtest(body.model_dump(exclude_none=True))
+    except StateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _audit_event(actor=session["user"], action="SPEEDTEST_CONFIG_UPDATED", target="speedtest", severity="info", detail=cfg)
+    return speedtest_mgr.status_summary()
+
+
+@app.post("/api/speedtest/run")
+async def run_all_speedtests(session: dict[str, str] = Depends(_require_operator)) -> dict[str, Any]:
+    results = await speedtest_mgr.run_all(trigger=f"manual:{session['user']}")
+    _audit_event(actor=session["user"], action="SPEEDTEST_RUN_ALL", target="cluster", severity="info", detail={"count": len(results)})
+    return {"ok": True, "count": len(results), "results": results, **speedtest_mgr.status_summary()}
+
+
+@app.post("/api/speedtest/run/{target_type}/{target_id}")
+async def run_single_speedtest(
+    target_type: str,
+    target_id: str,
+    session: dict[str, str] = Depends(_require_operator),
+) -> dict[str, Any]:
+    snap = store.snapshot()
+    cfg = snap.get("speedtest") or {}
+    payload_mb = int(cfg.get("payload_mb", 4))
+    retention = int(cfg.get("retention_limit", 200))
+    signing_key = (snap.get("sso") or {}).get("signing_key") or ""
+
+    if target_type == "hub":
+        peer = next((p for p in (ha_mgr.status().get("peers") or []) if str(p.get("node_id")) == target_id), None)
+        if not peer or not peer.get("wg_ip_v4"):
+            raise HTTPException(status_code=404, detail=f"HA Hub peer '{target_id}' not found.")
+        res = await speedtest_mgr.measure_target(
+            target_type="hub",
+            target_id=target_id,
+            target_name=target_id,
+            base_url=f"https://{peer['wg_ip_v4']}:8443",
+            shared_key=signing_key,
+            payload_mb=payload_mb,
+            trigger=f"manual:{session['user']}",
+            retention_limit=retention,
+        )
+        return res
+
+    if target_type == "spoke":
+        sp = store.get_spoke(target_id)
+        if not sp or not sp.get("tunnel_ip_v4"):
+            raise HTTPException(status_code=404, detail=f"Spoke '{target_id}' not found.")
+        spoke_key = derive_spoke_sso_key(signing_key, sp["id"]) if signing_key else ""
+        res = await speedtest_mgr.measure_target(
+            target_type="spoke",
+            target_id=sp["id"],
+            target_name=sp["name"],
+            base_url=f"https://{sp['tunnel_ip_v4']}:8444",
+            shared_key=spoke_key,
+            payload_mb=payload_mb,
+            trigger=f"manual:{session['user']}",
+            retention_limit=retention,
+        )
+        return res
+
+    raise HTTPException(status_code=400, detail="target_type must be 'hub' or 'spoke'.")
 
 
 # ---------------------------------------------------------------------------

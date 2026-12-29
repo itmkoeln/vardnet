@@ -521,7 +521,8 @@ def render_prometheus_metrics(
     ha_status: dict[str, Any],
     telemetry: dict[str, dict[str, Any]],
     audit_health: dict[str, Any],
-    version: str = "2026.9.0.0",
+    speedtests: list[dict[str, Any]] | None = None,
+    version: str = "2026.11.0.0",
 ) -> str:
     node_id = _prom_escape(ha_status.get("node_id", "hub-1"))
     lines = [
@@ -589,6 +590,29 @@ def render_prometheus_metrics(
     lines.append("# HELP vardnet_audit_chain_valid 1 if SHA-256 audit log chain integrity is intact.")
     lines.append("# TYPE vardnet_audit_chain_valid gauge")
     lines.append(f'vardnet_audit_chain_valid{{node="{node_id}"}} {1 if audit_health.get("valid", True) else 0}')
+
+    if speedtests:
+        lines.append("# HELP vardnet_speedtest_download_mbps Latest measured WireGuard download throughput in Mbps.")
+        lines.append("# TYPE vardnet_speedtest_download_mbps gauge")
+        lines.append("# HELP vardnet_speedtest_upload_mbps Latest measured WireGuard upload throughput in Mbps.")
+        lines.append("# TYPE vardnet_speedtest_upload_mbps gauge")
+        lines.append("# HELP vardnet_speedtest_rtt_ms Latest measured HTTP/WG round-trip latency in ms.")
+        lines.append("# TYPE vardnet_speedtest_rtt_ms gauge")
+        lines.append("# HELP vardnet_speedtest_jitter_ms Latest measured RTT jitter in ms.")
+        lines.append("# TYPE vardnet_speedtest_jitter_ms gauge")
+        for st in speedtests:
+            if not st.get("ok"):
+                continue
+            tt = _prom_escape(st.get("target_type", "unknown"))
+            tn = _prom_escape(st.get("target_name", st.get("target_id", "unknown")))
+            if st.get("download_mbps") is not None:
+                lines.append(f'vardnet_speedtest_download_mbps{{node="{node_id}",target_type="{tt}",target="{tn}"}} {st["download_mbps"]}')
+            if st.get("upload_mbps") is not None:
+                lines.append(f'vardnet_speedtest_upload_mbps{{node="{node_id}",target_type="{tt}",target="{tn}"}} {st["upload_mbps"]}')
+            if st.get("rtt_ms") is not None:
+                lines.append(f'vardnet_speedtest_rtt_ms{{node="{node_id}",target_type="{tt}",target="{tn}"}} {st["rtt_ms"]}')
+            if st.get("jitter_ms") is not None:
+                lines.append(f'vardnet_speedtest_jitter_ms{{node="{node_id}",target_type="{tt}",target="{tn}"}} {st["jitter_ms"]}')
 
     return "\n".join(lines) + "\n"
 
