@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { buildHubExpansionArtifacts, buildSpokeExpansionArtifacts } from "./deploy_generator.mjs";
 import { DnsManager } from "./dns_manager.mjs";
+import { FirewallManager, evaluatePacket, renderIptablesPlan } from "./firewall_manager.mjs";
 import { FrrManager } from "./frr_manager.mjs";
 import { GatewayManager } from "./gateway_manager.mjs";
 import { HAManager } from "./ha_manager.mjs";
@@ -68,7 +69,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.27.0.0";
+export const CURRENT_VERSION = "2026.28.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -82,6 +83,7 @@ const wgMgr = new WireGuardManager(WG_CONFIG_DIR);
 const gwMgr = new GatewayManager(path.join(DATA_DIR, "gateways"));
 const protoMgr = new MultiProtocolManager(path.join(DATA_DIR, "protocols"), path.join(DATA_DIR, "logs"));
 const dnsMgr = new DnsManager(path.join(DATA_DIR, "dns"), path.join(DATA_DIR, "logs"));
+const fwMgr = new FirewallManager();
 const frrMgr = new FrrManager(path.join(DATA_DIR, "frr"));
 const qosMgr = new QosTrafficManager({
   historyPath: path.join(DATA_DIR, "traffic-ts.jsonl"),
@@ -100,7 +102,7 @@ const pskRotator = new PskRotationManager({
   renderSpokeBundleFn: (snap, sid) => wgMgr.renderSpokeBundle(snap, sid),
   generatePskFn: generatePsk,
   syncWireguardFn: () => syncWireguard(),
-  canRunFn: () => haMgr.isActive && haMgr.canWrite(),
+  canRunFn: () => haMgr.isConfigLeader && haMgr.canWrite(),
   onRotatedFn: (ev) => {
     auditEvent({
       actor: ev.actor,
@@ -230,6 +232,7 @@ function syncWireguard(activate = null) {
   gwMgr.applyGateways(snap, shouldActivate, haMgr.status());
   protoMgr.applyAll(snap, shouldActivate);
   dnsMgr.apply(snap, shouldActivate, readSpokeLanCache());
+  fwMgr.applyFirewall(snap, shouldActivate);
   qosMgr.applyQos(snap, shouldActivate);
   frrMgr.apply(snap, shouldActivate);
 }
@@ -1438,6 +1441,65 @@ async function handleRequest(req, res) {
       const tf = url.searchParams.get("timeframe") || "1h";
       const target = url.searchParams.get("target") || "all";
       return sendJson(res, 200, qosMgr.queryHistory({ timeframe: tf, target }));
+    }
+
+    // Granular L3/L4 Firewall Rules & Site Groups (Tenants)
+    if (m === "GET" && p === "/api/firewall") {
+      const snap = store.snapshot();
+      const plan = renderIptablesPlan(snap);
+      return sendJson(res, 200, {
+        live_mode: fwMgr.liveMode,
+        last_error: fwMgr.lastError,
+        rules: store.listFirewallRules(),
+        site_groups: store.listSiteGroups(),
+        v4_rule_count: plan.v4Rules.length,
+        v6_rule_count: plan.v6Rules.length,
+        counters: fwMgr.getLiveCounters(),
+      });
+    }
+    if (m === "POST" && p === "/api/firewall/rules") {
+      requireOp(); requireQuorum();
+      const r = store.createFirewallRule(await readJsonBody(req));
+      syncWireguard();
+      auditEvent({ actor: session.user, category: "security", action: "FW_RULE_CREATED", target: r.name, detail: { action: r.action, protocol: r.protocol, source: r.source, destination: r.destination, dport: r.dport } });
+      return sendJson(res, 201, r);
+    }
+    const fwRuleMatch = p.match(/^\/api\/firewall\/rules\/([^/]+)$/);
+    if (fwRuleMatch) {
+      if (m === "PUT") {
+        requireOp(); requireQuorum();
+        const r = store.updateFirewallRule(fwRuleMatch[1], await readJsonBody(req));
+        syncWireguard();
+        auditEvent({ actor: session.user, category: "security", action: "FW_RULE_UPDATED", target: r.name });
+        return sendJson(res, 200, r);
+      }
+      if (m === "DELETE") {
+        requireOp(); requireQuorum();
+        const ok = store.deleteFirewallRule(fwRuleMatch[1]);
+        syncWireguard();
+        auditEvent({ actor: session.user, category: "security", action: "FW_RULE_DELETED", target: fwRuleMatch[1], severity: "warn" });
+        return sendJson(res, 200, { ok });
+      }
+    }
+    if (m === "POST" && p === "/api/firewall/evaluate") {
+      requireOp();
+      const b = await readJsonBody(req);
+      return sendJson(res, 200, evaluatePacket({ state: store.snapshot(), srcIp: b.src_ip, dstIp: b.dst_ip, protocol: b.protocol || "tcp", dport: b.dport }));
+    }
+    if (m === "POST" && p === "/api/site-groups") {
+      requireOp(); requireQuorum();
+      const g = store.upsertSiteGroup(await readJsonBody(req));
+      syncWireguard();
+      auditEvent({ actor: session.user, category: "security", action: "SITE_GROUP_SAVED", target: g.name, detail: { isolated: g.isolated, allowed_groups: g.allowed_groups } });
+      return sendJson(res, 201, g);
+    }
+    const sgMatch = p.match(/^\/api\/site-groups\/([^/]+)$/);
+    if (m === "DELETE" && sgMatch) {
+      requireOp(); requireQuorum();
+      const ok = store.deleteSiteGroup(sgMatch[1]);
+      syncWireguard();
+      auditEvent({ actor: session.user, category: "security", action: "SITE_GROUP_DELETED", target: sgMatch[1], severity: "warn" });
+      return sendJson(res, 200, { ok });
     }
 
     // Complete FRRouting (zebra + bgpd + ospfd + ospf6d + bfdd) — per-Hub node config in Coexistence Mode

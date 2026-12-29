@@ -952,6 +952,69 @@
           <div class="hud-panel"><span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span><div class="panel-head"><h2>IPTABLES (WG_SPOKE_FWD)</h2></div><pre id="diag-ipt-v4" class="code-box">LOADING...</pre></div>
           <div class="hud-panel"><span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span><div class="panel-head"><h2>IP6TABLES (WG_SPOKE_FWD6)</h2></div><pre id="diag-ipt-v6" class="code-box">LOADING...</pre></div>
         </div>
+
+        <!-- Granular L3/L4 Firewall Rules & Site Groups (Tenants) -->
+        <div class="grid-2 compact-top">
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">VARDNET_L4_FWD / VARDNET_L4_FWD6 · STATEFUL IPTABLES &amp; IP6TABLES</div>
+                <h2>L3/L4 FIREWALL-REGEL-EDITOR</h2>
+              </div>
+              <span id="fw-status-badge" class="hud-tag cyan">READY</span>
+            </div>
+            <form id="fw-rule-form" class="form-grid">
+              <label class="hud-field"><span>NAME</span><input type="text" id="fw-name" placeholder="e.g. Allow HTTPS Berlin->Munich" required /></label>
+              <label class="hud-field"><span>PRIORITY</span><input type="number" id="fw-prio" value="100" min="1" max="9999" /></label>
+              <label class="hud-field"><span>ACTION</span><select id="fw-action"><option value="ACCEPT">ACCEPT</option><option value="DROP">DROP</option><option value="REJECT">REJECT</option></select></label>
+              <label class="hud-field"><span>PROTOCOL</span><select id="fw-proto"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="icmp">ICMP</option><option value="icmpv6">ICMPv6</option><option value="all">ALL</option></select></label>
+              <label class="hud-field"><span>SOURCE (any / CIDR / spoke:&lt;id&gt; / group:&lt;name&gt;)</span><input type="text" id="fw-src" value="any" /></label>
+              <label class="hud-field"><span>DESTINATION</span><input type="text" id="fw-dst" value="any" /></label>
+              <label class="hud-field"><span>PORT / RANGE (TCP/UDP)</span><input type="text" id="fw-dport" placeholder="443 or 8000:8080" /></label>
+              <label class="checkbox-row"><input type="checkbox" id="fw-log" /><span>LOG DROPS (KERNEL)</span></label>
+              <div class="full-width form-actions"><button type="submit" class="hud-btn primary sm">+ ADD FIREWALL RULE</button><span id="fw-msg" class="panel-note"></span></div>
+            </form>
+            <div class="table-wrap compact-top">
+              <table class="hud-table">
+                <thead><tr><th>PRIO</th><th>ACTION</th><th>RULE</th><th>MATCH</th><th>OPS</th></tr></thead>
+                <tbody id="fw-rules-tbody"><tr><td colspan="5" class="empty-cell">NO CUSTOM L3/L4 RULES CONFIGURED.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="hud-panel">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <div class="panel-head">
+              <div>
+                <div class="panel-eyebrow">MULTI-TENANT ISOLATION · 5-TUPLE POLICY SIMULATOR</div>
+                <h2>MANDANTEN / SITE-GRUPPEN &amp; PACKET TESTER</h2>
+              </div>
+            </div>
+            <form id="sg-form" class="form-grid">
+              <label class="hud-field"><span>GROUP NAME</span><input type="text" id="sg-name" placeholder="prod / dmz / customer-a" required /></label>
+              <label class="hud-field"><span>ALLOWED PEER GROUPS (CSV)</span><input type="text" id="sg-allowed" placeholder="e.g. shared-services" /></label>
+              <label class="hud-field full-width"><span>DESCRIPTION</span><input type="text" id="sg-desc" placeholder="Isolated production sites" /></label>
+              <label class="checkbox-row full-width"><input type="checkbox" id="sg-isolated" checked /><span>ISOLATE GROUP (DROP CROSS-GROUP TRAFFIC BY DEFAULT)</span></label>
+              <div class="full-width form-actions"><button type="submit" class="hud-btn primary sm">+ SAVE SITE GROUP</button><span id="sg-msg" class="panel-note"></span></div>
+            </form>
+            <div class="table-wrap compact-top">
+              <table class="hud-table">
+                <thead><tr><th>GROUP</th><th>ISOLATION</th><th>ALLOWED</th><th>DEL</th></tr></thead>
+                <tbody id="sg-tbody"></tbody>
+              </table>
+            </div>
+            <form id="fw-eval-form" class="form-grid compact-top">
+              <label class="hud-field"><span>TEST SRC IP</span><input type="text" id="fwe-src" placeholder="172.30.10.5" required /></label>
+              <label class="hud-field"><span>TEST DST IP</span><input type="text" id="fwe-dst" placeholder="172.30.20.10" required /></label>
+              <label class="hud-field"><span>PROTO</span><select id="fwe-proto"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="icmp">ICMP</option></select></label>
+              <label class="hud-field"><span>PORT</span><input type="number" id="fwe-port" value="443" /></label>
+              <div class="full-width form-actions"><button type="submit" class="hud-btn ghost sm">TEST PACKET POLICY</button><span id="fwe-out" class="panel-note"></span></div>
+            </form>
+          </div>
+        </div>
       </section>
       <!-- TAB 06: IN-APP ROUTER RUNBOOK (UDM PRO, OPNSENSE, FRITZBOX, PFSENSE) -->
       <section id="tab-runbook" class="tab-panel hidden">
@@ -1789,7 +1852,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.27.0.0 "EKSTRA ELEFANTO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.28.0.0 "FORTA FALKO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

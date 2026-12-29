@@ -132,6 +132,7 @@ export class PskRotationManager {
         }
 
         this.rotateSpokeFn(sp.id, { rotatePsk: true, rotateKeypair: false, newPsk });
+        this.syncWireguardFn();
         rotatedCount++;
         results.push({
           spoke_id: sp.id,
@@ -140,10 +141,6 @@ export class PskRotationManager {
           rotated: true,
           detail: pushResult ? (pushResult.ok ? "256-bit PSK pushed live (500ms zero-downtime)" : `Forced without push: ${pushResult.error}`) : "256-bit PSK rotated locally",
         });
-      }
-
-      if (rotatedCount > 0) {
-        this.syncWireguardFn();
       }
 
       const ranAt = new Date(nowMs).toISOString();

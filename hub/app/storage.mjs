@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { defaultDnsConfig } from "./dns_manager.mjs";
+import { ALLOWED_FW_ACTIONS, ALLOWED_FW_PROTOS, defaultSiteGroups, sanitizePortSpec } from "./firewall_manager.mjs";
 import { cidrContainsIp, cidrsOverlap, classifyCidr, normalizeCidrs, nthHost, parseCidr } from "./ip_utils.mjs";
 import { defaultPskRotationConfig } from "./psk_rotation_manager.mjs";
 import { defaultQosConfig } from "./qos_traffic_manager.mjs";
@@ -385,6 +386,7 @@ export class StateStore {
       public_key: pub,
       preshared_key: this.pskFn(),
       enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : true,
+      site_group: String(payload.site_group || "default").trim().toLowerCase() || "default",
       route_to_all: payload.route_to_all !== undefined ? Boolean(payload.route_to_all) : true,
       allowed_spokes: Array.isArray(payload.allowed_spokes) ? [...payload.allowed_spokes] : [],
       nat_masquerade: Boolean(payload.nat_masquerade),
@@ -1032,6 +1034,127 @@ export class StateStore {
     this._bumpRevision();
     this._save();
     return clone(cur);
+  }
+
+  listSiteGroups() {
+    if (!Array.isArray(this._state.site_groups) || !this._state.site_groups.length) {
+      this._state.site_groups = defaultSiteGroups();
+    }
+    return clone(this._state.site_groups);
+  }
+
+  upsertSiteGroup(payload = {}) {
+    const name = String(payload.name || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+    if (!name) throw new StateError("Site group name is required (a-z, 0-9, -, _).");
+    const groups = (this._state.site_groups ||= defaultSiteGroups());
+    const allowed = Array.isArray(payload.allowed_groups)
+      ? payload.allowed_groups.map((x) => String(x).trim().toLowerCase()).filter(Boolean)
+      : String(payload.allowed_groups || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+    const existing = groups.find((g) => g.name === name);
+    if (existing) {
+      if (payload.description !== undefined) existing.description = String(payload.description).trim().slice(0, 120);
+      if (payload.isolated !== undefined) existing.isolated = Boolean(payload.isolated);
+      existing.allowed_groups = allowed;
+      this._bumpRevision();
+      this._save();
+      return clone(existing);
+    }
+    const created = {
+      id: `grp-${uid(8)}`,
+      name,
+      description: String(payload.description || "").trim().slice(0, 120),
+      isolated: Boolean(payload.isolated),
+      allowed_groups: allowed,
+    };
+    groups.push(created);
+    this._bumpRevision();
+    this._save();
+    return clone(created);
+  }
+
+  deleteSiteGroup(groupId) {
+    const groups = (this._state.site_groups ||= defaultSiteGroups());
+    const target = groups.find((g) => g.id === groupId || g.name === groupId);
+    if (!target || target.name === "default") return false;
+    this._state.site_groups = groups.filter((g) => g.id !== target.id);
+    for (const sp of this._state.spokes || []) {
+      if (sp.site_group === target.name) sp.site_group = "default";
+    }
+    this._bumpRevision();
+    this._save();
+    return true;
+  }
+
+  listFirewallRules() {
+    return clone((this._state.firewall_rules || []).slice().sort((a, b) => Number(a.priority || 100) - Number(b.priority || 100)));
+  }
+
+  createFirewallRule(payload = {}) {
+    const action = String(payload.action || "DROP").trim().toUpperCase();
+    if (!ALLOWED_FW_ACTIONS.has(action)) throw new StateError(`Invalid firewall action '${action}'.`);
+    const protocol = String(payload.protocol || "all").trim().toLowerCase();
+    if (!ALLOWED_FW_PROTOS.has(protocol)) throw new StateError(`Invalid firewall protocol '${protocol}'.`);
+    let dport = "";
+    if (protocol === "tcp" || protocol === "udp") {
+      try { dport = sanitizePortSpec(payload.dport); } catch (e) { throw new StateError(e.message); }
+    }
+    const rule = {
+      id: `fw-${uid(8)}`,
+      priority: Math.max(1, Math.min(Number(payload.priority || 100), 9999)),
+      enabled: payload.enabled !== false,
+      name: String(payload.name || `${action} ${protocol.toUpperCase()}`).trim().slice(0, 80),
+      action,
+      protocol,
+      source: String(payload.source || "any").trim().slice(0, 120) || "any",
+      destination: String(payload.destination || "any").trim().slice(0, 120) || "any",
+      dport,
+      log_drops: Boolean(payload.log_drops),
+      comment: String(payload.comment || "").trim().slice(0, 160),
+      created_at: new Date().toISOString(),
+    };
+    const rules = (this._state.firewall_rules ||= []);
+    rules.push(rule);
+    this._bumpRevision();
+    this._save();
+    return clone(rule);
+  }
+
+  updateFirewallRule(ruleId, payload = {}) {
+    const rules = (this._state.firewall_rules ||= []);
+    const r = rules.find((x) => x.id === ruleId);
+    if (!r) throw new StateError("Firewall rule not found.");
+    if (payload.enabled !== undefined) r.enabled = Boolean(payload.enabled);
+    if (payload.priority !== undefined) r.priority = Math.max(1, Math.min(Number(payload.priority) || 100, 9999));
+    if (payload.name !== undefined) r.name = String(payload.name).trim().slice(0, 80);
+    if (payload.action !== undefined) {
+      const a = String(payload.action).trim().toUpperCase();
+      if (!ALLOWED_FW_ACTIONS.has(a)) throw new StateError(`Invalid action '${a}'.`);
+      r.action = a;
+    }
+    if (payload.protocol !== undefined) {
+      const pr = String(payload.protocol).trim().toLowerCase();
+      if (!ALLOWED_FW_PROTOS.has(pr)) throw new StateError(`Invalid protocol '${pr}'.`);
+      r.protocol = pr;
+    }
+    if (payload.source !== undefined) r.source = String(payload.source).trim().slice(0, 120) || "any";
+    if (payload.destination !== undefined) r.destination = String(payload.destination).trim().slice(0, 120) || "any";
+    if (payload.dport !== undefined) {
+      try { r.dport = (r.protocol === "tcp" || r.protocol === "udp") ? sanitizePortSpec(payload.dport) : ""; } catch (e) { throw new StateError(e.message); }
+    }
+    if (payload.log_drops !== undefined) r.log_drops = Boolean(payload.log_drops);
+    this._bumpRevision();
+    this._save();
+    return clone(r);
+  }
+
+  deleteFirewallRule(ruleId) {
+    const rules = (this._state.firewall_rules ||= []);
+    const before = rules.length;
+    this._state.firewall_rules = rules.filter((r) => r.id !== ruleId);
+    if (this._state.firewall_rules.length === before) return false;
+    this._bumpRevision();
+    this._save();
+    return true;
   }
 
   importBundle(bundle, opts = {}) {

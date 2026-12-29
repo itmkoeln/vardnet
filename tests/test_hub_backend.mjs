@@ -8,6 +8,7 @@ import test from "node:test";
 import { runCli } from "../hub/app/cli.mjs";
 import { buildHubExpansionArtifacts, buildSpokeExpansionArtifacts, generateOneTimeSetupKey } from "../hub/app/deploy_generator.mjs";
 import { DnsManager, parseBlocklistText } from "../hub/app/dns_manager.mjs";
+import { evaluatePacket, renderIptablesPlan, siteGroupsCanCommunicate } from "../hub/app/firewall_manager.mjs";
 import { FrrManager } from "../hub/app/frr_manager.mjs";
 import { LanDeviceManager, expandIpv4CidrHosts, parseIpNeighOutput, parseProcNetArp, probeTcpPort } from "../spoke/app/lan_discovery.mjs";
 import { GatewayManager } from "../hub/app/gateway_manager.mjs";
@@ -798,6 +799,48 @@ test("23. Automatic Post-Quantum WireGuard PSK Rotation (Rosenpass-Style Live Pu
     assert.equal(store.getSpoke(spOffline.id).preshared_key, origOfflinePsk); // Offline lockout guard worked!
     assert.equal(res.results.find((r) => r.spoke_id === spOffline.id).status, "SKIPPED_OFFLINE");
     assert.equal(rot.isDue(), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("24. Granular L3/L4 Firewall Rule Editor, Site-Group Tenant Isolation & 5-Tuple Policy Evaluator", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-fw-"));
+  try {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    store.upsertSiteGroup({ name: "prod", isolated: true, allowed_groups: [] });
+    store.upsertSiteGroup({ name: "dmz", isolated: true, allowed_groups: [] });
+    const spProd = store.createSpoke({ name: "berlin-prod", site_group: "prod", lan_subnets: ["172.30.10.0/24", "fd00:10::/64"] });
+    const spDmz = store.createSpoke({ name: "munich-dmz", site_group: "dmz", lan_subnets: ["172.30.20.0/24", "fd00:20::/64"] });
+
+    // Explicit L4 rule: ALLOW HTTPS (TCP 443) from prod -> dmz, DROP SSH (TCP 22)
+    store.createFirewallRule({ name: "Allow HTTPS", priority: 10, action: "ACCEPT", protocol: "tcp", source: "group:prod", destination: `spoke:${spDmz.id}`, dport: "443" });
+    store.createFirewallRule({ name: "Drop SSH", priority: 20, action: "DROP", protocol: "tcp", source: "any", destination: "any", dport: "22", log_drops: true });
+
+    const snap = store.snapshot();
+    assert.equal(siteGroupsCanCommunicate("prod", "dmz", snap.site_groups), false);
+    assert.equal(siteGroupsCanCommunicate("prod", "prod", snap.site_groups), true);
+
+    // 5-tuple evaluations
+    const r443 = evaluatePacket({ state: snap, srcIp: "172.30.10.5", dstIp: "172.30.20.10", protocol: "tcp", dport: 443 });
+    assert.equal(r443.action, "ACCEPT");
+    assert.equal(r443.matched_by, "FIREWALL_RULE");
+
+    const r22 = evaluatePacket({ state: snap, srcIp: "172.30.10.5", dstIp: "172.30.20.10", protocol: "tcp", dport: 22 });
+    assert.equal(r22.action, "DROP");
+    assert.equal(r22.matched_by, "FIREWALL_RULE");
+
+    // Unmatched port 8080 falls through to Site-Group Isolation DROP
+    const r8080 = evaluatePacket({ state: snap, srcIp: "172.30.10.5", dstIp: "172.30.20.10", protocol: "tcp", dport: 8080 });
+    assert.equal(r8080.action, "DROP");
+    assert.equal(r8080.matched_by, "SITE_GROUP_ISOLATION");
+
+    // iptables & ip6tables plan generated with both L4 rules & tenant isolation drops
+    const plan = renderIptablesPlan(snap);
+    assert.ok(plan.v4Rules.length >= 4);
+    assert.ok(plan.v6Rules.length >= 4);
+    assert.ok(plan.v4Rules.some((r) => r.includes("--dport") && r.includes("443") && r.includes("ACCEPT")));
+    assert.ok(plan.v4Rules.some((r) => r.includes("LOG")));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

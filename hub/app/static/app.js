@@ -90,6 +90,9 @@ document.addEventListener("click", (ev) => {
     switchSoftetherFailover: () => switchSoftetherFailover(a0, null),
     hubTestSpokeLan: () => hubTestSpokeLan(a0),
     hubLabelSpokeLan: () => hubLabelSpokeLan(a0, a1 || ""),
+    toggleFwRule: () => toggleFwRule(a0, a1 === "true"),
+    delFwRule: () => delFwRule(a0),
+    delSiteGroup: () => delSiteGroup(a0),
   };
   if (handlers[act]) handlers[act]();
 });
@@ -4177,6 +4180,137 @@ document.getElementById("btn-upd-now")?.addEventListener("click", async () => {
     renderUpdateCheck(await api("/api/update-check/now", { method: "POST", body: JSON.stringify({}) }));
   } catch (err) {
     if (badge) { badge.textContent = "ERROR"; badge.className = "hud-tag alarm"; }
+  }
+});
+
+// ============================================================================
+// GRANULAR L3/L4 FIREWALL RULES & SITE GROUPS (TENANTS)
+// ============================================================================
+async function loadFirewallAndGroups() {
+  try {
+    const fw = await api("/api/firewall");
+    const badge = document.getElementById("fw-status-badge");
+    if (badge) {
+      badge.textContent = `${fw.live_mode ? "LIVE" : "PLAN"} · V4:${fw.v4_rule_count} V6:${fw.v6_rule_count}`;
+      badge.className = `hud-tag ${fw.live_mode ? "cyan" : "amber"}`;
+    }
+    const rtb = document.getElementById("fw-rules-tbody");
+    if (rtb) {
+      const rules = fw.rules || [];
+      rtb.innerHTML = rules.length
+        ? rules
+            .map(
+              (r) => `<tr>
+                <td class="mono">#${escapeHtml(r.priority)}</td>
+                <td><span class="hud-tag ${r.action === "ACCEPT" ? "cyan" : "alarm"}">${escapeHtml(r.action)}</span></td>
+                <td><strong>${escapeHtml(r.name)}</strong></td>
+                <td class="mono" style="font-size:10px">${escapeHtml(r.protocol.toUpperCase())}${r.dport ? `:${escapeHtml(r.dport)}` : ""} · ${escapeHtml(r.source)} &rarr; ${escapeHtml(r.destination)}</td>
+                <td><div class="action-group">
+                  <button class="hud-btn ghost sm" data-action="toggleFwRule" data-a0="${escapeHtml(r.id)}" data-a1="${!r.enabled}">${r.enabled ? "PAUSE" : "ENABLE"}</button>
+                  <button class="hud-btn danger sm" data-action="delFwRule" data-a0="${escapeHtml(r.id)}">DEL</button>
+                </div></td>
+              </tr>`
+            )
+            .join("")
+        : `<tr><td colspan="5" class="empty-cell">NO CUSTOM L3/L4 RULES CONFIGURED.</td></tr>`;
+    }
+    const stb = document.getElementById("sg-tbody");
+    if (stb) {
+      stb.innerHTML = (fw.site_groups || [])
+        .map(
+          (g) => `<tr>
+            <td class="mono"><strong>${escapeHtml(g.name)}</strong></td>
+            <td><span class="hud-tag ${g.isolated ? "amber" : "cyan"}">${g.isolated ? "ISOLATED" : "OPEN"}</span></td>
+            <td class="mono" style="font-size:10px">${escapeHtml((g.allowed_groups || []).join(", ") || "—")}</td>
+            <td>${g.name !== "default" ? `<button class="hud-btn danger sm" data-action="delSiteGroup" data-a0="${escapeHtml(g.id)}">DEL</button>` : "—"}</td>
+          </tr>`
+        )
+        .join("");
+    }
+  } catch (err) {
+    console.warn("Firewall panel error:", err);
+  }
+}
+
+async function toggleFwRule(id, enabled) {
+  await api(`/api/firewall/rules/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ enabled }) });
+  loadFirewallAndGroups();
+}
+
+async function delFwRule(id) {
+  await api(`/api/firewall/rules/${encodeURIComponent(id)}`, { method: "DELETE" });
+  loadFirewallAndGroups();
+}
+
+async function delSiteGroup(id) {
+  await api(`/api/site-groups/${encodeURIComponent(id)}`, { method: "DELETE" });
+  loadFirewallAndGroups();
+}
+
+document.querySelector('.hud-tab[data-tab="routing"]')?.addEventListener("click", loadFirewallAndGroups);
+document.getElementById("fw-rule-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("fw-msg");
+  msg.textContent = "APPLYING...";
+  try {
+    await api("/api/firewall/rules", {
+      method: "POST",
+      body: JSON.stringify({
+        name: document.getElementById("fw-name").value,
+        priority: Number(document.getElementById("fw-prio").value || 100),
+        action: document.getElementById("fw-action").value,
+        protocol: document.getElementById("fw-proto").value,
+        source: document.getElementById("fw-src").value,
+        destination: document.getElementById("fw-dst").value,
+        dport: document.getElementById("fw-dport").value,
+        log_drops: document.getElementById("fw-log").checked,
+      }),
+    });
+    msg.textContent = "RULE APPLIED LIVE.";
+    loadFirewallAndGroups();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("sg-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("sg-msg");
+  msg.textContent = "SAVING...";
+  try {
+    await api("/api/site-groups", {
+      method: "POST",
+      body: JSON.stringify({
+        name: document.getElementById("sg-name").value,
+        description: document.getElementById("sg-desc").value,
+        isolated: document.getElementById("sg-isolated").checked,
+        allowed_groups: document.getElementById("sg-allowed").value,
+      }),
+    });
+    msg.textContent = "SITE GROUP SAVED.";
+    loadFirewallAndGroups();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("fw-eval-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const out = document.getElementById("fwe-out");
+  out.textContent = "EVALUATING...";
+  try {
+    const r = await api("/api/firewall/evaluate", {
+      method: "POST",
+      body: JSON.stringify({
+        src_ip: document.getElementById("fwe-src").value,
+        dst_ip: document.getElementById("fwe-dst").value,
+        protocol: document.getElementById("fwe-proto").value,
+        dport: document.getElementById("fwe-port").value,
+      }),
+    });
+    out.textContent = `${r.action} — ${r.detail}`;
+  } catch (err) {
+    out.textContent = `ERR: ${err.message}`;
   }
 });
 

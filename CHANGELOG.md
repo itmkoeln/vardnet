@@ -7,6 +7,20 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.28.0.0] — *"Forta Falko"* (2026-12-29)
+*Strong Falcon — Granular L3/L4 Firewall Rule Editor, Multi-Tenant Site Groups & Active/Active PSK Rotation Leader Guard*
+
+### Added & Refined
+- **Granular L3/L4 Firewall Rule Editor (`hub/app/firewall_manager.mjs`, `GET /api/firewall`, `POST/PUT/DELETE /api/firewall/rules`, `POST /api/firewall/evaluate`):**
+  - Priority-ordered stateful IPv4 & IPv6 rules (`ACCEPT`/`DROP`/`REJECT`, `TCP`/`UDP`/`ICMP`/`ICMPv6`/`ALL`, single ports & ranges, optional kernel `LOG` on drops) compiled live into dedicated `VARDNET_L4_FWD` / `VARDNET_L4_FWD6` chains (`iptables`/`ip6tables`) with live hit counters.
+  - Supports flexible selectors: `any`, CIDR/IP, `spoke:<id>`, and `group:<name>`, plus a live **5-Tuple Packet Policy Simulator** in `05 // ROUTING & TRAFFIC`.
+- **Multi-Tenant Site Groups (`POST /api/site-groups`, `DELETE /api/site-groups/:id`):**
+  - Group Spokes into tenants (`prod`, `dmz`, `customer-a`, etc.) with one-click Cross-Group Isolation (`isolated: true`) and explicit `allowed_groups` peering, enforced in both kernel `iptables`/`ip6tables` and the 5-Tuple Evaluator.
+- **Active/Active PSK Rotation Refinements (`hub/app/server.mjs`, `hub/app/psk_rotation_manager.mjs`):**
+  - Restricted scheduled PSK rotation to `haMgr.isConfigLeader && haMgr.canWrite()` so only the Config Leader rotates in `active-active` clusters, and synced `wg0` immediately per Spoke for sub-second cutover.
+
+---
+
 ## [2026.27.0.0] — *"Ekstra Elefanto"* (2026-12-29)
 *Extra Elephant — Automatic Post-Quantum WireGuard PSK Rotation (Rosenpass-Style) & Final Re-Audit Hardening (R5–R7)*
 
