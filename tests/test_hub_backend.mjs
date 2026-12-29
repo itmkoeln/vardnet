@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import { runCli } from "../hub/app/cli.mjs";
 import { buildHubExpansionArtifacts, buildSpokeExpansionArtifacts, generateOneTimeSetupKey } from "../hub/app/deploy_generator.mjs";
+import { LanDeviceManager, expandIpv4CidrHosts, parseIpNeighOutput, parseProcNetArp, probeTcpPort } from "../spoke/app/lan_discovery.mjs";
 import { GatewayManager } from "../hub/app/gateway_manager.mjs";
 import { InstallAndEnvManager, HUB_EDITABLE_ENV_KEYS } from "../hub/app/install_env.mjs";
 import { classifyCidr } from "../hub/app/ip_utils.mjs";
@@ -326,5 +328,61 @@ test("12. +Hub / +Spoke Deployment Script Generator (PSK, Setup Key, Routed Subn
     assert.match(spOut.docker_compose_yml, /SPOKE_FAILOVER_GROUP=hh-site/);
     assert.match(spOut.portainer_stack_yml, /Portainer Stack — VardNet Site Spoke/);
     assert.match(spOut.deploy_script_sh, /chmod 600 "\$\{DEPLOY_DIR\}\/wg0\.conf"/);
+  });
+});
+
+test("13. Spoke LAN Known MAC Discovery (ARP/NDP) & Real Connection Tester (ICMP + TCP)", async () => {
+  await new Promise((resolve, reject) => {
+    const srv = net.createServer((sock) => sock.end());
+    srv.listen(0, "127.0.0.1", async () => {
+      try {
+        const port = srv.address().port;
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-lan-"));
+        try {
+          const parsedV4 = parseIpNeighOutput(
+            "192.168.10.25 dev eth0 lladdr AA:BB:CC:DD:EE:01 REACHABLE\n192.168.10.99 dev eth0 FAILED\n10.100.0.1 dev wg0 lladdr 11:22:33:44:55:66 REACHABLE\n",
+            "ipv4"
+          );
+          assert.equal(parsedV4.length, 1);
+          assert.equal(parsedV4[0].mac, "aa:bb:cc:dd:ee:01");
+
+          const parsedV6 = parseIpNeighOutput("fd00:10::25 dev eth0 lladdr aa:bb:cc:dd:ee:01 router STALE\n", "ipv6");
+          assert.equal(parsedV6.length, 1);
+
+          const arp = parseProcNetArp(
+            "IP address HW type Flags HW address Mask Device\n192.168.10.30 0x1 0x2 de:ad:be:ef:00:01 * eth0\n"
+          );
+          assert.equal(arp.length, 1);
+          assert.equal(expandIpv4CidrHosts("192.168.10.0/29").length, 6);
+
+          const mgr = new LanDeviceManager(path.join(dir, "lan-devices.json"), { lanInterface: "eth0" });
+          const list1 = mgr.mergeNeighbors([...parsedV4, ...parsedV6, { ip: "127.0.0.1", family: "ipv4", dev: "eth0", mac: "02:00:00:00:00:01", state: "REACHABLE" }]);
+          assert.equal(list1.length, 2);
+          const dual = list1.find((d) => d.mac === "aa:bb:cc:dd:ee:01");
+          assert.deepEqual(dual.ipv4, ["192.168.10.25"]);
+          assert.deepEqual(dual.ipv6, ["fd00:10::25"]);
+
+          mgr.setDeviceLabel("aa:bb:cc:dd:ee:01", "Synology NAS");
+          assert.equal(mgr.listDevices().find((d) => d.mac === "aa:bb:cc:dd:ee:01").label, "Synology NAS");
+
+          // Real TCP + ICMP probe against local loopback listener
+          const tcp = await probeTcpPort("127.0.0.1", port, 1000);
+          assert.equal(tcp.open, true);
+          const res = await mgr.testTarget("02:00:00:00:00:01", { tcpPorts: [port] });
+          assert.equal(res.ok, true);
+          assert.equal(res.tcp_results[0].open, true);
+
+          // Previously seen MAC missing from next neighbor refresh ages to CACHED (never lost)
+          const list2 = mgr.mergeNeighbors([]);
+          assert.equal(list2.find((d) => d.mac === "aa:bb:cc:dd:ee:01").state, "CACHED");
+          assert.equal(mgr.deleteDevice("aa:bb:cc:dd:ee:01"), true);
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
+        srv.close(() => resolve());
+      } catch (err) {
+        srv.close(() => reject(err));
+      }
+    });
   });
 });

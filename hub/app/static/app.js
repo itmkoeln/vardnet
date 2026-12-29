@@ -285,6 +285,7 @@ function renderHAPanel() {
 }
 
 function renderSpokesTable() {
+  syncLanSpokeSelector();
   const tbody = document.getElementById("spokes-tbody");
   if (!state.spokes.length) {
     tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">NO SPOKES REGISTERED. CLICK "+ ADD SPOKE" TO PROVISION SITES.</td></tr>`;
@@ -3201,5 +3202,143 @@ document.getElementById("btn-dg-download")?.addEventListener("click", () => {
   const range = yr > 2026 ? `2026\u2013${yr}` : "2026";
   el.textContent = `\u00A9 ${range} Thomas M\u00FCller (itm)`;
 })();
+
+// ============================================================================
+// SPOKE LAN CLIENTS (KNOWN MAC ADDRESSES) & CONNECTION TESTER
+// ============================================================================
+const _lanHubE2eByMac = {};
+
+function syncLanSpokeSelector() {
+  const sel = document.getElementById("lan-spoke-select");
+  if (!sel) return;
+  const prev = sel.value;
+  const opts = ['<option value="">— SELECT SPOKE —</option>']
+    .concat((state.spokes || []).map((s) => `<option value="${s.id}">${escapeHtml(s.name)} (${escapeHtml(s.tunnel_ip_v4)})</option>`));
+  sel.innerHTML = opts.join("");
+  if (prev && (state.spokes || []).some((s) => s.id === prev)) sel.value = prev;
+  else if (!prev && state.spokes?.length) sel.value = state.spokes[0].id;
+}
+
+function _hubLanPorts() {
+  const raw = document.getElementById("lan-tcp-ports")?.value || "";
+  return raw.split(",").map((x) => parseInt(x.trim(), 10)).filter((n) => n >= 1 && n <= 65535);
+}
+
+function renderHubLanDevices(devices) {
+  const tbody = document.getElementById("lan-devices-tbody");
+  if (!tbody) return;
+  if (!devices || !devices.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">KEINE BEKANNTEN MAC-ADRESSEN GEFUNDEN. KLICKE "SCAN SPOKE LAN (ARP/NDP)".</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = devices.map((d) => {
+    const ips = [...(d.ipv4 || []), ...(d.ipv6 || [])].join(", ") || "—";
+    const stCol = d.state === "REACHABLE" ? "cyan" : d.state === "CACHED" ? "muted" : "amber";
+    const lt = d.last_test;
+    let spTest = `<span class="panel-note">NOT TESTED</span>`;
+    if (lt) {
+      const tcpStr = (lt.tcp_results || []).map((t) => `${t.port}:${t.open ? "OPEN" : "CLOSED"}`).join(" ");
+      spTest = `<span class="hud-tag ${lt.ok ? "cyan" : "alarm"}">${lt.ok ? "OK" : "FAIL"}${lt.rtt_ms != null ? ` · ${lt.rtt_ms}ms` : ""}</span>${tcpStr ? ` <span class="panel-note">${escapeHtml(tcpStr)}</span>` : ""}`;
+    }
+    const e2e = _lanHubE2eByMac[d.mac];
+    const e2eHtml = e2e
+      ? `<span class="hud-tag ${e2e.ok ? "cyan" : "alarm"}">${e2e.ok ? "E2E OK" : "FAIL"}${e2e.rtt_ms != null ? ` · ${e2e.rtt_ms}ms` : ""}</span>`
+      : `<span class="panel-note">—</span>`;
+    return `<tr>
+      <td class="mono"><strong>${escapeHtml(d.mac)}</strong></td>
+      <td>${escapeHtml(d.label || "") || '<span class="panel-note">(unnamed)</span>'}</td>
+      <td class="mono">${escapeHtml(ips)}</td>
+      <td><span class="hud-tag ${stCol}">${escapeHtml(d.state || "UNKNOWN")}</span></td>
+      <td>${spTest}</td>
+      <td>${e2eHtml}</td>
+      <td style="white-space:nowrap">
+        <button class="hud-btn primary sm" onclick="hubTestSpokeLan('${escapeHtml(d.mac)}')">TEST</button>
+        <button class="hud-btn ghost sm" onclick="hubLabelSpokeLan('${escapeHtml(d.mac)}', '${escapeHtml(d.label || "")}')">LABEL</button>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+async function loadHubSpokeLanDevices() {
+  const sid = document.getElementById("lan-spoke-select")?.value;
+  const msg = document.getElementById("lan-msg");
+  if (!sid) { if (msg) msg.textContent = "BITTE ZUERST EINEN SPOKE AUSWÄHLEN."; return; }
+  if (msg) msg.textContent = "LADE BEKANNTE MAC-ADRESSEN VOM SPOKE...";
+  try {
+    const res = await api(`/api/spokes/${sid}/lan/devices`);
+    renderHubLanDevices(res.devices || []);
+    if (msg) {
+      msg.textContent = res.cached
+        ? `OFFLINE-CACHE (${res.devices?.length || 0} MACS) — SPOKE NICHT ERREICHBAR (${res.error || "wg0 offline"}).`
+        : `${res.devices?.length || 0} BEKANNTE MAC-GERÄTE IM LAN VON ${res.spoke_name} (${res.lan_interface || "eth0"}).`;
+    }
+  } catch (err) {
+    if (msg) msg.textContent = `FEHLER: ${err.message}`;
+  }
+}
+
+window.hubTestSpokeLan = async function (mac) {
+  const sid = document.getElementById("lan-spoke-select")?.value;
+  const msg = document.getElementById("lan-msg");
+  if (!sid) return;
+  if (msg) msg.textContent = `TESTE ${mac} (SPOKE -> LAN & HUB -> LAN ÜBER WG0)...`;
+  try {
+    const res = await api(`/api/spokes/${sid}/lan/test`, {
+      method: "POST",
+      body: JSON.stringify({ target: mac, tcp_ports: _hubLanPorts() }),
+    });
+    if (res.hub_e2e) _lanHubE2eByMac[mac] = res.hub_e2e;
+    if (msg) {
+      msg.textContent = `${mac} (${res.ip}): SPOKE->LAN ${res.ok ? `OK (${res.rtt_ms ?? "—"}ms)` : "FAIL"} · HUB->LAN ${res.hub_e2e?.ok ? `OK (${res.hub_e2e.rtt_ms ?? "—"}ms)` : "FAIL"}`;
+    }
+    await loadHubSpokeLanDevices();
+  } catch (err) {
+    if (msg) msg.textContent = `FEHLER: ${err.message}`;
+  }
+};
+
+window.hubLabelSpokeLan = async function (mac, cur) {
+  const sid = document.getElementById("lan-spoke-select")?.value;
+  if (!sid) return;
+  const lbl = prompt(`Gerätename für MAC ${mac}:`, cur || "");
+  if (lbl === null) return;
+  await api(`/api/spokes/${sid}/lan/label`, { method: "POST", body: JSON.stringify({ mac, label: lbl }) });
+  await loadHubSpokeLanDevices();
+};
+
+document.getElementById("lan-spoke-select")?.addEventListener("change", loadHubSpokeLanDevices);
+document.getElementById("btn-lan-refresh")?.addEventListener("click", loadHubSpokeLanDevices);
+document.getElementById("btn-lan-discover")?.addEventListener("click", async () => {
+  const sid = document.getElementById("lan-spoke-select")?.value;
+  const msg = document.getElementById("lan-msg");
+  if (!sid) { if (msg) msg.textContent = "BITTE ZUERST EINEN SPOKE AUSWÄHLEN."; return; }
+  if (msg) msg.textContent = "SCANNE SPOKE-LAN (ARP + IPV6 NDP)...";
+  try {
+    const res = await api(`/api/spokes/${sid}/lan/discover`, { method: "POST", body: JSON.stringify({}) });
+    renderHubLanDevices(res.devices || []);
+    if (msg) msg.textContent = `SCAN ABGESCHLOSSEN: ${res.probed_ips} IPS GEPRÜFT, ${res.discovered_count} MAC-GERÄTE ERKANNT.`;
+  } catch (err) {
+    if (msg) msg.textContent = `FEHLER: ${err.message}`;
+  }
+});
+document.getElementById("btn-lan-test-all")?.addEventListener("click", async () => {
+  const sid = document.getElementById("lan-spoke-select")?.value;
+  const msg = document.getElementById("lan-msg");
+  if (!sid) { if (msg) msg.textContent = "BITTE ZUERST EINEN SPOKE AUSWÄHLEN."; return; }
+  if (msg) msg.textContent = "TESTE ALLE BEKANNTEN LAN-CLIENTS (SPOKE -> LAN & HUB -> LAN)...";
+  try {
+    const res = await api(`/api/spokes/${sid}/lan/test`, {
+      method: "POST",
+      body: JSON.stringify({ all: true, tcp_ports: _hubLanPorts() }),
+    });
+    for (const r of res.results || []) {
+      if (r.mac && r.hub_e2e) _lanHubE2eByMac[r.mac] = r.hub_e2e;
+    }
+    renderHubLanDevices(res.devices || []);
+    if (msg) msg.textContent = `GETESTET: ${res.tested} CLIENTS (${res.reachable} ERREICHBAR, ${res.unreachable} NICHT ERREICHBAR).`;
+  } catch (err) {
+    if (msg) msg.textContent = `FEHLER: ${err.message}`;
+  }
+});
 
 initAuth();

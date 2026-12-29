@@ -4,14 +4,19 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { LanDeviceManager, runPingProbe } from "./lan_discovery.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STATIC_DIR = path.join(__dirname, "static");
 const DATA_DIR = process.env.DATA_DIR || "/data";
 const SETTINGS_FILE = path.join(DATA_DIR, "spoke-settings.json");
+const LAN_DEVICES_FILE = path.join(DATA_DIR, "lan-devices.json");
 const WG_CONF_PATH = process.env.WG_CONF_PATH || "/etc/wireguard/wg0.conf";
-const CURRENT_VERSION = "2026.15.0.0";
+const CURRENT_VERSION = "2026.16.0.0";
 const SPOKE_NAME = process.env.SPOKE_NAME || "spoke";
+const LAN_INTERFACE = process.env.LAN_INTERFACE || "eth0";
+const SPOKE_LAN_SUBNETS = String(process.env.SPOKE_LAN_SUBNETS || "").split(",").map((s) => s.trim()).filter(Boolean);
+const lanDevices = new LanDeviceManager(LAN_DEVICES_FILE, { lanInterface: LAN_INTERFACE, lanSubnets: SPOKE_LAN_SUBNETS });
 
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
 let ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "ChangeMePQC2026!";
@@ -187,6 +192,40 @@ async function handle(req, res) {
       return sendJson(res, 200, { ok: true, received_bytes: total, elapsed_ms: Math.round((performance.now() - t0) * 100) / 100 });
     }
 
+    // Internal Hub -> Spoke LAN MAC Discovery & Connection Test Endpoints (HMAC-SHA256 over wg0)
+    if (m === "GET" && p === "/api/internal/lan/devices") {
+      verifyHmacAuth(req, "lan:devices");
+      const devices = lanDevices.refreshNeighbors();
+      return sendJson(res, 200, { ok: true, spoke_name: SPOKE_NAME, lan_interface: LAN_INTERFACE, lan_subnets: SPOKE_LAN_SUBNETS, devices });
+    }
+    if (m === "POST" && p === "/api/internal/lan/discover") {
+      const raw = await readRaw(req);
+      verifyHmacAuth(req, "", raw);
+      const b = raw.length ? JSON.parse(raw.toString("utf8")) : {};
+      const out = await lanDevices.discoverLan({ maxHosts: Math.min(Number(b.max_hosts || 254), 512) });
+      logEvent("LAN_DISCOVER", `Scanned LAN (${out.probed_ips} IPs), found ${out.discovered_count} MAC devices`);
+      return sendJson(res, 200, { ...out, spoke_name: SPOKE_NAME });
+    }
+    if (m === "POST" && p === "/api/internal/lan/test") {
+      const raw = await readRaw(req);
+      verifyHmacAuth(req, "", raw);
+      const b = raw.length ? JSON.parse(raw.toString("utf8")) : {};
+      const tcpPorts = Array.isArray(b.tcp_ports) ? b.tcp_ports : [];
+      if (b.all) {
+        const out = await lanDevices.testAll({ tcpPorts });
+        return sendJson(res, 200, { ...out, spoke_name: SPOKE_NAME });
+      }
+      const resTest = await lanDevices.testTarget(b.target || b.mac || b.ip || "", { tcpPorts });
+      return sendJson(res, 200, { ...resTest, spoke_name: SPOKE_NAME });
+    }
+    if (m === "POST" && p === "/api/internal/lan/label") {
+      const raw = await readRaw(req);
+      verifyHmacAuth(req, "", raw);
+      const b = raw.length ? JSON.parse(raw.toString("utf8")) : {};
+      const dev = lanDevices.setDeviceLabel(b.mac, b.label);
+      return sendJson(res, 200, { ok: true, device: dev });
+    }
+
     // Auth
     if (m === "GET" && p === "/api/auth/me") {
       const sess = verifySession(req);
@@ -235,6 +274,36 @@ async function handle(req, res) {
       const b = JSON.parse((await readRaw(req)).toString("utf8") || "{}");
       if (b.wg_conf) applyWgConf(b.wg_conf);
       return sendJson(res, 200, { ok: true });
+    }
+    if (m === "POST" && p === "/api/ping") {
+      const b = JSON.parse((await readRaw(req)).toString("utf8") || "{}");
+      const r = await runPingProbe(b.target || "", { count: 3, timeoutSec: 1 });
+      return sendJson(res, 200, r);
+    }
+    if (m === "GET" && p === "/api/lan/devices") {
+      const devices = lanDevices.refreshNeighbors();
+      return sendJson(res, 200, { ok: true, spoke_name: SPOKE_NAME, lan_interface: LAN_INTERFACE, lan_subnets: SPOKE_LAN_SUBNETS, devices });
+    }
+    if (m === "POST" && p === "/api/lan/discover") {
+      const b = JSON.parse((await readRaw(req)).toString("utf8") || "{}");
+      const out = await lanDevices.discoverLan({ maxHosts: Math.min(Number(b.max_hosts || 254), 512) });
+      logEvent("LAN_DISCOVER", `Scanned LAN (${out.probed_ips} IPs), found ${out.discovered_count} MAC devices`);
+      return sendJson(res, 200, { ...out, spoke_name: SPOKE_NAME });
+    }
+    if (m === "POST" && p === "/api/lan/test") {
+      const b = JSON.parse((await readRaw(req)).toString("utf8") || "{}");
+      const tcpPorts = Array.isArray(b.tcp_ports) ? b.tcp_ports : [];
+      if (b.all) return sendJson(res, 200, await lanDevices.testAll({ tcpPorts }));
+      return sendJson(res, 200, await lanDevices.testTarget(b.target || b.mac || b.ip || "", { tcpPorts }));
+    }
+    if (m === "POST" && p === "/api/lan/label") {
+      const b = JSON.parse((await readRaw(req)).toString("utf8") || "{}");
+      return sendJson(res, 200, { ok: true, device: lanDevices.setDeviceLabel(b.mac, b.label) });
+    }
+    const delLanMatch = p.match(/^\/api\/lan\/devices\/([^/]+)$/);
+    if (m === "DELETE" && delLanMatch) {
+      const ok = lanDevices.deleteDevice(decodeURIComponent(delLanMatch[1]));
+      return sendJson(res, ok ? 200 : 404, { ok });
     }
     if (m === "GET" && p === "/api/update-check") {
       return sendJson(res, 200, { current_version: CURRENT_VERSION, latest_version: CURRENT_VERSION, update_available: false, release_url: "https://github.com/itmkoeln/vardnet/releases" });

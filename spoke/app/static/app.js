@@ -476,4 +476,102 @@ if (spObfsForm) {
   el.textContent = `\u00A9 ${range} Thomas M\u00FCller (itm)`;
 })();
 
+// ============================================================================
+// SPOKE LAN CLIENTS (KNOWN MAC ADDRESSES) & CONNECTION TESTER
+// ============================================================================
+function _spLanPorts() {
+  const raw = document.getElementById("sp-lan-ports")?.value || "";
+  return raw.split(",").map((x) => parseInt(x.trim(), 10)).filter((n) => n >= 1 && n <= 65535);
+}
+
+function renderSpokeLanDevices(devices) {
+  const tbody = document.getElementById("sp-lan-tbody");
+  if (!tbody) return;
+  if (!devices || !devices.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">NO LAN MAC ADDRESSES DISCOVERED YET. CLICK "SCAN LAN (ARP/NDP)".</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = devices.map((d) => {
+    const ips = [...(d.ipv4 || []), ...(d.ipv6 || [])].join(", ") || "—";
+    const stCol = d.state === "REACHABLE" ? "cyan" : d.state === "CACHED" ? "muted" : "amber";
+    const lt = d.last_test;
+    let testHtml = `<span class="panel-note">NOT TESTED</span>`;
+    if (lt) {
+      const tcpStr = (lt.tcp_results || []).map((t) => `${t.port}:${t.open ? "OPEN" : "CLOSED"}`).join(" ");
+      testHtml = `<span class="hud-tag ${lt.ok ? "cyan" : "alarm"}">${lt.ok ? "OK" : "FAIL"}${lt.rtt_ms != null ? ` · ${lt.rtt_ms}ms` : ""}</span>${tcpStr ? ` <span class="panel-note">${tcpStr}</span>` : ""}`;
+    }
+    return `<tr>
+      <td class="mono"><strong>${d.mac}</strong></td>
+      <td>${d.label || `<span class="panel-note">(unnamed)</span>`}</td>
+      <td class="mono">${ips}</td>
+      <td><span class="hud-tag ${stCol}">${d.state}</span></td>
+      <td>${testHtml}</td>
+      <td style="white-space:nowrap">
+        <button class="hud-btn primary sm" onclick="spTestLan('${d.mac}')">TEST</button>
+        <button class="hud-btn ghost sm" onclick="spLabelLan('${d.mac}', '${(d.label || "").replace(/'/g, "")}')">LABEL</button>
+        <button class="hud-btn danger sm" onclick="spDelLan('${d.mac}')">DEL</button>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+async function refreshSpokeLanDevices() {
+  const msg = document.getElementById("sp-lan-msg");
+  try {
+    const res = await api("/api/lan/devices");
+    renderSpokeLanDevices(res.devices || []);
+    if (msg) msg.textContent = `${(res.devices || []).length} KNOWN MAC DEVICES ON ${res.lan_interface || "eth0"}.`;
+  } catch (err) {
+    if (msg) msg.textContent = `ERR: ${err.message}`;
+  }
+}
+
+window.spTestLan = async function (mac) {
+  const msg = document.getElementById("sp-lan-msg");
+  if (msg) msg.textContent = `TESTING ${mac}...`;
+  try {
+    const r = await api("/api/lan/test", { method: "POST", body: JSON.stringify({ target: mac, tcp_ports: _spLanPorts() }) });
+    if (msg) msg.textContent = `${mac} (${r.ip}): ${r.ok ? `REACHABLE (${r.rtt_ms ?? "—"} ms)` : `UNREACHABLE (${r.error || "no reply"})`}`;
+    await refreshSpokeLanDevices();
+  } catch (err) {
+    if (msg) msg.textContent = `ERR: ${err.message}`;
+  }
+};
+
+window.spLabelLan = async function (mac, cur) {
+  const lbl = prompt(`Device label for MAC ${mac}:`, cur || "");
+  if (lbl === null) return;
+  await api("/api/lan/label", { method: "POST", body: JSON.stringify({ mac, label: lbl }) });
+  await refreshSpokeLanDevices();
+};
+
+window.spDelLan = async function (mac) {
+  await api(`/api/lan/devices/${encodeURIComponent(mac)}`, { method: "DELETE" });
+  await refreshSpokeLanDevices();
+};
+
+document.getElementById("btn-sp-lan-refresh")?.addEventListener("click", refreshSpokeLanDevices);
+document.getElementById("btn-sp-lan-scan")?.addEventListener("click", async () => {
+  const msg = document.getElementById("sp-lan-msg");
+  if (msg) msg.textContent = "SCANNING LOCAL LAN (ARP + IPV6 NDP)...";
+  try {
+    const res = await api("/api/lan/discover", { method: "POST", body: JSON.stringify({}) });
+    renderSpokeLanDevices(res.devices || []);
+    if (msg) msg.textContent = `DISCOVERY DONE: PROBED ${res.probed_ips} IPS, FOUND ${res.discovered_count} MAC DEVICES.`;
+  } catch (err) {
+    if (msg) msg.textContent = `ERR: ${err.message}`;
+  }
+});
+document.getElementById("btn-sp-lan-test-all")?.addEventListener("click", async () => {
+  const msg = document.getElementById("sp-lan-msg");
+  if (msg) msg.textContent = "TESTING ALL KNOWN LAN CLIENTS...";
+  try {
+    const res = await api("/api/lan/test", { method: "POST", body: JSON.stringify({ all: true, tcp_ports: _spLanPorts() }) });
+    renderSpokeLanDevices(res.devices || []);
+    if (msg) msg.textContent = `TESTED ${res.tested} CLIENTS: ${res.reachable} REACHABLE, ${res.unreachable} UNREACHABLE.`;
+  } catch (err) {
+    if (msg) msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
 init();

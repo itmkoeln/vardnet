@@ -148,6 +148,7 @@ VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.15.0.0`). 
 | `2026.13.0.0` | ***Magia Meduzo*** | 2026-12-29 | Magic Jellyfish — One-Click-Fits-All Connection Assistant (`LAN↔LAN`, `Hub↔Hub`, `Roadwarrior→LAN`, `Roadwarrior→WAN`) & SoftEther Multi-Hub Failover |
 | `2026.14.0.0` | ***Nobla Narvalo*** | 2026-12-29 | Noble Narwhal — Decluttered Domain-Separated Web UI, Speedtest-Enriched Routing Tables & SoftEther External Management Lockout |
 | `2026.15.0.0` | ***Ora Oceloto*** | 2026-12-29 | Golden Ocelot — +Hub / +Spoke Cluster Expansion & Deployment Script Generator (Web UI + Standalone Linux/macOS & Windows CLI) |
+| `2026.16.0.0` | ***Pura Pantero*** | 2026-12-29 | Pure Panther — Spoke LAN Known MAC Inventory (ARP/NDP Discovery) & End-to-End LAN Client Connection Tester |
 <!-- MILESTONES:END -->
 
 ---

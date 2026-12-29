@@ -1,7 +1,9 @@
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -53,7 +55,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.15.0.0";
+export const CURRENT_VERSION = "2026.16.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -270,6 +272,74 @@ function pushConfigToSpoke(spokeId, bundleOverride = null, applyDelayMs = 0) {
     );
     req.on("error", (err) => resolve({ spoke_id: spokeId, spoke_name: spoke.name, ok: false, error: String(err.message || err) }));
     req.write(bodyBytes);
+    req.end();
+  });
+}
+
+const SPOKE_LAN_CACHE_FILE = path.join(DATA_DIR, "spoke-lan-cache.json");
+function readSpokeLanCache() {
+  try { return fs.existsSync(SPOKE_LAN_CACHE_FILE) ? JSON.parse(fs.readFileSync(SPOKE_LAN_CACHE_FILE, "utf8")) : {}; }
+  catch { return {}; }
+}
+function writeSpokeLanCache(spokeId, payload) {
+  const cache = readSpokeLanCache();
+  cache[spokeId] = { ...payload, cached_at: new Date().toISOString() };
+  fs.writeFileSync(SPOKE_LAN_CACHE_FILE, JSON.stringify(cache, null, 2), "utf8");
+}
+
+function runHubPingProbe(targetIp, count = 2, timeoutSec = 1) {
+  return new Promise((resolve) => {
+    const ip = String(targetIp || "").trim();
+    if (!ip || (!net.isIPv4(ip) && !net.isIPv6(ip))) {
+      return resolve({ ok: false, target: ip, rtt_ms: null, loss_pct: 100, error: "Invalid IP" });
+    }
+    const args = ip.includes(":") ? ["-6", "-c", String(count), "-W", String(timeoutSec), ip] : ["-c", String(count), "-W", String(timeoutSec), ip];
+    execFile("ping", args, { timeout: (count * timeoutSec + 3) * 1000 }, (err, stdout, stderr) => {
+      const out = String(stdout || "");
+      const lossMatch = out.match(/(\d+(?:\.\d+)?)%\s+packet loss/i);
+      const lossPct = lossMatch ? Number(lossMatch[1]) : err ? 100 : 0;
+      const rttMatch = out.match(/(?:rtt|round-trip)\s+min\/avg\/max(?:\/mdev)?\s*=\s*[\d.]+\/([\d.]+)\//i) || out.match(/time=([\d.]+)\s*ms/i);
+      const rttMs = rttMatch ? Math.round(Number(rttMatch[1]) * 100) / 100 : null;
+      const ok = !err && lossPct < 100;
+      resolve({ ok, target: ip, rtt_ms: rttMs, loss_pct: lossPct, error: ok ? null : String(stderr || "").trim() || "Unreachable over wg0" });
+    });
+  });
+}
+
+function callSpokeInternal(spoke, { method = "GET", reqPath, scope = "", bodyObj = null, timeoutMs = 15000 }) {
+  const signingKey = store.getSso()?.signing_key || "";
+  if (!signingKey) return Promise.resolve({ ok: false, status: 503, error: "SSO signing key missing" });
+  const spokeKey = deriveSpokeSsoKey(signingKey, spoke.id);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const bodyBytes = bodyObj !== null ? Buffer.from(JSON.stringify(bodyObj), "utf8") : null;
+  const hmac = crypto.createHmac("sha256", spokeKey);
+  if (bodyBytes !== null) hmac.update(Buffer.concat([Buffer.from(`${ts}.`), bodyBytes]));
+  else hmac.update(`${ts}.${scope}`);
+  const sig = hmac.digest("hex");
+  const headers = { "X-VardNet-Timestamp": ts, "X-VardNet-Signature": sig };
+  if (bodyBytes !== null) {
+    headers["Content-Type"] = "application/json";
+    headers["Content-Length"] = String(bodyBytes.length);
+  }
+  return new Promise((resolve) => {
+    const req = https.request(
+      { hostname: spoke.tunnel_ip_v4, port: 8444, path: reqPath, method, rejectUnauthorized: false, timeout: timeoutMs, headers },
+      (res) => {
+        let txt = "";
+        res.on("data", (c) => (txt += c.toString("utf8")));
+        res.on("end", () => {
+          try {
+            const data = txt ? JSON.parse(txt) : {};
+            resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, data, error: res.statusCode >= 400 ? data.detail || `HTTP ${res.statusCode}` : null });
+          } catch {
+            resolve({ ok: false, status: res.statusCode, error: txt.slice(0, 160) });
+          }
+        });
+      }
+    );
+    req.on("timeout", () => { req.destroy(); resolve({ ok: false, status: 504, error: "Spoke wg0 request timed out" }); });
+    req.on("error", (err) => resolve({ ok: false, status: 502, error: String(err.message || err) }));
+    if (bodyBytes !== null) req.write(bodyBytes);
     req.end();
   });
 }
@@ -518,6 +588,62 @@ async function handleRequest(req, res) {
     }
     const spPushMatch = p.match(/^\/api\/spokes\/([^/]+)\/push-config$/);
     if (m === "POST" && spPushMatch) { requireOp(); return sendJson(res, 200, await pushConfigToSpoke(spPushMatch[1])); }
+
+    // Spoke LAN Known MAC Devices & End-to-End Connection Tests (Spoke -> LAN & Hub -> LAN via wg0)
+    const spLanMatch = p.match(/^\/api\/spokes\/([^/]+)\/lan\/(devices|discover|test|label)$/);
+    if (spLanMatch) {
+      const spoke = store.getSpoke(spLanMatch[1]);
+      if (!spoke) return sendJson(res, 404, { detail: "Spoke not found." });
+      const action = spLanMatch[2];
+      if (m === "GET" && action === "devices") {
+        const r = await callSpokeInternal(spoke, { method: "GET", reqPath: "/api/internal/lan/devices", scope: "lan:devices", timeoutMs: 5000 });
+        if (r.ok) {
+          writeSpokeLanCache(spoke.id, r.data);
+          return sendJson(res, 200, { ...r.data, spoke_id: spoke.id, spoke_name: spoke.name, cached: false });
+        }
+        const cached = readSpokeLanCache()[spoke.id];
+        return sendJson(res, 200, {
+          ok: false,
+          cached: true,
+          spoke_id: spoke.id,
+          spoke_name: spoke.name,
+          lan_subnets: spoke.lan_subnets || [],
+          devices: cached?.devices || [],
+          cached_at: cached?.cached_at || null,
+          error: r.error || "Spoke unreachable over wg0",
+        });
+      }
+      if (m === "POST" && action === "discover") {
+        requireOp();
+        const b = await readJsonBody(req);
+        const r = await callSpokeInternal(spoke, { method: "POST", reqPath: "/api/internal/lan/discover", bodyObj: b, timeoutMs: 25000 });
+        if (!r.ok) return sendJson(res, 502, { detail: r.error || "Spoke LAN discovery failed." });
+        writeSpokeLanCache(spoke.id, r.data);
+        auditEvent({ actor: session.user, action: "SPOKE_LAN_DISCOVER", target: spoke.name, details: { discovered: r.data?.discovered_count || 0 } });
+        return sendJson(res, 200, { ...r.data, spoke_id: spoke.id, spoke_name: spoke.name });
+      }
+      if (m === "POST" && action === "test") {
+        const b = await readJsonBody(req);
+        const r = await callSpokeInternal(spoke, { method: "POST", reqPath: "/api/internal/lan/test", bodyObj: b, timeoutMs: 25000 });
+        if (!r.ok) return sendJson(res, 502, { detail: r.error || "Spoke LAN test failed." });
+        if (b.all && Array.isArray(r.data?.results)) {
+          for (const item of r.data.results) {
+            item.hub_e2e = item.ip ? await runHubPingProbe(item.ip, 2, 1) : { ok: false, rtt_ms: null, error: "No IP" };
+          }
+          if (Array.isArray(r.data?.devices)) writeSpokeLanCache(spoke.id, { devices: r.data.devices });
+        } else if (r.data?.ip) {
+          r.data.hub_e2e = await runHubPingProbe(r.data.ip, 2, 1);
+        }
+        return sendJson(res, 200, { ...r.data, spoke_id: spoke.id, spoke_name: spoke.name });
+      }
+      if (m === "POST" && action === "label") {
+        requireOp();
+        const b = await readJsonBody(req);
+        const r = await callSpokeInternal(spoke, { method: "POST", reqPath: "/api/internal/lan/label", bodyObj: b, timeoutMs: 5000 });
+        if (!r.ok) return sendJson(res, 502, { detail: r.error || "Failed to save MAC label." });
+        return sendJson(res, 200, r.data);
+      }
+    }
     if (m === "POST" && p === "/api/spokes/push-config") {
       requireOp();
       const results = await Promise.all(store.listSpokes().filter((s) => s.enabled).map((s) => pushConfigToSpoke(s.id)));

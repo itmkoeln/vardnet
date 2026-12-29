@@ -301,6 +301,44 @@
           </div>
         </div>
 
+        <!-- SPOKE LAN CLIENTS (KNOWN MAC ADDRESSES) & CONNECTION TESTER -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">ARP / NDP NEIGHBOR INVENTORY // SPOKE &rarr; LAN &amp; HUB &rarr; LAN (WG0)</div>
+              <h2>SPOKE LAN CLIENTS (KNOWN MAC ADDRESSES) &amp; CONNECTION TESTER</h2>
+            </div>
+            <div class="head-actions" style="flex-wrap:wrap;gap:6px">
+              <select id="lan-spoke-select" style="min-width:170px"><option value="">— SELECT SPOKE —</option></select>
+              <input type="text" id="lan-tcp-ports" placeholder="TCP Ports (e.g. 22,80,443)" style="width:165px" />
+              <button id="btn-lan-refresh" class="hud-btn ghost sm" type="button">REFRESH MACS</button>
+              <button id="btn-lan-discover" class="hud-btn primary sm" type="button">SCAN SPOKE LAN (ARP/NDP)</button>
+              <button id="btn-lan-test-all" class="hud-btn primary sm" type="button">TEST ALL CLIENTS</button>
+            </div>
+          </div>
+          <div id="lan-msg" class="panel-note" style="margin-bottom:8px">Wähle einen Spoke aus, um bekannte MAC-Adressen im lokalen LAN anzuzeigen und Verbindungstests (Spoke &rarr; LAN &amp; Hub &rarr; LAN über wg0) auszuführen.</div>
+          <div class="table-wrap">
+            <table class="hud-table">
+              <thead>
+                <tr>
+                  <th>MAC ADDRESS</th>
+                  <th>DEVICE LABEL</th>
+                  <th>IPV4 / IPV6</th>
+                  <th>ARP/NDP STATE</th>
+                  <th>SPOKE &rarr; LAN</th>
+                  <th>HUB &rarr; LAN (WG0 E2E)</th>
+                  <th>ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody id="lan-devices-tbody">
+                <tr><td colspan="7" class="empty-cell">NO SPOKE SELECTED.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <!-- SPOKE FAILOVER A/B GROUPS (ACTIVE / STANDBY PAIR PER SITE) -->
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
@@ -1384,7 +1422,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.15.0.0 "ORA OCELOTO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.16.0.0 "PURA PANTERO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

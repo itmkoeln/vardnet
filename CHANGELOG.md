@@ -7,6 +7,19 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.16.0.0] — *"Pura Pantero"* (2026-12-29)
+*Pure Panther — Spoke LAN Known MAC Inventory (ARP/NDP Discovery) & End-to-End LAN Client Connection Tester*
+
+### Added
+- **Spoke LAN MAC Address Discovery & Persistent Inventory (`spoke/app/lan_discovery.mjs`):**
+  - Reads real Linux kernel **ARP (IPv4)** and **NDP (IPv6)** neighbor tables (`ip -4/-6 neigh show` + `/proc/net/arp` fallback) on each Spoke container's LAN interface and persists known MAC addresses, dual-stack IPs, states (`REACHABLE` / `STALE` / `CACHED`), custom device labels, and last test results in `/data/lan-devices.json`.
+  - Active LAN discovery (`POST /api/lan/discover` & `POST /api/internal/lan/discover`) probes local IPv4 subnet hosts + IPv6 link-local multicast (`ff02::1`) to wake up and inventory all reachable LAN devices.
+- **Dual Connection Tester (`Spoke → LAN` & `Hub → LAN via wg0`):**
+  - Run real ICMP/ICMPv6 ping probes + optional native TCP port checks (`node:net`) per MAC/IP or across **all known LAN clients** from either the **Spoke Web UI** or centrally from the **Hub Web UI (`01 // WG HUB ↔ SPOKE`)**.
+  - Hub API (`GET /api/spokes/{id}/lan/devices`, `POST /api/spokes/{id}/lan/discover`, `POST /api/spokes/{id}/lan/test`, `POST /api/spokes/{id}/lan/label`) authenticates to Spokes via HMAC-SHA256 over `wg0`, caches last-known MAC inventories for offline Spokes, and runs both **Spoke → LAN** and **Hub → LAN (End-to-End over `wg0`)** checks side by side.
+
+---
+
 ## [2026.15.0.0] — *"Ora Oceloto"* (2026-12-29)
 *Golden Ocelot — +Hub / +Spoke Cluster Expansion & Deployment Script Generator (Web UI + Standalone Linux/macOS & Windows CLI)*
 

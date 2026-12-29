@@ -103,6 +103,42 @@
         </div>
       </div>
 
+      <!-- Known LAN Clients (MAC Addresses) & Connection Tester -->
+      <div class="hud-panel">
+        <span class="corner tl"></span><span class="corner tr"></span>
+        <span class="corner bl"></span><span class="corner br"></span>
+        <div class="panel-head">
+          <div>
+            <div class="panel-eyebrow">ARP / NDP NEIGHBOR TABLE // LOCAL LAN INVENTORY</div>
+            <h2>KNOWN LAN CLIENTS (MAC ADDRESSES) &amp; CONNECTION TESTER</h2>
+          </div>
+          <div class="head-actions">
+            <input type="text" id="sp-lan-ports" placeholder="TCP Ports (e.g. 22,80,443)" style="width:170px" />
+            <button id="btn-sp-lan-refresh" class="hud-btn ghost sm" type="button">REFRESH MACS</button>
+            <button id="btn-sp-lan-scan" class="hud-btn primary sm" type="button">SCAN LAN (ARP/NDP)</button>
+            <button id="btn-sp-lan-test-all" class="hud-btn primary sm" type="button">TEST ALL</button>
+          </div>
+        </div>
+        <div id="sp-lan-msg" class="panel-note" style="margin-bottom:8px"></div>
+        <div class="table-wrap">
+          <table class="hud-table">
+            <thead>
+              <tr>
+                <th>MAC ADDRESS</th>
+                <th>LABEL / DEVICE</th>
+                <th>IPV4 / IPV6</th>
+                <th>STATE</th>
+                <th>LAST TEST (RTT / TCP)</th>
+                <th>CONTROLS</th>
+              </tr>
+            </thead>
+            <tbody id="sp-lan-tbody">
+              <tr><td colspan="6" class="empty-cell">CLICK "SCAN LAN" OR "REFRESH MACS" TO DISCOVER LOCAL CLIENTS.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <!-- wg0.conf Editor -->
       <div class="hud-panel">
         <span class="corner tl"></span><span class="corner tr"></span>
@@ -309,7 +345,7 @@
       </div>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.8.0.0 "HELA HIRUNDO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.16.0.0 "PURA PANTERO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 
