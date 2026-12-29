@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { LanDeviceManager, runPingProbe } from "./lan_discovery.mjs";
@@ -12,7 +13,7 @@ const DATA_DIR = process.env.DATA_DIR || "/data";
 const SETTINGS_FILE = path.join(DATA_DIR, "spoke-settings.json");
 const LAN_DEVICES_FILE = path.join(DATA_DIR, "lan-devices.json");
 const WG_CONF_PATH = process.env.WG_CONF_PATH || "/etc/wireguard/wg0.conf";
-const CURRENT_VERSION = "2026.18.0.0";
+const CURRENT_VERSION = "2026.19.0.0";
 const SPOKE_NAME = process.env.SPOKE_NAME || "spoke";
 const LAN_INTERFACE = process.env.LAN_INTERFACE || "eth0";
 const SPOKE_LAN_SUBNETS = String(process.env.SPOKE_LAN_SUBNETS || "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -224,6 +225,46 @@ async function handle(req, res) {
       const b = raw.length ? JSON.parse(raw.toString("utf8")) : {};
       const dev = lanDevices.setDeviceLabel(b.mac, b.label);
       return sendJson(res, 200, { ok: true, device: dev });
+    }
+    // Internal Hub -> Spoke Real End-to-End Hop Trace (TTL-incremented ICMP + ip route get)
+    if (m === "POST" && p === "/api/internal/trace") {
+      const raw = await readRaw(req);
+      verifyHmacAuth(req, "", raw);
+      const b = raw.length ? JSON.parse(raw.toString("utf8")) : {};
+      const targetIp = String(b.target_ip || "").trim();
+      if (!targetIp || (!net.isIPv4(targetIp) && !net.isIPv6(targetIp))) {
+        return sendJson(res, 400, { detail: "Invalid target_ip." });
+      }
+      const isV6 = targetIp.includes(":");
+      const routeOut = runCmd("ip", [isV6 ? "-6" : "-4", "route", "get", targetIp]);
+      const pingRes = await runPingProbe(targetIp, { count: 3, timeoutSec: 1 });
+      const maxHops = Math.max(1, Math.min(Number(b.max_hops || 5), 10));
+      const ttlHops = [];
+      for (let ttl = 1; ttl <= maxHops; ttl++) {
+        const hopRes = await new Promise((resolve) => {
+          const args = isV6 ? ["-6", "-c", "1", "-W", "1", "-t", String(ttl), targetIp] : ["-c", "1", "-W", "1", "-t", String(ttl), targetIp];
+          const t0 = performance.now();
+          execFile("ping", args, { timeout: 2500 }, (_err, stdout) => {
+            const txt = String(stdout || "");
+            const dt = Math.round((performance.now() - t0) * 100) / 100;
+            const fromM = txt.match(/From\s+([0-9a-fA-F.:]+).*Time to live exceeded|From\s+([0-9a-fA-F.:]+).*Hop limit/i);
+            const replyM = txt.match(/from\s+([0-9a-fA-F.:]+):.*time=([\d.]+)\s*ms/i);
+            if (replyM) resolve({ ttl, hop_ip: replyM[1], rtt_ms: Number(replyM[2]), reached: true });
+            else if (fromM) resolve({ ttl, hop_ip: fromM[1] || fromM[2], rtt_ms: dt, reached: false });
+            else resolve({ ttl, hop_ip: "*", rtt_ms: null, reached: false });
+          });
+        });
+        ttlHops.push(hopRes);
+        if (hopRes.reached) break;
+      }
+      return sendJson(res, 200, {
+        ok: pingRes.ok,
+        spoke_name: SPOKE_NAME,
+        target_ip: targetIp,
+        kernel_route: (routeOut.stdout || routeOut.stderr || "").trim().split(/\r?\n/)[0],
+        ping: pingRes,
+        ttl_hops: ttlHops,
+      });
     }
 
     // Auth

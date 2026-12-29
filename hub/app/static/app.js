@@ -286,6 +286,7 @@ function renderHAPanel() {
 
 function renderSpokesTable() {
   syncLanSpokeSelector();
+  syncTraceSpokeSelectors();
   const tbody = document.getElementById("spokes-tbody");
   if (!state.spokes.length) {
     tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">NO SPOKES REGISTERED. CLICK "+ ADD SPOKE" TO PROVISION SITES.</td></tr>`;
@@ -3556,6 +3557,103 @@ document.getElementById("btn-lan-test-all")?.addEventListener("click", async () 
     if (msg) msg.textContent = `GETESTET: ${res.tested} CLIENTS (${res.reachable} ERREICHBAR, ${res.unreachable} NICHT ERREICHBAR).`;
   } catch (err) {
     if (msg) msg.textContent = `FEHLER: ${err.message}`;
+  }
+});
+
+// ============================================================================
+// SPOKE <-> SPOKE TRAFFIC TRACER VIA HUB
+// ============================================================================
+function syncTraceSpokeSelectors() {
+  const sSel = document.getElementById("trace-src-spoke");
+  const dSel = document.getElementById("trace-dst-spoke");
+  if (!sSel || !dSel) return;
+  const spokes = state.spokes || [];
+  const prevS = sSel.value;
+  const prevD = dSel.value;
+  const opts = ['<option value="">— SELECT SPOKE —</option>'].concat(
+    spokes.map((s) => `<option value="${s.id}">${escapeHtml(s.name)} (${escapeHtml(s.tunnel_ip_v4)})</option>`)
+  );
+  sSel.innerHTML = opts.join("");
+  dSel.innerHTML = opts.join("");
+  if (prevS && spokes.some((s) => s.id === prevS)) sSel.value = prevS;
+  else if (spokes.length >= 1) sSel.value = spokes[0].id;
+  if (prevD && spokes.some((s) => s.id === prevD)) dSel.value = prevD;
+  else if (spokes.length >= 2) dSel.value = spokes[1].id;
+}
+
+document.getElementById("traffic-trace-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const srcId = document.getElementById("trace-src-spoke").value;
+  const dstId = document.getElementById("trace-dst-spoke").value;
+  const dstIp = document.getElementById("trace-dst-ip").value.trim();
+  const cap = document.getElementById("trace-capture-pkts").checked;
+  const msg = document.getElementById("trace-msg");
+  const badge = document.getElementById("trace-mode-badge");
+  if (!srcId || !dstId || srcId === dstId) {
+    msg.textContent = "BITTE ZWEI UNTERSCHIEDLICHE SPOKES AUSWÄHLEN.";
+    return;
+  }
+  msg.textContent = cap ? "TRACING PATH + LIVE WG0 TCPDUMP (3s)..." : "TRACING SPOKE -> HUB -> SPOKE PATH...";
+  if (badge) { badge.textContent = "TRACING..."; badge.className = "hud-tag amber"; }
+  try {
+    const res = await api("/api/trace/spoke-to-spoke", {
+      method: "POST",
+      body: JSON.stringify({ source_spoke_id: srcId, dest_spoke_id: dstId, dest_ip: dstIp || undefined, capture_packets: cap, capture_seconds: 3 }),
+    });
+    document.getElementById("trace-result-box").classList.remove("hidden");
+    if (badge) {
+      badge.textContent = `${res.path_mode}${res.total_rtt_ms != null ? ` · ${res.total_rtt_ms}ms` : ""}`;
+      badge.className = `hud-tag ${res.policy_allowed ? "cyan" : "alarm"}`;
+    }
+    msg.textContent = `${res.policy_reason}${res.direct_link_available ? ` · OPTIONAL WG-DIRECT VERFÜGBAR (M:${res.direct_link_metric})` : ""}`;
+
+    const hopsEl = document.getElementById("trace-hops-visual");
+    hopsEl.innerHTML = (res.hops || [])
+      .map((h, i) => {
+        const col = h.status === "online" || h.status === "target" ? "#3BE8FF" : h.status === "disabled" ? "#FF3B4E" : "#FFB020";
+        const arrow = i < res.hops.length - 1 ? `<span style="color:#3BE8FF;font-family:monospace;font-weight:700;font-size:14px">&rarr;</span>` : "";
+        return `
+          <div style="border:1px solid ${col};background:#0B1426;padding:8px 12px;border-radius:3px;min-width:155px">
+            <div style="font-size:9px;color:${col};font-family:monospace;font-weight:700">HOP #${h.hop} · ${escapeHtml(h.role)}</div>
+            <div style="font-size:12px;color:#D6EEFA;font-family:monospace;font-weight:700;margin:2px 0">${escapeHtml(h.node)}</div>
+            <div style="font-size:10px;color:#8FAAC2;font-family:monospace">${escapeHtml(h.ip)} · ${escapeHtml(h.iface)}</div>
+            <div style="font-size:9px;color:#67F5B8;font-family:monospace">M:${h.metric} · ${escapeHtml(h.status.toUpperCase())}</div>
+          </div>
+          ${arrow}`;
+      })
+      .join("");
+
+    const kr = res.hub_kernel_routes || {};
+    const hp = res.hub_probes || {};
+    document.getElementById("trace-kernel-out").textContent = [
+      `=== POLICY ===\n${res.policy_allowed ? "ALLOW" : "DENY"} — ${res.policy_reason}`,
+      `\n=== HUB KERNEL ROUTE TO SOURCE (${res.source_spoke.tunnel_ip_v4}) ===\n${kr.to_source?.raw || "(none)"}`,
+      `\n=== HUB KERNEL ROUTE TO TARGET (${res.target_ip}) ===\n${kr.to_dest?.raw || "(none)"}`,
+      `\n=== HUB ICMP PROBES ===`,
+      `Hub -> Source (${res.source_spoke.name}): ${hp.hub_to_source?.ok ? `OK (${hp.hub_to_source.rtt_ms}ms, loss ${hp.hub_to_source.loss_pct}%)` : `FAIL (${hp.hub_to_source?.error || "no reply"})`}`,
+      `Hub -> Target (${res.target_ip}): ${hp.hub_to_dest?.ok ? `OK (${hp.hub_to_dest.rtt_ms}ms, loss ${hp.hub_to_dest.loss_pct}%)` : `FAIL (${hp.hub_to_dest?.error || "no reply"})`}`,
+    ].join("\n");
+
+    const e2e = res.spoke_e2e_trace || {};
+    const e2eLines = [`=== SOURCE SPOKE E2E TRACE (${res.source_spoke.name} -> ${res.target_ip}) ===`];
+    if (e2e.ttl_hops) {
+      e2eLines.push(`Kernel Route on Spoke: ${e2e.kernel_route || "—"}`);
+      e2eLines.push(`End-to-End Ping: ${e2e.ping?.ok ? `OK (${e2e.ping.rtt_ms}ms, loss ${e2e.ping.loss_pct}%)` : `FAIL (${e2e.ping?.error || "unreachable"})`}`);
+      for (const th of e2e.ttl_hops) {
+        e2eLines.push(`  TTL ${th.ttl}: ${th.hop_ip} ${th.rtt_ms != null ? `(${th.rtt_ms} ms)` : "(timeout)"} ${th.reached ? "[REACHED]" : ""}`);
+      }
+    } else {
+      e2eLines.push(`(Spoke E2E unavailable: ${e2e.error || "offline"})`);
+    }
+    if (res.tcpdump) {
+      e2eLines.push(`\n=== LIVE TCPDUMP (${res.tcpdump.iface} · filter: ${res.tcpdump.filter}) ===`);
+      if (res.tcpdump.packets?.length) e2eLines.push(...res.tcpdump.packets);
+      else e2eLines.push(res.tcpdump.error || "(0 matching packets captured in window)");
+    }
+    document.getElementById("trace-e2e-out").textContent = e2eLines.join("\n");
+  } catch (err) {
+    msg.textContent = `FEHLER: ${err.message}`;
+    if (badge) { badge.textContent = "ERROR"; badge.className = "hud-tag alarm"; }
   }
 });
 

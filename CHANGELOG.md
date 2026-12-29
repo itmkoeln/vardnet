@@ -7,6 +7,20 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.19.0.0] — *"Tondra Tigro"* (2026-12-29)
+*Thunderous Tiger — Live Spoke-to-Spoke Traffic Tracer via Hub (Hop-by-Hop Path, Kernel Routes, E2E TTL Trace & Live `wg0`/`wg-ha` `tcpdump`)*
+
+### Added
+- **Spoke ↔ Spoke Traffic Tracer Engine (`hub/app/traffic_tracer.mjs`, `POST /api/trace/spoke-to-spoke`):**
+  - Resolves exact hop-by-hop forwarding paths across **Same-Hub Transit (`Spoke A → wg0 → Hub-1 → wg0 → Spoke B`)** and **Cross-Hub Active/Active HA Transit (`Spoke A → wg0 → Hub-1 → wg-ha → Hub-2 → wg0 → Spoke B`)**, checking Firewall Policy (`WG_SPOKE_FWD` / `WG_SPOKE_FWD6`) and optional Direct Links (`wg-direct`).
+  - Runs real Hub Linux kernel route lookups (`ip -4/-6 route get`), Hub-to-Source & Hub-to-Target ICMP/ICMPv6 probes, and optional real **live `tcpdump` packet capture** directly on `wg0` / `wg-ha` during the trace.
+- **Source Spoke End-to-End TTL Hop Trace (`spoke/app/server.mjs` `POST /api/internal/trace`):**
+  - HMAC-SHA256 authenticated RPC over `wg0` executing real TTL-incremented ICMP probes (`TTL 1..6`), `ip route get`, and end-to-end RTT measurement directly from the Source Spoke container.
+- **Traffic Tracer UI (`03 // ROUTING & SPEEDTESTS`):**
+  - Visual hop-by-hop pipeline cards (`HOP #1..#N` with role, IP, interface, metric & status) plus live Kernel Route, Source Spoke TTL Hop Trace, and `tcpdump` packet outputs.
+
+---
+
 ## [2026.18.0.0] — *"Saĝa Strigo"* (2026-12-29)
 *Wise Owl — Hardware-Realistic Enterprise 1U Switches in Both 2D Radar & 3D Isometric Rack Views*
 

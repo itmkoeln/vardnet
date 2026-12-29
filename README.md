@@ -151,6 +151,7 @@ VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.15.0.0`). 
 | `2026.16.0.0` | ***Pura Pantero*** | 2026-12-29 | Pure Panther — Spoke LAN Known MAC Inventory (ARP/NDP Discovery) & End-to-End LAN Client Connection Tester |
 | `2026.17.0.0` | ***Rapida Rino*** | 2026-12-29 | Swift Rhino — Full Change Audit Log (Who/What/When/Settings Diff) with Configurable Retention, Self-Healing Reroutes, Failovers & Speed-Based Metric Changes |
 | `2026.18.0.0` | ***Saĝa Strigo*** | 2026-12-29 | Wise Owl — Hardware-Realistic Enterprise 1U Switches in Both 2D Radar & 3D Isometric Rack Views |
+| `2026.19.0.0` | ***Tondra Tigro*** | 2026-12-29 | Thunderous Tiger — Live Spoke-to-Spoke Traffic Tracer via Hub (Hop-by-Hop Path, Kernel Routes, E2E TTL Trace & Live `wg0`/`wg-ha` `tcpdump`) |
 <!-- MILESTONES:END -->
 
 ---

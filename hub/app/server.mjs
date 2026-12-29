@@ -41,6 +41,7 @@ import {
 } from "./sso_manager.mjs";
 import { StateStore } from "./storage.mjs";
 import { HubTCPObfuscationServer } from "./tcp_relay.mjs";
+import { computeSpokeToSpokePath, runKernelRouteGet, runLiveTcpdump, runTracePing } from "./traffic_tracer.mjs";
 import {
   WireGuardManager,
   computeLinkMetric,
@@ -56,7 +57,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.18.0.0";
+export const CURRENT_VERSION = "2026.19.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -907,6 +908,69 @@ async function handleRequest(req, res) {
         }
       }
       return sendJson(res, 200, { ha_mode: ha.ha_mode, total_routes: routes.length, routes });
+    }
+
+    // Spoke-to-Spoke Traffic Tracer via Hub (Logical Path + Kernel Route + Hub Probes + Source Spoke E2E TTL Trace + optional live tcpdump)
+    if (m === "POST" && p === "/api/trace/spoke-to-spoke") {
+      const b = await readJsonBody(req);
+      const snap = store.snapshot();
+      const ha = haMgr.status();
+      const tel = wgMgr.getPeerTelemetry(snap.hub.interface);
+      const transitMap = haMgr.getRemoteSpokeTransitMap();
+      const logical = computeSpokeToSpokePath({
+        state: snap,
+        haStatus: ha,
+        telemetry: tel,
+        remoteTransitMap: transitMap,
+        sourceSpokeId: b.source_spoke_id,
+        destSpokeId: b.dest_spoke_id,
+        destIp: b.dest_ip || "",
+      });
+
+      const srcSpoke = store.getSpoke(b.source_spoke_id);
+      const captureOn = Boolean(b.capture_packets);
+      const captureIface = logical.path_mode === "CROSS_HUB_HA_TRANSIT" ? "wg-ha" : snap.hub.interface || "wg0";
+
+      const capPromise = captureOn
+        ? runLiveTcpdump({
+            iface: captureIface,
+            hostA: logical.source_spoke.tunnel_ip_v4,
+            hostB: logical.target_ip,
+            durationSec: Number(b.capture_seconds || 3),
+            maxPackets: 25,
+          })
+        : Promise.resolve(null);
+
+      const [routeToSrc, routeToDst, pingSrc, pingDst, spokeE2e] = await Promise.all([
+        runKernelRouteGet(logical.source_spoke.tunnel_ip_v4),
+        runKernelRouteGet(logical.target_ip),
+        runTracePing(logical.source_spoke.tunnel_ip_v4, 2, 1),
+        runTracePing(logical.target_ip, 2, 1),
+        callSpokeInternal(srcSpoke, {
+          method: "POST",
+          reqPath: "/api/internal/trace",
+          bodyObj: { target_ip: logical.target_ip, max_hops: 6 },
+          timeoutMs: 12000,
+        }),
+      ]);
+
+      const tcpdump = await capPromise;
+      const totalRtt = spokeE2e.ok && spokeE2e.data?.ping?.rtt_ms != null
+        ? spokeE2e.data.ping.rtt_ms
+        : pingSrc.rtt_ms != null && pingDst.rtt_ms != null
+          ? Math.round((pingSrc.rtt_ms + pingDst.rtt_ms) * 100) / 100
+          : null;
+
+      return sendJson(res, 200, {
+        ok: true,
+        traced_at: new Date().toISOString(),
+        ...logical,
+        total_rtt_ms: totalRtt,
+        hub_kernel_routes: { to_source: routeToSrc, to_dest: routeToDst },
+        hub_probes: { hub_to_source: pingSrc, hub_to_dest: pingDst },
+        spoke_e2e_trace: spokeE2e.ok ? spokeE2e.data : { ok: false, error: spokeE2e.error || "Source Spoke unreachable over wg0" },
+        tcpdump,
+      });
     }
 
     // Direct Links

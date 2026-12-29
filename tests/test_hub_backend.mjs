@@ -31,6 +31,7 @@ import {
 import { computeSpeedMetric, signSpeedtestRequest, verifySpeedtestSignature } from "../hub/app/speedtest_manager.mjs";
 import { SSOTokenManager, deriveSpokeSsoKey, hashPassword, verifyPassword } from "../hub/app/sso_manager.mjs";
 import { StateStore } from "../hub/app/storage.mjs";
+import { computeSpokeToSpokePath, runKernelRouteGet, runTracePing } from "../hub/app/traffic_tracer.mjs";
 import { WireGuardManager, electSpokeFailoverWinners, generateKeypair, generatePsk } from "../hub/app/wg_manager.mjs";
 
 function withTmpDir(fn) {
@@ -432,4 +433,48 @@ test("14. Change Audit Log (Who/What/When/Settings Diff, Self-Healing/Metric & C
     assert.equal(audit.verifyChain().valid, true);
     assert.ok(audit.listEntries({ action: "AUDIT_RETENTION_PRUNED" }).length >= 1);
   });
+});
+
+test("15. Spoke-to-Spoke Traffic Tracer via Hub (Same-Hub wg0, Cross-Hub wg-ha, Policy & Kernel Route/Ping)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-trace-"));
+  try {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    const sA = store.createSpoke({ name: "berlin", lan_subnets: ["172.30.10.0/24", "fd00:10::/64"] });
+    const sB = store.createSpoke({ name: "munich", lan_subnets: ["172.30.20.0/24", "fd00:20::/64"] });
+
+    // Same-Hub Transit (Spoke A -> Hub-1 -> Spoke B -> Target LAN IP)
+    const p1 = computeSpokeToSpokePath({
+      state: store.snapshot(),
+      haStatus: { node_id: "hub-1", is_active: true },
+      sourceSpokeId: sA.id,
+      destSpokeId: sB.id,
+      destIp: "172.30.20.10",
+    });
+    assert.equal(p1.policy_allowed, true);
+    assert.equal(p1.path_mode, "HUB_TRANSIT");
+    assert.equal(p1.hops.length, 4);
+    assert.equal(p1.hops[1].node, "hub-1");
+    assert.equal(p1.hops[3].node, "172.30.20.10");
+
+    // Cross-Hub Active/Active Transit (Spoke A -> Hub-1 -> wg-ha -> Hub-2 -> Spoke B)
+    const p2 = computeSpokeToSpokePath({
+      state: store.snapshot(),
+      haStatus: { node_id: "hub-1", is_active: true },
+      remoteTransitMap: { [sB.id]: { node_id: "hub-2", wg_ip_v4: "10.250.0.2" } },
+      sourceSpokeId: sA.id,
+      destSpokeId: sB.id,
+    });
+    assert.equal(p2.path_mode, "CROSS_HUB_HA_TRANSIT");
+    assert.equal(p2.hops.length, 4);
+    assert.equal(p2.hops[1].node, "hub-1");
+    assert.equal(p2.hops[2].node, "hub-2");
+
+    // Real Linux kernel route lookup + real ICMP ping on loopback
+    const kr = await runKernelRouteGet("127.0.0.1");
+    assert.equal(kr.ok, true);
+    const pr = await runTracePing("127.0.0.1", 1, 1);
+    assert.equal(pr.ok, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

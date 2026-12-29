@@ -781,6 +781,55 @@
 
       <!-- TAB 03: ROUTING TABLES (WITH METRICS + LAST SPEEDTEST) & KERNEL DIAGNOSTICS -->
       <section id="tab-diagnostics" class="tab-panel hidden">
+        <!-- SPOKE-TO-SPOKE TRAFFIC TRACER VIA HUB -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">LIVE HOP-BY-HOP PATH // KERNEL ROUTE // SPOKE E2E TTL TRACE // LIVE WG0 TCPDUMP</div>
+              <h2>SPOKE &harr; SPOKE TRAFFIC TRACER (VIA HUB)</h2>
+            </div>
+            <span id="trace-mode-badge" class="hud-tag cyan">READY</span>
+          </div>
+          <form id="traffic-trace-form" class="form-grid" style="margin-bottom:12px">
+            <label class="hud-field">
+              <span>SOURCE SPOKE</span>
+              <select id="trace-src-spoke" required><option value="">— SELECT SOURCE —</option></select>
+            </label>
+            <label class="hud-field">
+              <span>DESTINATION SPOKE</span>
+              <select id="trace-dst-spoke" required><option value="">— SELECT DESTINATION —</option></select>
+            </label>
+            <label class="hud-field">
+              <span>TARGET LAN IP (OPTIONAL, DEFAULT = DEST TUNNEL IP)</span>
+              <input type="text" id="trace-dst-ip" placeholder="z.B. 172.30.20.10 oder fd00:20::10" />
+            </label>
+            <label class="checkbox-row" style="align-self:end;padding-bottom:6px">
+              <input type="checkbox" id="trace-capture-pkts" checked />
+              <span>LIVE TCPDUMP PACKET CAPTURE ON WG0 (3s)</span>
+            </label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary">RUN TRAFFIC TRACE &gt;</button>
+              <span id="trace-msg" class="panel-note"></span>
+            </div>
+          </form>
+
+          <div id="trace-result-box" class="hidden">
+            <div id="trace-hops-visual" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px;background:#050A14;border:1px solid #1E3557;border-radius:4px;margin-bottom:10px"></div>
+            <div class="grid-2">
+              <div>
+                <div class="panel-eyebrow" style="margin-bottom:4px">HUB KERNEL ROUTES &amp; PING PROBES</div>
+                <pre id="trace-kernel-out" class="code-box" style="max-height:190px;overflow:auto"></pre>
+              </div>
+              <div>
+                <div class="panel-eyebrow" style="margin-bottom:4px">SOURCE SPOKE E2E TTL TRACE &amp; LIVE TCPDUMP</div>
+                <pre id="trace-e2e-out" class="code-box" style="max-height:190px;overflow:auto"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- LIVE ROUTING MATRIX: SOURCE -> DESTINATION -> VIA -> METRIC + LAST SPEEDTEST -->
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
@@ -1455,7 +1504,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.18.0.0 "SAĜA STRIGO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.19.0.0 "TONDRA TIGRO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 
