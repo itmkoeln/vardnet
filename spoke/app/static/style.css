@@ -1,32 +1,29 @@
-/* Vard网 (VardNet) Spoke — UniFi Network OS Inspired Theme */
+/* Vard网 (VardNet) Spoke — Authentic UniFi OS 6.0 Obsidian Theme */
 :root {
-  --bg: #0E1116;
-  --panel: #161C27;
-  --panel-solid: #121620;
-  --panel-elev: #1C2331;
-  --input-bg: #0F131C;
-  --code-bg: #0C1018;
+  --bg: #0B0C0E;
+  --panel: #141517;
+  --panel-solid: #141517;
+  --panel-elev: #1A1C20;
+  --input-bg: #1B1D21;
+  --code-bg: #0E1013;
   --cyan: #006FFF;
-  --cyan-hover: #2B88FF;
+  --cyan-hover: #2584FF;
   --cyan-dim: rgba(0, 111, 255, 0.14);
-  --green: #00C875;
-  --green-dim: rgba(0, 200, 117, 0.14);
-  --text: #F0F4FA;
-  --muted: #8B98AD;
-  --line: #242C3D;
-  --amber: #F5A623;
-  --amber-dim: rgba(245, 166, 35, 0.14);
-  --red: #F04438;
-  --red-dim: rgba(240, 68, 56, 0.14);
+  --green: #22C55E;
+  --green-dim: rgba(34, 197, 94, 0.14);
+  --text: #ECEEF2;
+  --muted: #7C828E;
+  --line: #222428;
+  --amber: #F59E0B;
+  --amber-dim: rgba(245, 158, 11, 0.14);
+  --red: #EF4444;
+  --red-dim: rgba(239, 68, 68, 0.14);
   --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); font-family: var(--font-ui); font-size: 13.5px; -webkit-font-smoothing: antialiased; }
-.hud-grid-bg {
-  position: fixed; inset: 0; pointer-events: none; z-index: 0;
-  background: radial-gradient(900px 420px at 18% -10%, rgba(0, 111, 255, 0.09), transparent 70%);
-}
+html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); font-family: var(--font-ui); font-size: 13px; -webkit-font-smoothing: antialiased; }
+.hud-grid-bg { display: none; }
 #login-view, #app-view { position: relative; z-index: 1; }
 .hidden { display: none !important; }
 .hud-panel { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }

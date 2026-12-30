@@ -4579,4 +4579,97 @@ document.getElementById("s2s-form")?.addEventListener("submit", async (e) => {
   });
 })();
 
+// UniFi OS 6.0 Context Sidebar Controller (Collapse, Live Search, Telemetry & Admin Activity)
+(function initUnifiContextPanel() {
+  const shell = document.getElementById("unifi-shell");
+  const setCollapsed = (c) => {
+    if (!shell) return;
+    shell.classList.toggle("ctx-collapsed", Boolean(c));
+    localStorage.setItem("vardnet-ctx-collapsed", c ? "1" : "0");
+  };
+  if (localStorage.getItem("vardnet-ctx-collapsed") === "1") setCollapsed(true);
+
+  document.getElementById("btn-ctx-collapse")?.addEventListener("click", () => setCollapsed(true));
+  document.getElementById("btn-ctx-toggle")?.addEventListener("click", () => {
+    setCollapsed(!shell?.classList.contains("ctx-collapsed"));
+  });
+
+  const switchTab = (tabName) => {
+    const btn = document.querySelector(`.hud-tab[data-tab="${tabName}"]`);
+    if (btn) btn.click();
+  };
+  document.getElementById("btn-ctx-wizard")?.addEventListener("click", () => switchTab("wizard"));
+  document.getElementById("btn-ctx-audit-all")?.addEventListener("click", () => switchTab("security"));
+  document.querySelectorAll("[data-jump-tab]").forEach((el) => {
+    el.addEventListener("click", () => switchTab(el.getAttribute("data-jump-tab")));
+  });
+
+  // Live table row filter in active tab
+  const searchInput = document.getElementById("ctx-global-search");
+  searchInput?.addEventListener("input", () => {
+    const q = searchInput.value.trim().toLowerCase();
+    const activePanel = document.querySelector(".tab-panel:not(.hidden)");
+    if (!activePanel) return;
+    activePanel.querySelectorAll("tbody tr").forEach((tr) => {
+      if (tr.querySelector(".empty-cell")) return;
+      const match = !q || (tr.textContent || "").toLowerCase().includes(q);
+      tr.style.display = match ? "" : "none";
+    });
+  });
+
+  async function syncUnifiContextPanel() {
+    const st = state.status;
+    if (!st) return;
+    const hub = st.hub || {};
+    const wg = st.wireguard || {};
+    const ha = st.ha || {};
+    const pqc = st.pqc || {};
+    const obfs = st.obfs || {};
+    const siteLabel = hub.public_endpoint ? hub.public_endpoint.split(":")[0] : "VardNet Hub";
+    const el = (id) => document.getElementById(id);
+    if (el("unifi-site-name")) el("unifi-site-name").textContent = siteLabel;
+    if (el("ctx-hub-name")) el("ctx-hub-name").textContent = siteLabel;
+    if (el("ctx-hub-ip")) el("ctx-hub-ip").textContent = hub.public_endpoint || hub.vpn_ip_v4 || "localhost:51820";
+    if (el("ctx-pqc-mode")) el("ctx-pqc-mode").textContent = pqc.negotiated_kem || "MLKEM1024";
+    if (el("ctx-wg-status")) el("ctx-wg-status").textContent = wg.interface_active ? `wg0 Up (${wg.spokes_online || 0} online)` : "wg0 Standby";
+    if (el("ctx-ha-status")) el("ctx-ha-status").textContent = ha.mode === "active-active" ? `Active/Active (${ha.total_hubs || 1})` : (ha.role || "Standalone");
+    const spokesCnt = wg.spokes_total ?? (state.spokes?.length || 0);
+    const clientsCnt = state.clients?.length || 0;
+    if (el("ctx-hub-counts")) el("ctx-hub-counts").textContent = `Hubs: ${ha.total_hubs || 1} · Spokes: ${spokesCnt} · Clients: ${clientsCnt}`;
+    if (el("ctx-chip-stealth")) el("ctx-chip-stealth").classList.toggle("on", Boolean(obfs.running));
+    if (el("ctx-chip-se")) el("ctx-chip-se").classList.toggle("on", Boolean(st.gateways?.softether?.running));
+    if (el("ctx-chip-dns")) el("ctx-chip-dns").classList.toggle("on", Boolean(st.dns?.enabled));
+    if (el("ctx-chip-frr")) el("ctx-chip-frr").classList.toggle("on", Boolean(st.frr?.enabled));
+    if (el("ctx-chip-ipsec")) el("ctx-chip-ipsec").classList.toggle("on", Boolean((st.ipsec_s2s || []).length > 0));
+
+    if (state.auth?.username && el("unifi-user-avatar")) {
+      el("unifi-user-avatar").textContent = state.auth.username.slice(0, 2).toUpperCase();
+      el("unifi-user-avatar").title = `Signed in as ${state.auth.username}`;
+    }
+
+    // Refresh recent Admin Activity from Audit Log
+    const actBox = el("ctx-activity-list");
+    if (actBox && state.auth?.authenticated) {
+      try {
+        const res = await api("/api/audit?limit=4");
+        const items = (res.entries || res.items || []).slice(0, 4);
+        if (items.length) {
+          actBox.innerHTML = items
+            .map((it) => {
+              const actor = escapeHtml(it.actor || "admin");
+              const action = escapeHtml(it.action || "event");
+              const detail = escapeHtml((it.detail || it.target || "").slice(0, 48));
+              const ts = escapeHtml(it.timestamp ? new Date(it.timestamp).toLocaleString() : "Live");
+              return `<div class="ctx-activity-item"><span class="ctx-activity-link">${actor} · ${action}${detail ? ` (${detail})` : ""}</span><span class="ctx-activity-time">${ts}</span></div>`;
+            })
+            .join("");
+        }
+      } catch { /* ignore if audit unavailable */ }
+    }
+  }
+
+  setInterval(syncUnifiContextPanel, 5000);
+  setTimeout(syncUnifiContextPanel, 1200);
+})();
+
 initAuth();

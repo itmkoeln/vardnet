@@ -7,6 +7,17 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.36.0.0] — *"Nova Najtingalo"* (2026-12-30)
+*New Nightingale — Authentic UniFi OS 6.0 / Network 11.2 3-Column Obsidian UI Redesign (48px Icon Rail + Collapsible Context Sidebar + Live Admin Activity & Global Search)*
+
+### UI / UX Redesign
+- **Authentic UniFi OS 6.0 Obsidian Design System (`hub/app/static/style.css`, `spoke/app/static/style.css`, `hub/app/static/index.html`, `hub/app/static/app.js`):**
+  - Switched to the exact neutral obsidian dark palette (`#0B0C0E` canvas, `#141517` chrome/rail/cards, `#222428` 1px hairlines, UniFi Blue `#006FFF`, online green `#22C55E`, download `#38BDF8`, upload `#C084FC`) with preserved Light Mode toggle.
+  - Built the **48px Top Application Bar** (Site Switcher pill with online dot + active `Network` app tab + centered `VardNet` wordmark + operator avatar) and **48px Slim Left Icon Rail** with crisp monochrome outline SVG icons and floating hover tooltips.
+  - Added the **256px Collapsible UniFi Context Sidebar** featuring the live **VardNet Hub Device Identity Card** (rack icon, live counts, endpoint/OS/PQC/WG/HA metadata, `One-Click Wizard` CTA), **Real-Time Table Search Filter**, **Live Admin Activity Feed** (backed by `/api/audit`), and clickable **Active VPN Stack** status chips.
+
+---
+
 ## [2026.35.0.0] — *"Milda Marmoto"* (2026-12-30)
 *Gentle Marmot — Spoke TLS 1.3 + ML-KEM-1024 Stealth Client & End-to-End Hub↔Spoke DPI-Bypass Bridge*
 

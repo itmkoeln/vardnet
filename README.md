@@ -168,6 +168,7 @@ VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.15.0.0`). 
 | `2026.33.0.0` | ***Klara Korvo*** | 2026-12-30 | Clear Raven — Site-to-Site IPsec (strongSwan IKEv2 / XFRM) for Hardware Routers & Cloud VPN Gateways |
 | `2026.34.0.0` | ***Luma Leono*** | 2026-12-30 | Luminous Lion — WireGuard DPI-Bypass: TLS 1.3 + ML-KEM-1024 Stealth Tunneling with Anti-Active-Probing Decoy HTTP |
 | `2026.35.0.0` | ***Milda Marmoto*** | 2026-12-30 | Gentle Marmot — Spoke TLS 1.3 + ML-KEM-1024 Stealth Client & End-to-End Hub↔Spoke DPI-Bypass Bridge |
+| `2026.36.0.0` | ***Nova Najtingalo*** | 2026-12-30 | New Nightingale — Authentic UniFi OS 6.0 / Network 11.2 3-Column Obsidian UI Redesign (48px Icon Rail + Collapsible Context Sidebar + Live Admin Activity & Global Search) |
 <!-- MILESTONES:END -->
 
 ---
