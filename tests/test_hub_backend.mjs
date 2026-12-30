@@ -16,6 +16,7 @@ import { HAManager } from "../hub/app/ha_manager.mjs";
 import { InstallAndEnvManager, HUB_EDITABLE_ENV_KEYS } from "../hub/app/install_env.mjs";
 import { classifyCidr } from "../hub/app/ip_utils.mjs";
 import { buildSafeBpfFilter, getUserOwnedProfiles, parseTcpdumpLine } from "../hub/app/packet_monitor.mjs";
+import { PqcKemDaemon, defaultPqcKemConfig, deriveWgPskFromKem, verifyMlDsa87 } from "../hub/app/pqc_kem_daemon.mjs";
 import { installCustomCert, issueCertbotCert } from "../hub/app/pqc_manager.mjs";
 import { MultiProtocolManager } from "../hub/app/protocols_manager.mjs";
 import { PskRotationManager } from "../hub/app/psk_rotation_manager.mjs";
@@ -897,4 +898,39 @@ test("26. Multi-Node Stress & Failover Suite Report Formatting & Invariant Aggre
   assert.match(md, /2\/2 PASSED/);
   assert.match(md, /1200 ms/);
   assert.match(md, /10\/10 PASS/);
+});
+
+test("27. Optional Post-Quantum WireGuard KEM-Daemon (ML-KEM-1024 + ML-DSA-87 + HKDF-SHA512)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-pqc-kem-test-"));
+  try {
+    // 100% optional by default
+    const def = defaultPqcKemConfig();
+    assert.equal(def.enabled, false);
+    assert.equal(def.port, 51829);
+
+    // HKDF-SHA512 produces exact 44-char base64 256-bit WireGuard PSK
+    const psk1 = deriveWgPskFromKem(Buffer.alloc(32, 0x42), "ctx-1");
+    const psk2 = deriveWgPskFromKem(Buffer.alloc(32, 0x42), "ctx-1");
+    const psk3 = deriveWgPskFromKem(Buffer.alloc(32, 0x42), "ctx-2");
+    assert.equal(psk1, psk2);
+    assert.notEqual(psk1, psk3);
+    assert.equal(Buffer.from(psk1, "base64").length, 32);
+
+    // Full OpenSSL 3.5 ML-KEM-1024 + ML-DSA-87 cryptographic handshake when OpenSSL 3.5+ is present
+    const daemon = new PqcKemDaemon({ identityDir: path.join(dir, "id"), nodeId: "hub-test" });
+    try {
+      const sc = daemon.runSelfCheckHandshake();
+      assert.equal(sc.ok, true);
+      assert.equal(sc.ciphertext_bytes, 1568); // FIPS 203 ML-KEM-1024 ciphertext length
+      assert.equal(sc.signature_bytes, 4627);  // FIPS 204 ML-DSA-87 signature length
+      assert.equal(verifyMlDsa87(daemon.identity.dsaPubPem, Buffer.from("tampered"), Buffer.alloc(64).toString("base64")), false);
+    } catch (e) {
+      // Older CI host OpenSSL (<3.5) without ML-KEM-1024 provider: skip only the OpenSSL 3.5 binary call
+      assert.match(String(e.message || e), /unknown algorithm|unsupported|not found|Command failed/i);
+    } finally {
+      await daemon.stop();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

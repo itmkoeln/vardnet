@@ -7,6 +7,17 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.31.0.0] — *"Indigo Ibis"* (2026-12-30)
+*Indigo Ibis — Optional Post-Quantum WireGuard KEM-Daemon (OpenSSL 3.5 Native ML-KEM-1024 + ML-DSA-87 on UDP :51829)*
+
+### Added
+- **Optional Post-Quantum WireGuard KEM-Daemon (`hub/app/pqc_kem_daemon.mjs`, `GET/PUT /api/pqc/kem-daemon`, `POST /api/pqc/kem-daemon/rekey`):**
+  - 100% opt-in (`enabled: false` by default — classic 256-bit WireGuard PSKs remain fully compatible).
+  - Uses native **OpenSSL 3.5 `ML-KEM-1024`** encapsulation/decapsulation + **`ML-DSA-87`** handshake authentication + **HKDF-SHA512** over dedicated **`UDP :51829`** (exposed in Hub & Spoke Dockerfiles) to derive ephemeral 256-bit WireGuard PSKs and inject them live via `wg set <iface> peer <pub> preshared-key /dev/stdin` for Post-Quantum Forward Secrecy.
+  - Includes replay protection (`±60s` window + nonce cache), 16 KiB datagram cap, `0600` persistent PQC identity keys, and dedicated UI control card in `09 // SECURITY & OPS`.
+
+---
+
 ## [2026.30.0.0] — *"Helpa Hieno"* (2026-12-29)
 *Helpful Hyena — Automated 3-Hub + 2-Spoke + Spoke A/B Live Stress & Failover Suite*
 

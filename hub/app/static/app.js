@@ -4115,20 +4115,81 @@ function renderPskRotation(st) {
   }
 }
 
+function renderPqcKemDaemon(st) {
+  if (!st) return;
+  const badge = document.getElementById("pqc-kem-badge");
+  if (badge) {
+    badge.textContent = st.enabled ? (st.running ? `LIVE · UDP :${st.port}` : "ENABLED (INIT)") : "OPTIONAL (OFF)";
+    badge.className = `hud-tag ${st.running ? "cyan" : st.enabled ? "amber" : "muted"}`;
+  }
+  const en = document.getElementById("pqc-kem-enabled");
+  if (en) en.checked = Boolean(st.enabled);
+  const pt = document.getElementById("pqc-kem-port");
+  if (pt) pt.value = String(st.port || 51829);
+  const iv = document.getElementById("pqc-kem-interval");
+  if (iv) iv.value = String(st.interval_sec || 120);
+  const wh = document.getElementById("pqc-kem-wgha");
+  if (wh) wh.checked = st.apply_to_wg_ha !== false;
+  const box = document.getElementById("pqc-kem-summary");
+  if (box) {
+    box.innerHTML =
+      `<strong>ALGORITHM:</strong> <code>${escapeHtml(st.algorithm || "ML-KEM-1024 + ML-DSA-87 + HKDF-SHA512")}</code> · ` +
+      `<strong>ML-KEM FP:</strong> <code>${escapeHtml(st.kem_fingerprint || "not generated yet")}</code> · ` +
+      `<strong>ML-DSA FP:</strong> <code>${escapeHtml(st.dsa_fingerprint || "not generated yet")}</code>` +
+      (st.last_error ? `<br/><span style="color:#FF3B4E">ERR: ${escapeHtml(st.last_error)}</span>` : "");
+  }
+}
+
 async function loadRegressionAndUpdate() {
   try {
-    const [reg, upd, psk] = await Promise.all([
+    const [reg, upd, psk, kem] = await Promise.all([
       api("/api/regression/status"),
       api("/api/update-check"),
       api("/api/pqc/psk-rotation"),
+      api("/api/pqc/kem-daemon"),
     ]);
     renderRegressionResult(reg);
     renderUpdateCheck(upd);
     renderPskRotation(psk);
+    renderPqcKemDaemon(kem);
   } catch (err) {
-    console.warn("Regression/Update/PSK panel error:", err);
+    console.warn("Regression/Update/PSK/KEM panel error:", err);
   }
 }
+
+document.getElementById("pqc-kem-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("pqc-kem-msg");
+  msg.textContent = "APPLYING...";
+  try {
+    const st = await api("/api/pqc/kem-daemon", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: document.getElementById("pqc-kem-enabled").checked,
+        port: Number(document.getElementById("pqc-kem-port").value || 51829),
+        interval_sec: Number(document.getElementById("pqc-kem-interval").value || 120),
+        apply_to_wg_ha: document.getElementById("pqc-kem-wgha").checked,
+      }),
+    });
+    renderPqcKemDaemon(st);
+    msg.textContent = st.enabled ? `PQC KEM-DAEMON LIVE ON UDP :${st.port}` : "PQC KEM-DAEMON DISABLED.";
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+document.getElementById("btn-pqc-kem-rekey")?.addEventListener("click", async () => {
+  const msg = document.getElementById("pqc-kem-msg");
+  if (msg) msg.textContent = "RUNNING ML-KEM-1024 + ML-DSA-87 HANDSHAKE...";
+  try {
+    const r = await api("/api/pqc/kem-daemon/rekey", { method: "POST", body: JSON.stringify({}) });
+    const sc = r.self_check;
+    if (msg) msg.textContent = sc ? `OK: ML-KEM-1024 CT=${sc.ciphertext_bytes}B · ML-DSA-87 SIG=${sc.signature_bytes}B · PSK FP=${sc.psk_fingerprint}` : "DONE.";
+    loadRegressionAndUpdate();
+  } catch (err) {
+    if (msg) msg.textContent = `ERR: ${err.message}`;
+  }
+});
 
 document.getElementById("psk-rot-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();

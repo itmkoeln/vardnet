@@ -16,6 +16,7 @@ import { HAManager } from "./ha_manager.mjs";
 import { HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager } from "./install_env.mjs";
 import { cidrContainsIp, classifyCidr } from "./ip_utils.mjs";
 import { getUserOwnedProfiles, readInterfaceAndDropCounters, runPacketCapture } from "./packet_monitor.mjs";
+import { PqcKemDaemon } from "./pqc_kem_daemon.mjs";
 import { applyPqcSettings, getCurrentPqcConfig, installCustomCert, issueCertbotCert } from "./pqc_manager.mjs";
 import { ALL_PROTOCOLS, MultiProtocolManager } from "./protocols_manager.mjs";
 import { PskRotationManager } from "./psk_rotation_manager.mjs";
@@ -70,7 +71,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.30.0.0";
+export const CURRENT_VERSION = "2026.31.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -95,6 +96,20 @@ const ssoMgr = new SSOTokenManager();
 const tcpRelay = new HubTCPObfuscationServer();
 const auditMgr = new AuditLogManager(path.join(DATA_DIR, "audit.jsonl"), process.env.HA_NODE_ID || "hub-1");
 const regressionMgr = new RegressionCheckManager(path.join(DATA_DIR, "regression-last.json"));
+const pqcKemDaemon = new PqcKemDaemon({
+  identityDir: path.join(DATA_DIR, "pqc-kem-identity"),
+  nodeId: process.env.HA_NODE_ID || "hub-1",
+  onRekeyFn: (ev) => {
+    auditEvent({
+      actor: "pqc-kem-daemon",
+      category: "security",
+      action: "PQC_MLKEM1024_WG_REKEY",
+      target: `${ev.peer_id} (${ev.iface})`,
+      severity: "info",
+      detail: { psk_fingerprint: ev.psk_fingerprint, direction: ev.direction },
+    });
+  },
+});
 const pskRotator = new PskRotationManager({
   storePath: path.join(DATA_DIR, "psk-rotation-meta.json"),
   getStateFn: () => store.snapshot(),
@@ -819,6 +834,29 @@ async function handleRequest(req, res) {
       const after = applyPqcSettings({ mode: b.mode, certAlgo: b.cert_algo });
       auditEvent({ actor: session.user, category: "security", action: "PQC_SETTINGS_CHANGED", target: haMgr.nodeId, settings_changed: diffSettings({ mode: before.mode, cert_algo: before.cert_algo }, { mode: after.mode, cert_algo: after.cert_algo }) });
       return sendJson(res, 200, after);
+    }
+    if (m === "GET" && p === "/api/pqc/kem-daemon") {
+      return sendJson(res, 200, { ...store.getPqcKem(), ...pqcKemDaemon.status() });
+    }
+    if (m === "PUT" && p === "/api/pqc/kem-daemon") {
+      requireAdmin(); requireQuorum();
+      const before = store.getPqcKem();
+      const after = store.updatePqcKem(await readJsonBody(req));
+      const st = await pqcKemDaemon.apply(after);
+      const changed = diffSettings(before, after);
+      if (Object.keys(changed).length) {
+        auditEvent({ actor: session.user, category: "security", action: "PQC_KEM_DAEMON_CHANGED", target: haMgr.nodeId, settings_changed: changed });
+      }
+      return sendJson(res, 200, { ...after, ...st });
+    }
+    if (m === "POST" && p === "/api/pqc/kem-daemon/rekey") {
+      requireAdmin();
+      const cfg = store.getPqcKem();
+      if (!cfg.enabled) {
+        const selfCheck = pqcKemDaemon.runSelfCheckHandshake();
+        return sendJson(res, 200, { ok: true, mode: "self-check-only", self_check: selfCheck, peers: [] });
+      }
+      return sendJson(res, 200, await pqcKemDaemon.rekeyAllPeers());
     }
     if (m === "GET" && p === "/api/pqc/psk-rotation") {
       return sendJson(res, 200, pskRotator.getStatus());
@@ -2038,6 +2076,7 @@ speedtestMgr.start();
 qosMgr.start();
 updateMgr.start();
 pskRotator.start();
+if (store.getPqcKem().enabled) pqcKemDaemon.apply(store.getPqcKem()).catch(() => {});
 if (tcpRelay.enabled) tcpRelay.apply({ enabled: true, wgPort: store.getHub().listen_port }).catch(() => {});
 
 const PORT = Number(process.env.HUB_PORT || "8000");
@@ -2052,6 +2091,7 @@ process.on("SIGTERM", async () => {
   haMgr.stop();
   updateMgr.stop();
   pskRotator.stop();
+  await pqcKemDaemon.stop();
   qosMgr.stop();
   dnsMgr.stop();
   gwMgr.stopOpenvpn();

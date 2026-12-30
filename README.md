@@ -163,6 +163,7 @@ VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.15.0.0`). 
 | `2026.28.0.0` | ***Forta Falko*** | 2026-12-29 | Strong Falcon — Granular L3/L4 Firewall Rule Editor, Multi-Tenant Site Groups & Active/Active PSK Rotation Leader Guard |
 | `2026.29.0.0` | ***Granda Grifo*** | 2026-12-29 | Grand Griffin — Self-Service Client Portal (Strict Ownership Isolation) & Live Packet Monitor (wg0 / wg-ha) |
 | `2026.30.0.0` | ***Helpa Hieno*** | 2026-12-29 | Helpful Hyena — Automated 3-Hub + 2-Spoke + Spoke A/B Live Stress & Failover Suite |
+| `2026.31.0.0` | ***Indigo Ibis*** | 2026-12-30 | Indigo Ibis — Optional Post-Quantum WireGuard KEM-Daemon (OpenSSL 3.5 Native ML-KEM-1024 + ML-DSA-87 on UDP :51829) |
 <!-- MILESTONES:END -->
 
 ---

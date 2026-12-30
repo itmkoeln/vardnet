@@ -4,6 +4,7 @@ import path from "node:path";
 import { defaultDnsConfig } from "./dns_manager.mjs";
 import { ALLOWED_FW_ACTIONS, ALLOWED_FW_PROTOS, defaultSiteGroups, sanitizePortSpec } from "./firewall_manager.mjs";
 import { cidrContainsIp, cidrsOverlap, classifyCidr, normalizeCidrs, nthHost, parseCidr } from "./ip_utils.mjs";
+import { defaultPqcKemConfig } from "./pqc_kem_daemon.mjs";
 import { defaultPskRotationConfig } from "./psk_rotation_manager.mjs";
 import { defaultQosConfig } from "./qos_traffic_manager.mjs";
 import { hashPassword, safeEqual } from "./sso_manager.mjs";
@@ -1156,6 +1157,21 @@ export class StateStore {
     this._bumpRevision();
     this._save();
     return true;
+  }
+
+  getPqcKem() {
+    return clone(this._state.pqc_kem || defaultPqcKemConfig());
+  }
+
+  updatePqcKem(u = {}) {
+    const cur = (this._state.pqc_kem ||= defaultPqcKemConfig());
+    if (u.enabled !== undefined) cur.enabled = Boolean(u.enabled);
+    if (u.port !== undefined) cur.port = Math.max(1024, Math.min(Number(u.port) || 51829, 65535));
+    if (u.interval_sec !== undefined) cur.interval_sec = Math.max(30, Math.min(Number(u.interval_sec) || 120, 3600));
+    if (u.apply_to_wg_ha !== undefined) cur.apply_to_wg_ha = Boolean(u.apply_to_wg_ha);
+    this._bumpRevision();
+    this._save();
+    return clone(cur);
   }
 
   importBundle(bundle, opts = {}) {

@@ -1438,6 +1438,45 @@
           <div id="psk-rot-summary" class="info-box compact-top" style="font-size:11px">No automatic PSK rotation run yet.</div>
         </div>
 
+        <!-- Optional Post-Quantum WireGuard KEM Daemon (ML-KEM-1024 + ML-DSA-87 on UDP :51829) -->
+        <div class="hud-panel">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">OPENSSL 3.5 NATIVE · ML-KEM-1024 + ML-DSA-87 + HKDF-SHA512 · UDP :51829 · OPTIONAL</div>
+              <h2>PQC WIREGUARD KEM-DAEMON (FORWARD SECRECY)</h2>
+            </div>
+            <div class="head-actions">
+              <span id="pqc-kem-badge" class="hud-tag muted">OPTIONAL (OFF)</span>
+              <button id="btn-pqc-kem-rekey" class="hud-btn primary sm" type="button">TEST / REKEY ML-KEM-1024</button>
+            </div>
+          </div>
+          <form id="pqc-kem-form" class="form-grid">
+            <label class="checkbox-row">
+              <input type="checkbox" id="pqc-kem-enabled" />
+              <span>ENABLE OPTIONAL PQC KEM-DAEMON (ML-KEM-1024 LIVE WG PSK INJECTION)</span>
+            </label>
+            <label class="hud-field">
+              <span>UDP PORT</span>
+              <input type="number" id="pqc-kem-port" value="51829" min="1024" max="65535" />
+            </label>
+            <label class="hud-field">
+              <span>REKEY INTERVAL (SEC)</span>
+              <input type="number" id="pqc-kem-interval" value="120" min="30" max="3600" />
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="pqc-kem-wgha" checked />
+              <span>INCLUDE HUB-TO-HUB HA MESH (WG-HA)</span>
+            </label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary sm">SAVE &amp; APPLY KEM-DAEMON</button>
+              <span id="pqc-kem-msg" class="panel-note"></span>
+            </div>
+          </form>
+          <div id="pqc-kem-summary" class="info-box compact-top" style="font-size:11px">Optional PQC KEM Daemon is off by default (classic 256-bit WireGuard PSKs remain active).</div>
+        </div>
+
         <!-- Tamper-Evident SHA-256 Hash-Chained Change Audit Log + Configurable Retention -->
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
@@ -1898,7 +1937,7 @@
       </section>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.30.0.0 "HELPA HIENO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.31.0.0 "INDIGO IBIS" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 
