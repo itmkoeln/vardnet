@@ -261,24 +261,28 @@
         </form>
       </div>
 
-      <!-- WireGuard UDP-over-TCP Obfuscation Client -->
+      <!-- WireGuard TLS 1.3 + ML-KEM-1024 Stealth Client -->
       <div class="hud-panel">
         <span class="corner tl"></span><span class="corner tr"></span>
         <span class="corner bl"></span><span class="corner br"></span>
         <div class="panel-head">
           <div>
-            <div class="panel-eyebrow">DPI BYPASS // RESTRICTIVE FIREWALLS</div>
-            <h2>WIREGUARD UDP-OVER-TCP OBFUSCATION</h2>
+            <div class="panel-eyebrow">DPI BYPASS // TLS 1.3 + ML-KEM-1024 // ANTI-PROBING CLIENT</div>
+            <h2>WIREGUARD TLS 1.3 STEALTH TUNNEL CLIENT</h2>
           </div>
           <span id="sp-obfs-tag" class="hud-tag muted">DISABLED</span>
         </div>
         <form id="sp-obfs-form" class="form-grid">
-          <label class="checkbox-row full-width"><input type="checkbox" id="sp-obfs-en" /><span>TUNNEL WIREGUARD OVER OBFUSCATED TCP RELAY (127.0.0.1:51829 &rarr; HUB TCP)</span></label>
-          <label class="hud-field"><span>HUB TCP HOST</span><input type="text" id="sp-obfs-host" placeholder="e.g. hub1.example.com" /></label>
-          <label class="hud-field"><span>HUB TCP PORT</span><input type="number" id="sp-obfs-port" value="8449" /></label>
-          <label class="hud-field full-width"><span>OBFUSCATION SHARED KEY</span><input type="password" id="sp-obfs-secret" placeholder="leave blank to keep current key" /></label>
+          <label class="checkbox-row full-width"><input type="checkbox" id="sp-obfs-en" /><span>TUNNEL WIREGUARD OVER HUB STEALTH RELAY (LOCAL UDP BRIDGE &rarr; HUB TLS 1.3)</span></label>
+          <label class="hud-field"><span>STEALTH MODE</span><select id="sp-obfs-mode"><option value="tls13-stealth" selected>TLS 1.3 + ML-KEM-1024 Stealth (Recommended)</option><option value="xor-tcp">Legacy XOR-over-TCP</option></select></label>
+          <label class="hud-field"><span>LOCAL WG UDP BRIDGE PORT</span><input type="number" id="sp-obfs-local-port" value="51821" min="1024" max="65535" /></label>
+          <label class="hud-field"><span>HUB STEALTH HOST</span><input type="text" id="sp-obfs-host" placeholder="e.g. hub1.example.com" /></label>
+          <label class="hud-field"><span>HUB STEALTH PORT</span><input type="number" id="sp-obfs-port" value="8449" min="1" max="65535" /></label>
+          <label class="hud-field"><span>TLS SNI OVERRIDE (OPTIONAL)</span><input type="text" id="sp-obfs-sni" placeholder="e.g. status.vardnet.local" /></label>
+          <label class="hud-field"><span>HUB CERT SHA-256 PIN (OPTIONAL)</span><input type="text" id="sp-obfs-pin" placeholder="AA:BB:CC:... (optional strict pin)" /></label>
+          <label class="hud-field full-width"><span>STEALTH AUTH SHARED KEY (HMAC-SHA256)</span><input type="password" id="sp-obfs-secret" placeholder="leave blank to keep current key" /></label>
           <div class="full-width form-actions">
-            <button type="submit" class="hud-btn primary sm">APPLY TCP OBFUSCATION</button>
+            <button type="submit" class="hud-btn primary sm">APPLY STEALTH CLIENT</button>
             <span id="sp-obfs-msg" class="panel-note"></span>
           </div>
         </form>
@@ -345,7 +349,7 @@
       </div>
     </main>
     <footer class="hud-container" style="padding-top:4px;padding-bottom:16px;text-align:center;font-family:var(--font-mono);font-size:10px;color:var(--muted);letter-spacing:0.08em">
-      VARD网 (VARDNET) v2026.34.0.0 "CINDRO CIKONIO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.35.0.0 "MILDA MARMOTO" · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
   </div>
 

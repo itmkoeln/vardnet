@@ -6,6 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { LanDeviceManager, runPingProbe } from "./lan_discovery.mjs";
+import { SpokeTlsStealthClient } from "./stealth_client.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STATIC_DIR = path.join(__dirname, "static");
@@ -13,11 +14,12 @@ const DATA_DIR = process.env.DATA_DIR || "/data";
 const SETTINGS_FILE = path.join(DATA_DIR, "spoke-settings.json");
 const LAN_DEVICES_FILE = path.join(DATA_DIR, "lan-devices.json");
 const WG_CONF_PATH = process.env.WG_CONF_PATH || "/etc/wireguard/wg0.conf";
-const CURRENT_VERSION = "2026.34.0.0";
+const CURRENT_VERSION = "2026.35.0.0";
 const SPOKE_NAME = process.env.SPOKE_NAME || "spoke";
 const LAN_INTERFACE = process.env.LAN_INTERFACE || "eth0";
 const SPOKE_LAN_SUBNETS = String(process.env.SPOKE_LAN_SUBNETS || "").split(",").map((s) => s.trim()).filter(Boolean);
 const lanDevices = new LanDeviceManager(LAN_DEVICES_FILE, { lanInterface: LAN_INTERFACE, lanSubnets: SPOKE_LAN_SUBNETS });
+const stealthClient = new SpokeTlsStealthClient();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -508,7 +510,7 @@ async function handle(req, res) {
         sso: { enabled: settings.sso?.enabled !== false, hub_url: settings.sso?.hub_url || settings.sso?.hub_webui_url || "", key_fingerprint: ssoFp },
         gateways: settings.gateways,
         direct_links: settings.direct_links || [],
-        obfs: settings.obfs || { enabled: false },
+        obfs: { ...(settings.obfs || {}), secret: undefined, ...stealthClient.status() },
         events: (settings.events || []).map((e) => ({ ts: typeof e.ts === "number" ? e.ts : Math.floor(Date.parse(e.ts || "") / 1000) || Math.floor(Date.now() / 1000), event: e.event, detail: e.detail })),
       });
     }
@@ -549,11 +551,27 @@ async function handle(req, res) {
       saveSettings();
       return sendJson(res, 200, { ok: true });
     }
+    if (m === "GET" && p === "/api/obfs") {
+      return sendJson(res, 200, stealthClient.status());
+    }
     if (m === "PUT" && p === "/api/obfs") {
       const b = JSON.parse((await readRaw(req)).toString("utf8") || "{}");
-      settings.obfs = { ...(settings.obfs || {}), enabled: Boolean(b.enabled), remote_host: String(b.remote_host || "").trim(), remote_port: Number(b.remote_port || 8449), ...(b.secret ? { secret: String(b.secret) } : {}) };
+      settings.obfs = {
+        ...(settings.obfs || {}),
+        enabled: Boolean(b.enabled),
+        mode: String(b.mode || settings.obfs?.mode || "tls13-stealth").trim(),
+        remote_host: String(b.remote_host || "").trim(),
+        remote_port: Number(b.remote_port || 8449),
+        local_udp_port: Number(b.local_udp_port || settings.obfs?.local_udp_port || 51821),
+        sni: String(b.sni ?? settings.obfs?.sni ?? "").trim(),
+        allow_insecure: b.allow_insecure !== undefined ? Boolean(b.allow_insecure) : (settings.obfs?.allow_insecure ?? true),
+        cert_fingerprint: b.cert_fingerprint !== undefined ? String(b.cert_fingerprint).trim() : (settings.obfs?.cert_fingerprint || ""),
+        ...(b.secret ? { secret: String(b.secret) } : {}),
+      };
       saveSettings();
-      return sendJson(res, 200, { ok: true, obfs: settings.obfs });
+      const st = await stealthClient.apply(settings.obfs);
+      logEvent("STEALTH_UPDATED", `enabled=${st.enabled} mode=${st.mode} target=${st.remote_host}:${st.remote_port} local=127.0.0.1:${st.local_udp_port}`);
+      return sendJson(res, 200, { ok: true, obfs: st });
     }
     if (m === "GET" && p === "/api/direct-links") return sendJson(res, 200, settings.direct_links || []);
     if (m === "POST" && p === "/api/direct-links") {
@@ -698,6 +716,17 @@ async function handle(req, res) {
 }
 
 const PORT = Number(process.env.SPOKE_PORT || "8001");
-http.createServer(handle).listen(PORT, "127.0.0.1", () => {
+const server = http.createServer(handle);
+server.listen(PORT, "127.0.0.1", () => {
   console.log(`[vardnet-spoke] Node.js ${process.version} listening on 127.0.0.1:${PORT} (v${CURRENT_VERSION})`);
+  if (settings.obfs?.enabled && settings.obfs?.remote_host) {
+    stealthClient.apply(settings.obfs).catch((e) => console.error("[vardnet-spoke] stealth autostart failed:", e.message));
+  }
 });
+
+async function shutdownSpoke() {
+  await stealthClient.stop();
+  server.close(() => process.exit(0));
+}
+process.on("SIGINT", shutdownSpoke);
+process.on("SIGTERM", shutdownSpoke);

@@ -144,12 +144,26 @@ async function refresh() {
   }
   const spObfsTag = document.getElementById("sp-obfs-tag");
   if (spObfsTag && st.obfs) {
-    spObfsTag.textContent = !st.obfs.enabled ? "DISABLED" : st.obfs.connected ? `CONNECTED (${st.obfs.remote_host}:${st.obfs.remote_port})` : "CONNECTING...";
+    const modeLbl = st.obfs.mode === "xor-tcp" ? "XOR-TCP" : (st.obfs.negotiated_protocol || "TLS1.3+MLKEM");
+    const pkts = st.obfs.connected ? ` · TX:${st.obfs.tx_packets || 0}/RX:${st.obfs.rx_packets || 0}` : "";
+    spObfsTag.textContent = !st.obfs.enabled
+      ? "DISABLED"
+      : st.obfs.connected
+        ? `CONNECTED ${modeLbl} (${st.obfs.remote_host}:${st.obfs.remote_port}${pkts})`
+        : st.obfs.last_error
+          ? `RETRYING (${st.obfs.last_error.slice(0, 36)})`
+          : "CONNECTING...";
     spObfsTag.className = `hud-tag ${st.obfs.connected ? "cyan" : st.obfs.enabled ? "amber" : "muted"}`;
     if (document.activeElement?.closest("#sp-obfs-form") === null) {
       document.getElementById("sp-obfs-en").checked = Boolean(st.obfs.enabled);
       document.getElementById("sp-obfs-host").value = st.obfs.remote_host || "";
       document.getElementById("sp-obfs-port").value = st.obfs.remote_port || 8449;
+      const modeEl = document.getElementById("sp-obfs-mode");
+      if (modeEl && st.obfs.mode) modeEl.value = st.obfs.mode;
+      const lpEl = document.getElementById("sp-obfs-local-port");
+      if (lpEl && st.obfs.local_udp_port) lpEl.value = st.obfs.local_udp_port;
+      const sniEl = document.getElementById("sp-obfs-sni");
+      if (sniEl) sniEl.value = st.obfs.sni || "";
     }
   }
   renderSpokeEnv();
@@ -502,13 +516,17 @@ if (spObfsForm) {
         method: "PUT",
         body: JSON.stringify({
           enabled: document.getElementById("sp-obfs-en").checked,
+          mode: document.getElementById("sp-obfs-mode")?.value || "tls13-stealth",
+          local_udp_port: parseInt(document.getElementById("sp-obfs-local-port")?.value, 10) || 51821,
           remote_host: document.getElementById("sp-obfs-host").value.trim(),
           remote_port: parseInt(document.getElementById("sp-obfs-port").value, 10) || 8449,
+          sni: document.getElementById("sp-obfs-sni")?.value.trim() || "",
+          cert_fingerprint: document.getElementById("sp-obfs-pin")?.value.trim() || undefined,
           secret: document.getElementById("sp-obfs-secret").value.trim() || undefined,
         }),
       });
       document.getElementById("sp-obfs-secret").value = "";
-      msg.textContent = "TCP OBFUSCATION APPLIED.";
+      msg.textContent = "TLS 1.3 STEALTH CLIENT APPLIED.";
       refresh();
     } catch (err) {
       msg.textContent = `ERR: ${err.message}`;

@@ -48,6 +48,7 @@ import { computeSpeedMetric, signSpeedtestRequest, verifySpeedtestSignature } fr
 import { SSOTokenManager, deriveSpokeSsoKey, hashPassword, hashPasswordAsync, loadOrCreateSessionSecret, verifyCsrfRequest, verifyPassword, verifyPasswordAsync } from "../hub/app/sso_manager.mjs";
 import { StateStore } from "../hub/app/storage.mjs";
 import { HubTCPObfuscationServer, MAX_RELAY_CLIENTS, MAX_RELAY_RECV_BUF, buildStealthPreamble, verifyStealthPreamble, deriveRelayKey } from "../hub/app/tcp_relay.mjs";
+import { SpokeTlsStealthClient } from "../spoke/app/stealth_client.mjs";
 import { computeSpokeToSpokePath, runKernelRouteGet, runTracePing } from "../hub/app/traffic_tracer.mjs";
 import { WireGuardManager, electSpokeFailoverWinners, generateKeypair, generatePsk } from "../hub/app/wg_manager.mjs";
 import { formatStressReport } from "../scripts/stress-failover-suite.mjs";
@@ -1066,6 +1067,119 @@ test("29. WireGuard TLS 1.3 + ML-KEM-1024 Stealth Tunneling & Anti-Active-Probin
   } finally {
     await srv.stop();
     try { udpEcho.close(); } catch { /* ignore */ }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("30. End-to-End Spoke <-> Hub TLS 1.3 + ML-KEM-1024 Stealth Tunnel, Wrong-Key Rejection & Auto-Reconnect", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-spoke-stealth-"));
+  const secret = "spoke-hub-stealth-shared-secret-2026";
+  const certPath = path.join(dir, "hub.crt");
+  const keyPath = path.join(dir, "hub.key");
+  execFileSync("openssl", [
+    "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+    "-nodes", "-days", "1", "-subj", "/CN=hub-stealth.vardnet.local",
+    "-keyout", keyPath, "-out", certPath,
+  ], { stdio: "ignore" });
+
+  // Mock Hub wg0 UDP echo socket
+  const hubWg = dgram.createSocket("udp4");
+  await new Promise((r) => hubWg.bind(0, "127.0.0.1", r));
+  const hubWgPort = hubWg.address().port;
+  hubWg.on("message", (msg, rinfo) => {
+    hubWg.send(Buffer.concat([Buffer.from("HUB-WG0:"), msg]), rinfo.port, rinfo.address);
+  });
+
+  // Mock Spoke wg0 UDP socket
+  const spokeWg = dgram.createSocket("udp4");
+  await new Promise((r) => spokeWg.bind(0, "127.0.0.1", r));
+
+  const hubSrv = new HubTCPObfuscationServer();
+  const spokeCli = new SpokeTlsStealthClient({ reconnectBaseMs: 80, reconnectMaxMs: 250 });
+  const badCli = new SpokeTlsStealthClient({ reconnectBaseMs: 5000, reconnectMaxMs: 5000 });
+
+  const waitFor = async (fn, timeoutMs = 3000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeoutMs) {
+      if (fn()) return true;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return false;
+  };
+
+  try {
+    await hubSrv.apply({
+      enabled: true,
+      mode: "tls13-stealth",
+      port: 0,
+      secret,
+      decoy_host: "hub-stealth.vardnet.local",
+      wgPort: hubWgPort,
+      certPath,
+      keyPath,
+      host: "127.0.0.1",
+    });
+    const hubPort = hubSrv._server.address().port;
+
+    // 1. Connect valid SpokeTlsStealthClient -> HubTCPObfuscationServer
+    await spokeCli.apply({
+      enabled: true,
+      mode: "tls13-stealth",
+      remote_host: "127.0.0.1",
+      remote_port: hubPort,
+      local_udp_port: 0,
+      sni: "hub-stealth.vardnet.local",
+      secret,
+      allow_insecure: true,
+    });
+    assert.equal(await waitFor(() => spokeCli.status().connected === true), true);
+    assert.equal(spokeCli.status().negotiated_protocol, "TLSv1.3");
+
+    // 2. Bidirectional UDP packet roundtrip through TLS 1.3 Stealth Tunnel
+    const reply = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("UDP roundtrip timed out")), 3000);
+      spokeWg.once("message", (msg) => { clearTimeout(timer); resolve(msg.toString("utf8")); });
+      spokeWg.send(Buffer.from("SPOKE-WG0-PING"), spokeCli.status().local_udp_port, "127.0.0.1");
+    });
+    assert.equal(reply, "HUB-WG0:SPOKE-WG0-PING");
+    assert.ok(spokeCli.status().tx_packets >= 1);
+    assert.ok(spokeCli.status().rx_packets >= 1);
+
+    // 3. Wrong-key Spoke client is rejected with decoy HTTP and never connects
+    await badCli.apply({
+      enabled: true,
+      mode: "tls13-stealth",
+      remote_host: "127.0.0.1",
+      remote_port: hubPort,
+      local_udp_port: 0,
+      secret: "wrong-key",
+      allow_insecure: true,
+    });
+    assert.equal(await waitFor(() => hubSrv.status().decoy_responses >= 1 && Boolean(badCli.status().last_error)), true);
+    assert.equal(badCli.status().connected, false);
+    await badCli.stop();
+
+    // 4. Simulate Hub restart -> Spoke auto-reconnects automatically
+    await hubSrv.stop();
+    assert.equal(await waitFor(() => spokeCli.status().connected === false), true);
+    await hubSrv.apply({
+      enabled: true,
+      mode: "tls13-stealth",
+      port: hubPort,
+      secret,
+      decoy_host: "hub-stealth.vardnet.local",
+      wgPort: hubWgPort,
+      certPath,
+      keyPath,
+      host: "127.0.0.1",
+    });
+    assert.equal(await waitFor(() => spokeCli.status().connected === true && spokeCli.status().reconnect_count >= 1), true);
+  } finally {
+    await badCli.stop();
+    await spokeCli.stop();
+    await hubSrv.stop();
+    try { spokeWg.close(); } catch { /* ignore */ }
+    try { hubWg.close(); } catch { /* ignore */ }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

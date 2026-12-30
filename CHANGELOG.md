@@ -7,6 +7,17 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.35.0.0] — *"Milda Marmoto"* (2026-12-30)
+*Gentle Marmot — Spoke TLS 1.3 + ML-KEM-1024 Stealth Client & End-to-End Hub↔Spoke DPI-Bypass Bridge*
+
+### Added
+- **Spoke TLS 1.3 + ML-KEM-1024 Stealth Client (`spoke/app/stealth_client.mjs`, `GET/PUT /api/obfs`):**
+  - Completes the end-to-end WireGuard DPI-Bypass bridge by running a real local UDP-to-TLS-1.3 client on Spoke nodes (`127.0.0.1:51821` → Hub `:8449` / `:443`) using OpenSSL 3.5 hybrid Post-Quantum key exchange (`MLKEM1024:X25519MLKEM768:X25519`), `ALPN: h2/http/1.1`, optional SNI override, and optional SHA-256 Hub certificate fingerprint pinning.
+  - Authenticates against the Hub's M34 Stealth Server with the timing-safe `VN-STEALTH1` HMAC-SHA256 preamble, verifies `VN-OK\n`, and maintains automatic exponential backoff reconnection (`1s → 30s`) with live TX/RX packet & byte telemetry.
+  - Upgraded the Spoke UniFi OS Web UI with full Stealth mode/SNI/fingerprint controls and live connection telemetry, plus **Unit Test #30** verifying real Spoke↔Hub TLS 1.3 UDP roundtrips, wrong-key decoy rejection, and automatic Hub-restart recovery.
+
+---
+
 ## [2026.34.0.0] — *"Luma Leono"* (2026-12-30)
 *Luminous Lion — WireGuard DPI-Bypass: TLS 1.3 + ML-KEM-1024 Stealth Tunneling with Anti-Active-Probing Decoy HTTP*
 
