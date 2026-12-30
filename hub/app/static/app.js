@@ -4672,4 +4672,211 @@ document.getElementById("s2s-form")?.addEventListener("submit", async (e) => {
   setTimeout(syncUnifiContextPanel, 1200);
 })();
 
+// M37: UniFi OS 6.0 Live Activity Area Chart & OIDC SSO UI Controller
+(function initActivityAndOidc() {
+  let activeTf = "1h";
+  let lastPoints = [];
+
+  function fmtRate(bps) {
+    const v = Number(bps) || 0;
+    if (v >= 1e9) return `${(v / 1e9).toFixed(2)} Gbps`;
+    if (v >= 1e6) return `${(v / 1e6).toFixed(2)} Mbps`;
+    if (v >= 1e3) return `${(v / 1e3).toFixed(1)} Kbps`;
+    return `${Math.round(v)} bps`;
+  }
+
+  function renderActivitySvg(points) {
+    const svg = document.getElementById("unifi-activity-svg");
+    if (!svg) return;
+    const W = 920, H = 185, padL = 44, padR = 14, padT = 12, padB = 24;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const pts = points.length >= 2
+      ? points
+      : [
+          { ts: Date.now() - 60000, rx_bps: 0, tx_bps: 0 },
+          { ts: Date.now(), rx_bps: 0, tx_bps: 0 },
+        ];
+    lastPoints = pts;
+
+    const maxVal = Math.max(1000, ...pts.map((p) => Math.max(p.rx_bps || 0, p.tx_bps || 0))) * 1.15;
+    const avgDl = pts.reduce((a, p) => a + (p.rx_bps || 0), 0) / pts.length;
+    const avgUl = pts.reduce((a, p) => a + (p.tx_bps || 0), 0) / pts.length;
+    const dlEl = document.getElementById("act-dl-avg");
+    const ulEl = document.getElementById("act-ul-avg");
+    if (dlEl) dlEl.textContent = fmtRate(avgDl);
+    if (ulEl) ulEl.textContent = fmtRate(avgUl);
+
+    const xOf = (i) => padL + (i / Math.max(1, pts.length - 1)) * plotW;
+    const yOf = (v) => padT + plotH - (Math.min(v, maxVal) / maxVal) * plotH;
+
+    const dlLine = pts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(i).toFixed(1)},${yOf(p.rx_bps || 0).toFixed(1)}`).join(" ");
+    const ulLine = pts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(i).toFixed(1)},${yOf(p.tx_bps || 0).toFixed(1)}`).join(" ");
+    const dlArea = `${dlLine} L${xOf(pts.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)} L${padL},${(padT + plotH).toFixed(1)} Z`;
+    const ulArea = `${ulLine} L${xOf(pts.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)} L${padL},${(padT + plotH).toFixed(1)} Z`;
+
+    let grid = "";
+    for (let g = 0; g <= 4; g++) {
+      const y = padT + (g / 4) * plotH;
+      const val = maxVal * (1 - g / 4);
+      grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#222428" stroke-width="1" />`;
+      grid += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="#6B7280" font-size="9.5" font-family="monospace">${fmtRate(val).replace(" ", "")}</text>`;
+    }
+    const labelCount = Math.min(6, pts.length);
+    for (let l = 0; l < labelCount; l++) {
+      const idx = Math.floor((l / Math.max(1, labelCount - 1)) * (pts.length - 1));
+      const x = xOf(idx);
+      const t = new Date(pts[idx].ts || Date.now());
+      const lbl = l === labelCount - 1 ? "Now" : t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      grid += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#1B1D22" stroke-width="1" />`;
+      grid += `<text x="${x.toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#6B7280" font-size="9.5" font-family="monospace">${lbl}</text>`;
+    }
+
+    svg.innerHTML = `
+      <defs>
+        <linearGradient id="unifiDlGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28"/>
+          <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.01"/>
+        </linearGradient>
+        <linearGradient id="unifiUlGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#C084FC" stop-opacity="0.24"/>
+          <stop offset="100%" stop-color="#C084FC" stop-opacity="0.01"/>
+        </linearGradient>
+      </defs>
+      ${grid}
+      <path d="${dlArea}" fill="url(#unifiDlGrad)" />
+      <path d="${ulArea}" fill="url(#unifiUlGrad)" />
+      <path d="${dlLine}" fill="none" stroke="#38BDF8" stroke-width="1.8" />
+      <path d="${ulLine}" fill="none" stroke="#C084FC" stroke-width="1.6" />
+      <line id="act-crosshair" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="#9CA3AF" stroke-dasharray="3 3" stroke-width="1" opacity="0" />
+    `;
+  }
+
+  async function loadActivityChart() {
+    if (!state.auth?.authenticated) return;
+    try {
+      const data = await api(`/api/traffic/history?timeframe=${encodeURIComponent(activeTf)}&target=all`);
+      const series = (data.points || data.samples || data.history || []).map((p) => ({
+        ts: p.ts || p.timestamp || Date.now(),
+        rx_bps: Number(p.rx_bps ?? p.rx_bytes_per_sec * 8 ?? 0) || 0,
+        tx_bps: Number(p.tx_bps ?? p.tx_bytes_per_sec * 8 ?? 0) || 0,
+      }));
+      renderActivitySvg(series);
+    } catch {
+      renderActivitySvg([]);
+    }
+  }
+
+  document.querySelectorAll("#act-tf-group .unifi-tf-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#act-tf-group .unifi-tf-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      activeTf = btn.getAttribute("data-tf") || "1h";
+      loadActivityChart();
+    });
+  });
+
+  const wrap = document.getElementById("unifi-activity-wrap");
+  const tt = document.getElementById("unifi-activity-tooltip");
+  wrap?.addEventListener("mousemove", (e) => {
+    if (!lastPoints.length || !tt) return;
+    const rect = wrap.getBoundingClientRect();
+    const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const idx = Math.min(lastPoints.length - 1, Math.round(relX * (lastPoints.length - 1)));
+    const pt = lastPoints[idx];
+    const ch = document.getElementById("act-crosshair");
+    if (ch) {
+      const xSvg = 44 + (idx / Math.max(1, lastPoints.length - 1)) * (920 - 58);
+      ch.setAttribute("x1", xSvg.toFixed(1));
+      ch.setAttribute("x2", xSvg.toFixed(1));
+      ch.setAttribute("opacity", "1");
+    }
+    tt.classList.remove("hidden");
+    tt.style.left = `${Math.min(rect.width - 190, Math.max(12, e.clientX - rect.left + 12))}px`;
+    tt.innerHTML = `<div class="tt-time">${new Date(pt.ts).toLocaleString()}</div>
+      <div class="tt-row"><span style="color:#38BDF8">↓ Download</span><span>${fmtRate(pt.rx_bps)}</span></div>
+      <div class="tt-row"><span style="color:#C084FC">↑ Upload</span><span>${fmtRate(pt.tx_bps)}</span></div>`;
+  });
+  wrap?.addEventListener("mouseleave", () => {
+    tt?.classList.add("hidden");
+    document.getElementById("act-crosshair")?.setAttribute("opacity", "0");
+  });
+
+  setInterval(loadActivityChart, 10000);
+  setTimeout(loadActivityChart, 1400);
+
+  // OIDC Login button visibility & Admin config panel
+  fetch("/api/auth/me").then((r) => r.json()).then((me) => {
+    const box = document.getElementById("oidc-login-wrap");
+    const btn = document.getElementById("btn-oidc-login");
+    if (box && me.oidc_enabled) {
+      box.classList.remove("hidden");
+      if (btn && me.oidc_provider_name) btn.textContent = `Sign in with ${me.oidc_provider_name}`;
+    }
+  }).catch(() => {});
+
+  async function loadOidcConfig() {
+    try {
+      const c = await api("/api/oidc");
+      const tag = document.getElementById("oidc-status-tag");
+      if (tag) {
+        tag.textContent = c.enabled ? `ENABLED (${String(c.provider_preset || "OIDC").toUpperCase()})` : "DISABLED";
+        tag.className = `hud-tag ${c.enabled ? "cyan" : "muted"}`;
+      }
+      if (document.getElementById("oidc-enabled")) document.getElementById("oidc-enabled").checked = Boolean(c.enabled);
+      if (document.getElementById("oidc-preset")) document.getElementById("oidc-preset").value = c.provider_preset || "authentik";
+      if (document.getElementById("oidc-name")) document.getElementById("oidc-name").value = c.provider_name || "SSO (OIDC)";
+      if (document.getElementById("oidc-issuer")) document.getElementById("oidc-issuer").value = c.issuer_url || "";
+      if (document.getElementById("oidc-client-id")) document.getElementById("oidc-client-id").value = c.client_id || "";
+      if (document.getElementById("oidc-redirect")) document.getElementById("oidc-redirect").value = c.redirect_uri || `${location.origin}/api/auth/oidc/callback`;
+      if (document.getElementById("oidc-scopes")) document.getElementById("oidc-scopes").value = c.scopes || "openid profile email groups";
+      if (document.getElementById("oidc-admin-groups")) document.getElementById("oidc-admin-groups").value = (c.admin_groups || []).join(", ");
+      if (document.getElementById("oidc-op-groups")) document.getElementById("oidc-op-groups").value = (c.operator_groups || []).join(", ");
+    } catch { /* non-admin or not logged in */ }
+  }
+
+  document.querySelector('.hud-tab[data-tab="sso"]')?.addEventListener("click", loadOidcConfig);
+  document.getElementById("oidc-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("oidc-msg");
+    msg.textContent = "SAVING...";
+    try {
+      await api("/api/oidc", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: document.getElementById("oidc-enabled").checked,
+          provider_preset: document.getElementById("oidc-preset").value,
+          provider_name: document.getElementById("oidc-name").value.trim(),
+          issuer_url: document.getElementById("oidc-issuer").value.trim(),
+          client_id: document.getElementById("oidc-client-id").value.trim(),
+          client_secret: document.getElementById("oidc-client-secret").value.trim() || undefined,
+          redirect_uri: document.getElementById("oidc-redirect").value.trim(),
+          scopes: document.getElementById("oidc-scopes").value.trim(),
+          admin_groups: document.getElementById("oidc-admin-groups").value.trim(),
+          operator_groups: document.getElementById("oidc-op-groups").value.trim(),
+        }),
+      });
+      document.getElementById("oidc-client-secret").value = "";
+      msg.textContent = "OIDC SSO SAVED.";
+      loadOidcConfig();
+    } catch (err) {
+      msg.textContent = `ERR: ${err.message}`;
+    }
+  });
+
+  document.getElementById("btn-oidc-test")?.addEventListener("click", async () => {
+    const msg = document.getElementById("oidc-msg");
+    msg.textContent = "TESTING DISCOVERY...";
+    try {
+      const r = await api("/api/oidc/test", {
+        method: "POST",
+        body: JSON.stringify({ issuer_url: document.getElementById("oidc-issuer").value.trim() }),
+      });
+      msg.textContent = `DISCOVERY OK: ${r.issuer}`;
+    } catch (err) {
+      msg.textContent = `ERR: ${err.message}`;
+    }
+  });
+})();
+
 initAuth();

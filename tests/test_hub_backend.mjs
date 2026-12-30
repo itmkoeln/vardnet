@@ -20,6 +20,7 @@ import { InstallAndEnvManager, HUB_EDITABLE_ENV_KEYS } from "../hub/app/install_
 import { classifyCidr } from "../hub/app/ip_utils.mjs";
 import { renderSwanctlS2sConf, renderVendorExport } from "../hub/app/ipsec_s2s_manager.mjs";
 import { buildSafeBpfFilter, getUserOwnedProfiles, parseTcpdumpLine } from "../hub/app/packet_monitor.mjs";
+import { buildPkcePair, mapClaimsToRole, validateOidcIssuerUrl, verifyIdTokenJwt } from "../hub/app/oidc_manager.mjs";
 import { PqcKemDaemon, defaultPqcKemConfig, deriveWgPskFromKem, verifyMlDsa87 } from "../hub/app/pqc_kem_daemon.mjs";
 import { installCustomCert, issueCertbotCert } from "../hub/app/pqc_manager.mjs";
 import { MultiProtocolManager } from "../hub/app/protocols_manager.mjs";
@@ -1182,4 +1183,55 @@ test("30. End-to-End Spoke <-> Hub TLS 1.3 + ML-KEM-1024 Stealth Tunnel, Wrong-K
     try { hubWg.close(); } catch { /* ignore */ }
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("31. OIDC / OAuth2 SSO (PKCE S256, RS256 JWKS id_token Verification, Group->Role Mapping & SSRF Guard)", async () => {
+  const crypto = await import("node:crypto");
+  const pkce = buildPkcePair();
+  assert.equal(pkce.code_challenge_method, "S256");
+  assert.ok(pkce.code_verifier.length >= 43);
+  assert.notEqual(pkce.code_verifier, pkce.code_challenge);
+
+  // SSRF metadata block
+  assert.throws(() => validateOidcIssuerUrl("http://169.254.169.254/latest/meta-data"), /metadata/i);
+  assert.equal(validateOidcIssuerUrl("https://auth.example.com/application/o/vardnet/"), "https://auth.example.com/application/o/vardnet");
+
+  // Generate real RSA-2048 keypair and export JWK
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pubJwk = { ...publicKey.export({ format: "jwk" }), kid: "key-2026", use: "sig", alg: "RS256" };
+  const b64u = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  const signJwt = (payload) => {
+    const hdr = b64u({ alg: "RS256", typ: "JWT", kid: "key-2026" });
+    const bod = b64u(payload);
+    const sig = crypto.sign("RSA-SHA256", Buffer.from(`${hdr}.${bod}`, "ascii"), privateKey).toString("base64url");
+    return `${hdr}.${bod}.${sig}`;
+  };
+
+  const validToken = signJwt({
+    iss: "https://auth.example.com",
+    sub: "u-42",
+    aud: "vardnet-hub",
+    exp: now + 300,
+    iat: now,
+    nonce: "nonce-xyz",
+    preferred_username: "thomas",
+    groups: ["vardnet-admins", "vpn-users"],
+  });
+  const verified = verifyIdTokenJwt(validToken, {
+    jwks: { keys: [pubJwk] },
+    issuer: "https://auth.example.com",
+    clientId: "vardnet-hub",
+    expectedNonce: "nonce-xyz",
+    nowSec: now,
+  });
+  assert.equal(verified.preferred_username, "thomas");
+  assert.equal(mapClaimsToRole(verified, { group_claim: "groups", admin_groups: ["vardnet-admins"] }), "admin");
+  assert.equal(mapClaimsToRole({ groups: ["vardnet-operators"] }, { group_claim: "groups", admin_groups: ["vardnet-admins"], operator_groups: ["vardnet-operators"] }), "operator");
+  assert.equal(mapClaimsToRole({ groups: ["random"] }, { default_role: "viewer" }), "viewer");
+
+  // Wrong nonce & tampered signature must fail
+  assert.throws(() => verifyIdTokenJwt(validToken, { jwks: { keys: [pubJwk] }, issuer: "https://auth.example.com", clientId: "vardnet-hub", expectedNonce: "wrong-nonce", nowSec: now }), /nonce/i);
+  const tampered = validToken.slice(0, -4) + "AAAA";
+  assert.throws(() => verifyIdTokenJwt(tampered, { jwks: { keys: [pubJwk] }, issuer: "https://auth.example.com", clientId: "vardnet-hub", expectedNonce: "nonce-xyz", nowSec: now }), /signature/i);
 });

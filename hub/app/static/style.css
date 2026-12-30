@@ -648,6 +648,70 @@ html[data-theme="light"] .hud-emblem {
 .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .panel-note { font-size: 11.5px; color: var(--muted); }
 
+/* UniFi OS 6.0 Live Activity / Traffic Area Chart */
+.unifi-activity-card { padding: 14px 16px 12px; }
+.unifi-activity-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.unifi-activity-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.unifi-activity-title { font-size: 13.5px; font-weight: 700; color: var(--text); }
+.unifi-legend-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.unifi-legend-pill .dot { width: 8px; height: 3px; border-radius: 2px; display: inline-block; }
+.unifi-legend-pill.dl .dot { background: var(--dl-blue); }
+.unifi-legend-pill.dl strong { color: var(--dl-blue); font-family: var(--font-mono); font-size: 11.5px; }
+.unifi-legend-pill.ul .dot { background: var(--ul-purple); }
+.unifi-legend-pill.ul strong { color: var(--ul-purple); font-family: var(--font-mono); font-size: 11.5px; }
+.unifi-tf-group {
+  display: inline-flex;
+  background: var(--input-bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+.unifi-tf-btn {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.unifi-tf-btn:hover { color: var(--text); }
+.unifi-tf-btn.active { background: var(--panel-elev); color: var(--cyan-link); }
+.unifi-chart-wrap { position: relative; width: 100%; height: 185px; }
+#unifi-activity-svg { width: 100%; height: 100%; display: block; }
+.unifi-chart-tooltip {
+  position: absolute;
+  top: 12px;
+  left: 16px;
+  background: rgba(24, 26, 31, 0.96);
+  border: 1px solid #2E323B;
+  border-radius: 7px;
+  padding: 8px 11px;
+  font-size: 11px;
+  color: var(--text);
+  pointer-events: none;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+  min-width: 175px;
+  z-index: 15;
+}
+.unifi-chart-tooltip .tt-time { color: var(--muted); font-size: 10.5px; margin-bottom: 5px; }
+.unifi-chart-tooltip .tt-row { display: flex; justify-content: space-between; gap: 14px; margin-top: 2px; font-family: var(--font-mono); font-size: 11px; }
+
 /* Topology Canvas */
 .topology-frame {
   background: #090A0C;

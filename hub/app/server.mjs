@@ -16,6 +16,7 @@ import { HAManager } from "./ha_manager.mjs";
 import { HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager } from "./install_env.mjs";
 import { cidrContainsIp, classifyCidr } from "./ip_utils.mjs";
 import { IpsecS2sManager, renderVendorExport } from "./ipsec_s2s_manager.mjs";
+import { OidcManager, OIDC_PRESETS } from "./oidc_manager.mjs";
 import { getUserOwnedProfiles, readInterfaceAndDropCounters, runPacketCapture } from "./packet_monitor.mjs";
 import { PqcKemDaemon } from "./pqc_kem_daemon.mjs";
 import { applyPqcSettings, getCurrentPqcConfig, installCustomCert, issueCertbotCert } from "./pqc_manager.mjs";
@@ -72,7 +73,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.36.0.0";
+export const CURRENT_VERSION = "2026.37.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -88,6 +89,7 @@ const protoMgr = new MultiProtocolManager(path.join(DATA_DIR, "protocols"), path
 const dnsMgr = new DnsManager(path.join(DATA_DIR, "dns"), path.join(DATA_DIR, "logs"));
 const fwMgr = new FirewallManager();
 const ipsecS2sMgr = new IpsecS2sManager();
+const oidcMgr = new OidcManager();
 const frrMgr = new FrrManager(path.join(DATA_DIR, "frr"));
 const qosMgr = new QosTrafficManager({
   historyPath: path.join(DATA_DIR, "traffic-ts.jsonl"),
@@ -630,7 +632,16 @@ async function handleRequest(req, res) {
       const pqc = getCurrentPqcConfig();
       const tls = { protocol: req.headers["x-tls-protocol"] || "direct", cipher: req.headers["x-tls-cipher"] || "", kem_group: req.headers["x-tls-curve"] || "", pqc_mode: pqc.mode, cert_algo: pqc.cert_algo, configured_groups: pqc.configured_groups };
       const sess = getSession(req);
-      return sendJson(res, 200, { authenticated: Boolean(sess), setup_required: envMgr.isSetupRequired(), user: sess?.user || null, role: sess?.role || null, tls });
+      const oidcCfg = store.getOidc();
+      return sendJson(res, 200, {
+        authenticated: Boolean(sess),
+        setup_required: envMgr.isSetupRequired(),
+        user: sess?.user || null,
+        role: sess?.role || null,
+        oidc_enabled: Boolean(oidcCfg.enabled && oidcCfg.issuer_url && oidcCfg.client_id),
+        oidc_provider_name: oidcCfg.provider_name || "SSO (OIDC)",
+        tls,
+      });
     }
     if (m === "POST" && p === "/api/setup/complete") {
       const clientIp = getClientIp(req);
@@ -726,6 +737,55 @@ async function handleRequest(req, res) {
       setSessionCookie(res, payload.sub, payload.role || "admin", req);
       res.writeHead(302, { Location: "/" });
       return res.end();
+    }
+    if (m === "GET" && p === "/api/auth/oidc/login") {
+      const oidcCfg = store.getOidc();
+      const proto = req.headers["x-forwarded-proto"] || (req.socket?.encrypted ? "https" : "https");
+      const fallbackRedirect = `${proto}://${req.headers.host || "localhost:8443"}/api/auth/oidc/callback`;
+      const { auth_url } = await oidcMgr.createAuthRequest(oidcCfg, fallbackRedirect);
+      res.writeHead(302, { Location: auth_url });
+      return res.end();
+    }
+    if (m === "GET" && p === "/api/auth/oidc/callback") {
+      const oidcCfg = store.getOidc();
+      const errParam = url.searchParams.get("error");
+      if (errParam) {
+        return sendJson(res, 400, { detail: `OIDC provider error: ${errParam} (${url.searchParams.get("error_description") || ""})` });
+      }
+      const out = await oidcMgr.handleCallback({
+        code: url.searchParams.get("code") || "",
+        state: url.searchParams.get("state") || "",
+        cfg: oidcCfg,
+      });
+      auditEvent({ actor: out.username, category: "security", action: "OIDC_LOGIN_OK", target: "hub-webui", detail: { role: out.role, email: out.email, sub: out.sub } });
+      setSessionCookie(res, out.username, out.role, req);
+      res.writeHead(302, { Location: "/" });
+      return res.end();
+    }
+    if (m === "GET" && p === "/api/oidc") {
+      requireAdmin();
+      const c = store.getOidc();
+      return sendJson(res, 200, { ...c, client_secret: "", client_secret_set: Boolean(c.client_secret), presets: OIDC_PRESETS });
+    }
+    if (m === "PUT" && p === "/api/oidc") {
+      requireAdmin();
+      const b = await readJsonBody(req);
+      const updated = store.updateOidc(b);
+      auditEvent({ actor: sess.user, category: "security", action: "OIDC_CONFIG_UPDATED", target: updated.issuer_url || "oidc", detail: { enabled: updated.enabled, preset: updated.provider_preset } });
+      return sendJson(res, 200, { ...updated, client_secret: "", client_secret_set: Boolean(updated.client_secret), presets: OIDC_PRESETS });
+    }
+    if (m === "POST" && p === "/api/oidc/test") {
+      requireAdmin();
+      const b = await readJsonBody(req);
+      const issuer = b.issuer_url || store.getOidc().issuer_url;
+      const doc = await oidcMgr.discover(issuer);
+      return sendJson(res, 200, {
+        ok: true,
+        issuer: doc.issuer,
+        authorization_endpoint: doc.authorization_endpoint,
+        token_endpoint: doc.token_endpoint,
+        jwks_uri: doc.jwks_uri,
+      });
     }
 
     // All remaining /api/* routes require valid session + CSRF check on mutations

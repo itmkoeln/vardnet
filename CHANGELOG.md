@@ -7,6 +7,18 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.37.0.0] — *"Ora Oktopuso"* (2026-12-30)
+*Golden Octopus — UniFi OS 6.0 Live Activity Chart & Enterprise OIDC / OAuth2 SSO (Authentik, Keycloak, Entra ID, Google)*
+
+### Added
+- **UniFi OS 6.0 Live Activity / Traffic Area Chart (`hub/app/static/index.html`, `style.css`, `app.js`):**
+  - Dual-series interactive SVG area chart on the main Dashboard displaying real-time Download (`#38BDF8`) & Upload (`#C084FC`) curves from `GET /api/traffic/history`, with `1h` / `1D` / `1W` / `1M` timeframe pills and interactive hover crosshair tooltip.
+- **OIDC / OAuth2 Enterprise SSO (`hub/app/oidc_manager.mjs`, `GET/PUT /api/oidc`, `POST /api/oidc/test`, `GET /api/auth/oidc/login|callback`):**
+  - Zero-dependency RFC 8414 OpenID Connect Discovery + PKCE (`S256`) + single-use `state`/`nonce` + native Node.js 24 JWKS RS256/ES256 `id_token` cryptographic verification + IdP group-to-role mapping (`admin` / `operator` / `viewer` / `client`).
+  - Presets for **Authentik**, **Keycloak**, **Microsoft Entra ID**, **Google Workspace**, and Generic OIDC, plus 1-click SSO button on the Hub Login screen and **Unit Test #31**.
+
+---
+
 ## [2026.36.0.0] — *"Nova Najtingalo"* (2026-12-30)
 *New Nightingale — Authentic UniFi OS 6.0 / Network 11.2 3-Column Obsidian UI Redesign (48px Icon Rail + Collapsible Context Sidebar + Live Admin Activity & Global Search)*
 

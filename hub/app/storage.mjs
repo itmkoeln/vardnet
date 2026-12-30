@@ -5,6 +5,7 @@ import { defaultDnsConfig } from "./dns_manager.mjs";
 import { ALLOWED_FW_ACTIONS, ALLOWED_FW_PROTOS, defaultSiteGroups, sanitizePortSpec } from "./firewall_manager.mjs";
 import { cidrContainsIp, cidrsOverlap, classifyCidr, normalizeCidrs, nthHost, parseCidr } from "./ip_utils.mjs";
 import { ALLOWED_S2S_VENDORS, validateS2sCidrs } from "./ipsec_s2s_manager.mjs";
+import { defaultOidcConfig } from "./oidc_manager.mjs";
 import { defaultPqcKemConfig } from "./pqc_kem_daemon.mjs";
 import { defaultPskRotationConfig } from "./psk_rotation_manager.mjs";
 import { defaultQosConfig } from "./qos_traffic_manager.mjs";
@@ -1240,6 +1241,40 @@ export class StateStore {
     this._bumpRevision();
     this._save();
     return true;
+  }
+
+  getOidc() {
+    return clone({ ...defaultOidcConfig(), ...(this._state.oidc || {}) });
+  }
+
+  updateOidc(payload = {}) {
+    const cur = this.getOidc();
+    const toList = (v, fb) =>
+      Array.isArray(v)
+        ? v.map((s) => String(s).trim()).filter(Boolean)
+        : typeof v === "string"
+          ? v.split(",").map((s) => s.trim()).filter(Boolean)
+          : fb;
+    const next = {
+      ...cur,
+      ...(payload.enabled !== undefined ? { enabled: Boolean(payload.enabled) } : {}),
+      ...(payload.provider_preset !== undefined ? { provider_preset: String(payload.provider_preset).trim() || "generic" } : {}),
+      ...(payload.provider_name !== undefined ? { provider_name: String(payload.provider_name).trim() || "SSO (OIDC)" } : {}),
+      ...(payload.issuer_url !== undefined ? { issuer_url: String(payload.issuer_url).trim().replace(/\/+$/, "") } : {}),
+      ...(payload.client_id !== undefined ? { client_id: String(payload.client_id).trim() } : {}),
+      ...(payload.client_secret !== undefined && String(payload.client_secret).trim() !== "" ? { client_secret: String(payload.client_secret).trim() } : {}),
+      ...(payload.redirect_uri !== undefined ? { redirect_uri: String(payload.redirect_uri).trim() } : {}),
+      ...(payload.scopes !== undefined ? { scopes: String(payload.scopes).trim() || "openid profile email groups" } : {}),
+      ...(payload.group_claim !== undefined ? { group_claim: String(payload.group_claim).trim() || "groups" } : {}),
+      ...(payload.admin_groups !== undefined ? { admin_groups: toList(payload.admin_groups, cur.admin_groups) } : {}),
+      ...(payload.operator_groups !== undefined ? { operator_groups: toList(payload.operator_groups, cur.operator_groups) } : {}),
+      ...(payload.viewer_groups !== undefined ? { viewer_groups: toList(payload.viewer_groups, cur.viewer_groups) } : {}),
+      ...(payload.default_role !== undefined ? { default_role: String(payload.default_role).trim() || "viewer" } : {}),
+    };
+    this._state.oidc = next;
+    this._bumpRevision();
+    this._save();
+    return clone(next);
   }
 
   importBundle(bundle, opts = {}) {

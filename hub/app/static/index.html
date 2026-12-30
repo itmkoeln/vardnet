@@ -38,6 +38,9 @@
         </div>
         <div id="login-error" class="hud-alert alarm hidden"></div>
         <button type="submit" class="hud-btn primary full">AUTHENTICATE &gt;</button>
+        <div id="oidc-login-wrap" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+          <a id="btn-oidc-login" href="/api/auth/oidc/login" class="hud-btn ghost full">Sign in with SSO (OIDC)</a>
+        </div>
       </form>
     </div>
   </div>
@@ -143,7 +146,7 @@
           </div>
           <div class="ctx-meta-list">
             <div class="ctx-meta-row"><span class="ctx-meta-k">Hub Endpoint</span><span id="ctx-hub-ip" class="ctx-meta-v">—</span></div>
-            <div class="ctx-meta-row"><span class="ctx-meta-k">VardNet OS</span><span id="ctx-version" class="ctx-meta-v blue">2026.36.0.0</span></div>
+            <div class="ctx-meta-row"><span class="ctx-meta-k">VardNet OS</span><span id="ctx-version" class="ctx-meta-v blue">2026.37.0.0</span></div>
             <div class="ctx-meta-row"><span class="ctx-meta-k">PQC TLS Channel</span><span id="ctx-pqc-mode" class="ctx-meta-v green">MLKEM1024</span></div>
             <div class="ctx-meta-row"><span class="ctx-meta-k">WireGuard</span><span id="ctx-wg-status" class="ctx-meta-v">Active</span></div>
             <div class="ctx-meta-row"><span class="ctx-meta-k">HA Cluster</span><span id="ctx-ha-status" class="ctx-meta-v green">Active/Active</span></div>
@@ -331,6 +334,27 @@
 
       <!-- TAB 01: WIREGUARD HUB <-> SPOKE -->
       <section id="tab-spokes" class="tab-panel active">
+        <!-- UniFi OS 6.0 Live Activity / Traffic Area Chart (Screenshot #3 style) -->
+        <div class="hud-panel unifi-activity-card">
+          <div class="unifi-activity-head">
+            <div class="unifi-activity-left">
+              <span class="unifi-activity-title">Activity</span>
+              <span class="unifi-legend-pill dl"><span class="dot"></span>Download <strong id="act-dl-avg">0 bps</strong></span>
+              <span class="unifi-legend-pill ul"><span class="dot"></span>Upload <strong id="act-ul-avg">0 bps</strong></span>
+            </div>
+            <div class="unifi-tf-group" id="act-tf-group">
+              <button type="button" class="unifi-tf-btn active" data-tf="1h">1h</button>
+              <button type="button" class="unifi-tf-btn" data-tf="24h">1D</button>
+              <button type="button" class="unifi-tf-btn" data-tf="7d">1W</button>
+              <button type="button" class="unifi-tf-btn" data-tf="30d">1M</button>
+            </div>
+          </div>
+          <div class="unifi-chart-wrap" id="unifi-activity-wrap">
+            <svg id="unifi-activity-svg" viewBox="0 0 920 185" preserveAspectRatio="none" aria-label="Live VPN Activity Chart"></svg>
+            <div id="unifi-activity-tooltip" class="unifi-chart-tooltip hidden"></div>
+          </div>
+        </div>
+
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
           <span class="corner bl"></span><span class="corner br"></span>
@@ -1175,6 +1199,34 @@
       </section>
       <!-- TAB 07: HUB-TO-HUB SSO, CONFIG SYNC & SPOKE SSO -->
       <section id="tab-sso" class="tab-panel hidden">
+        <!-- OIDC / OAuth2 Enterprise SSO (Authentik, Keycloak, Entra ID, Google) -->
+        <div class="hud-panel">
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">OPENID CONNECT (PKCE S256 + JWKS) // AUTHENTIK · KEYCLOAK · ENTRA ID · GOOGLE</div>
+              <h2>OIDC / OAUTH2 ENTERPRISE SSO (HUB WEBUI)</h2>
+            </div>
+            <span id="oidc-status-tag" class="hud-tag muted">DISABLED</span>
+          </div>
+          <form id="oidc-form" class="form-grid">
+            <label class="checkbox-row full-width"><input type="checkbox" id="oidc-enabled" /><span>ENABLE OIDC / OAUTH2 SINGLE SIGN-ON ON HUB LOGIN SCREEN</span></label>
+            <label class="hud-field"><span>IDENTITY PROVIDER PRESET</span><select id="oidc-preset"><option value="authentik">Authentik</option><option value="keycloak">Keycloak</option><option value="entra">Microsoft Entra ID (Azure AD)</option><option value="google">Google Workspace</option><option value="generic">Generic OIDC (RFC 8414)</option></select></label>
+            <label class="hud-field"><span>LOGIN BUTTON LABEL</span><input type="text" id="oidc-name" value="SSO (OIDC)" placeholder="e.g. Authentik SSO" /></label>
+            <label class="hud-field full-width"><span>ISSUER URL (AUTO-DISCOVERS /.well-known/openid-configuration)</span><input type="text" id="oidc-issuer" placeholder="https://auth.example.com/application/o/vardnet/" /></label>
+            <label class="hud-field"><span>CLIENT ID</span><input type="text" id="oidc-client-id" placeholder="vardnet-hub-client" /></label>
+            <label class="hud-field"><span>CLIENT SECRET (OPTIONAL FOR PUBLIC PKCE)</span><input type="password" id="oidc-client-secret" placeholder="leave blank to keep current secret" /></label>
+            <label class="hud-field"><span>REDIRECT URI (CALLBACK)</span><input type="text" id="oidc-redirect" placeholder="https://hub.example.com:8443/api/auth/oidc/callback" /></label>
+            <label class="hud-field"><span>SCOPES &amp; GROUP CLAIM</span><input type="text" id="oidc-scopes" value="openid profile email groups" /></label>
+            <label class="hud-field"><span>ADMIN GROUPS (CSV)</span><input type="text" id="oidc-admin-groups" value="vardnet-admins, admins" /></label>
+            <label class="hud-field"><span>OPERATOR GROUPS (CSV)</span><input type="text" id="oidc-op-groups" value="vardnet-operators" /></label>
+            <div class="full-width form-actions">
+              <button type="submit" class="hud-btn primary sm">SAVE OIDC SSO</button>
+              <button type="button" id="btn-oidc-test" class="hud-btn ghost sm">TEST DISCOVERY</button>
+              <span id="oidc-msg" class="panel-note"></span>
+            </div>
+          </form>
+        </div>
+
         <div class="two-col">
           <div class="hud-panel">
             <span class="corner tl"></span><span class="corner tr"></span>
@@ -2047,7 +2099,7 @@
         </div>
       </section>
     <footer style="padding:18px 0 8px;text-align:center;font-family:var(--font-mono);font-size:10.5px;color:var(--muted)">
-      VARD网 (VARDNET) v2026.36.0.0 "KLARA KORVO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.37.0.0 "KLARA KORVO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
     </main>
     </div>
