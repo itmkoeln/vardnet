@@ -72,7 +72,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.33.0.0";
+export const CURRENT_VERSION = "2026.34.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -887,7 +887,20 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, { base_domain: bd, hub_fqdn: `${haMgr.nodeId}.${bd}`, certbot_enabled: true, acme_webroot: "/var/www/certbot", proxy_hosts: [{ fqdn: `${haMgr.nodeId}.${bd}`, target: "wg-hub:8443", scheme: "https" }] });
     }
     if (m === "GET" && p === "/api/obfs") return sendJson(res, 200, tcpRelay.status());
-    if (m === "PUT" && p === "/api/obfs") { requireOp(); const b = await readJsonBody(req); return sendJson(res, 200, await tcpRelay.apply({ enabled: b.enabled, port: b.port, secret: b.secret, wgPort: store.getHub().listen_port })); }
+    if (m === "PUT" && p === "/api/obfs") {
+      requireOp();
+      const b = await readJsonBody(req);
+      const out = await tcpRelay.apply({
+        enabled: b.enabled,
+        port: b.port,
+        secret: b.secret,
+        mode: b.mode,
+        decoy_host: b.decoy_host,
+        wgPort: store.getHub().listen_port,
+      });
+      auditMgr.log({ actor: reqActor(req), action: "obfs.update", category: "security", target: `stealth:${out.port}`, detail: `mode=${out.active_mode} enabled=${out.enabled} decoy=${out.decoy_host}` });
+      return sendJson(res, 200, out);
+    }
     if (m === "GET" && p === "/api/ha/status") return sendJson(res, 200, haMgr.status());
     if (m === "POST" && p === "/api/ha/promote") { requireAdmin(); return sendJson(res, 200, haMgr.promote()); }
     if (m === "POST" && p === "/api/ha/demote") { requireAdmin(); return sendJson(res, 200, haMgr.demote()); }
@@ -1787,7 +1800,7 @@ async function handleRequest(req, res) {
           { name: "nebula", label: "Nebula VPN (Lighthouse)", ...pr.nebula },
           { name: "zerotier", label: "ZeroTier One", ...pr.zerotier },
           { name: "tinc", label: "Tinc Mesh VPN", ...pr.tinc },
-          { name: "tcp-obfs", label: "WireGuard TCP Obfuscation", installed: true, enabled: ob.enabled, running: ob.running, pid: null, interface: `tcp:${ob.port}`, error: null },
+          { name: "tcp-obfs", label: "WireGuard TLS 1.3 Stealth / TCP Obfuscation", installed: true, enabled: ob.enabled, running: ob.running, pid: null, interface: `${ob.active_mode || "tls13-stealth"}:${ob.port}`, error: null },
         ],
       });
     }

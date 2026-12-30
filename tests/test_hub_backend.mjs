@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import dgram from "node:dgram";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import tls from "node:tls";
 
 import { runCli } from "../hub/app/cli.mjs";
 import { buildHubExpansionArtifacts, buildSpokeExpansionArtifacts, generateOneTimeSetupKey } from "../hub/app/deploy_generator.mjs";
@@ -44,7 +47,7 @@ import {
 import { computeSpeedMetric, signSpeedtestRequest, verifySpeedtestSignature } from "../hub/app/speedtest_manager.mjs";
 import { SSOTokenManager, deriveSpokeSsoKey, hashPassword, hashPasswordAsync, loadOrCreateSessionSecret, verifyCsrfRequest, verifyPassword, verifyPasswordAsync } from "../hub/app/sso_manager.mjs";
 import { StateStore } from "../hub/app/storage.mjs";
-import { HubTCPObfuscationServer, MAX_RELAY_CLIENTS, MAX_RELAY_RECV_BUF } from "../hub/app/tcp_relay.mjs";
+import { HubTCPObfuscationServer, MAX_RELAY_CLIENTS, MAX_RELAY_RECV_BUF, buildStealthPreamble, verifyStealthPreamble, deriveRelayKey } from "../hub/app/tcp_relay.mjs";
 import { computeSpokeToSpokePath, runKernelRouteGet, runTracePing } from "../hub/app/traffic_tracer.mjs";
 import { WireGuardManager, electSpokeFailoverWinners, generateKeypair, generatePsk } from "../hub/app/wg_manager.mjs";
 import { formatStressReport } from "../scripts/stress-failover-suite.mjs";
@@ -969,6 +972,100 @@ test("28. Site-to-Site IPsec (strongSwan IKEv2/XFRM) Config Rendering & Hardware
     const aws = renderVendorExport(snap, tun, "aws");
     assert.match(aws.content, /AWS VPN Gateway/);
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("29. WireGuard TLS 1.3 + ML-KEM-1024 Stealth Tunneling & Anti-Active-Probing Decoy HTTP", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-stealth-"));
+  const secret = "super-secret-stealth-key-2026";
+  const keyBuf = deriveRelayKey(secret);
+  const pre = buildStealthPreamble(secret);
+  assert.equal(verifyStealthPreamble(pre, keyBuf).ok, true);
+  assert.equal(verifyStealthPreamble(Buffer.from("GET / HTTP/1.1\r\n\r\n"), keyBuf).ok, false);
+  // Anti-replay: timestamp 10 minutes in the past must fail
+  const stale = buildStealthPreamble(secret, Math.floor(Date.now() / 1000) - 600);
+  assert.equal(verifyStealthPreamble(stale, keyBuf).ok, false);
+
+  // Generate ephemeral self-signed TLS cert with openssl
+  const certPath = path.join(dir, "srv.crt");
+  const keyPath = path.join(dir, "srv.key");
+  execFileSync("openssl", [
+    "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+    "-nodes", "-days", "1", "-subj", "/CN=status.vardnet.local",
+    "-keyout", keyPath, "-out", certPath,
+  ], { stdio: "ignore" });
+
+  // Local UDP echo socket simulating WireGuard wg0
+  const udpEcho = dgram.createSocket("udp4");
+  await new Promise((resolve) => udpEcho.bind(0, "127.0.0.1", resolve));
+  const wgPort = udpEcho.address().port;
+  udpEcho.on("message", (msg, rinfo) => {
+    udpEcho.send(Buffer.concat([Buffer.from("WG-ECHO:"), msg]), rinfo.port, rinfo.address);
+  });
+
+  const srv = new HubTCPObfuscationServer();
+  try {
+    await srv.apply({
+      enabled: true,
+      mode: "tls13-stealth",
+      port: 0,
+      secret,
+      decoy_host: "edge.vardnet.test",
+      wgPort,
+      certPath,
+      keyPath,
+      host: "127.0.0.1",
+    });
+    const listenPort = srv._server.address().port;
+    assert.equal(srv.status().active_mode, "tls13-stealth");
+
+    // 1. Active DPI/HTTP Probe must receive realistic HTTP/1.1 200 OK decoy page
+    const probeResp = await new Promise((resolve, reject) => {
+      const sock = tls.connect({ host: "127.0.0.1", port: listenPort, rejectUnauthorized: false }, () => {
+        sock.write("GET / HTTP/1.1\r\nHost: edge.vardnet.test\r\n\r\n");
+      });
+      let out = "";
+      sock.on("data", (d) => { out += d.toString("utf8"); });
+      sock.on("end", () => resolve(out));
+      sock.on("error", reject);
+    });
+    assert.match(probeResp, /^HTTP\/1\.1 200 OK/);
+    assert.match(probeResp, /Server: nginx/);
+    assert.match(probeResp, /edge\.vardnet\.test/);
+    assert.equal(srv.status().decoy_responses, 1);
+
+    // 2. Authenticated TLS 1.3 Stealth Client receives VN-OK\n and tunnels WireGuard UDP frame
+    const wgReply = await new Promise((resolve, reject) => {
+      const sock = tls.connect({ host: "127.0.0.1", port: listenPort, rejectUnauthorized: false }, () => {
+        assert.equal(sock.getProtocol(), "TLSv1.3");
+        const payload = Buffer.from("wg-handshake-init-packet");
+        const hdr = Buffer.alloc(6);
+        hdr.writeUInt32BE(1, 0);
+        hdr.writeUInt16BE(payload.length, 4);
+        sock.write(Buffer.concat([buildStealthPreamble(secret), hdr, payload]));
+      });
+      let buf = Buffer.alloc(0);
+      sock.on("data", (d) => {
+        buf = Buffer.concat([buf, d]);
+        if (buf.length >= 6 + 6) {
+          const ack = buf.subarray(0, 6).toString("ascii");
+          assert.equal(ack, "VN-OK\n");
+          const len = buf.readUInt16BE(6 + 4);
+          if (buf.length >= 12 + len) {
+            const respPayload = buf.subarray(12, 12 + len).toString("utf8");
+            sock.destroy();
+            resolve(respPayload);
+          }
+        }
+      });
+      sock.on("error", reject);
+    });
+    assert.equal(wgReply, "WG-ECHO:wg-handshake-init-packet");
+    assert.equal(srv.status().authenticated_sessions, 1);
+  } finally {
+    await srv.stop();
+    try { udpEcho.close(); } catch { /* ignore */ }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

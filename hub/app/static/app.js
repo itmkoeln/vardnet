@@ -196,11 +196,17 @@ function renderStatus() {
   }
   const obfsTag = document.getElementById("obfs-status-tag");
   if (obfsTag && obfs) {
-    obfsTag.textContent = !obfs.enabled ? "DISABLED" : obfs.running ? `LIVE :${obfs.port} (${obfs.active_clients} CLIENTS)` : "ERROR";
+    const modeLabel = (obfs.active_mode || obfs.mode) === "tls13-stealth" ? "TLS1.3+MLKEM" : "XOR-TCP";
+    const decoyTxt = obfs.decoy_responses ? ` · ${obfs.decoy_responses} DECOYS` : "";
+    obfsTag.textContent = !obfs.enabled ? "DISABLED" : obfs.running ? `LIVE ${modeLabel} :${obfs.port} (${obfs.active_clients} CLIENTS${decoyTxt})` : "ERROR";
     obfsTag.className = `hud-tag ${obfs.running ? "cyan" : obfs.enabled ? "amber" : "muted"}`;
     if (document.activeElement?.closest("#obfs-form") === null) {
       document.getElementById("obfs-enabled").checked = Boolean(obfs.enabled);
       document.getElementById("obfs-port").value = obfs.port || 8449;
+      const modeEl = document.getElementById("obfs-mode");
+      if (modeEl && obfs.mode) modeEl.value = obfs.mode;
+      const decoyEl = document.getElementById("obfs-decoy-host");
+      if (decoyEl && obfs.decoy_host) decoyEl.value = obfs.decoy_host;
     }
   }
 
@@ -2191,12 +2197,14 @@ if (obfsForm) {
         method: "PUT",
         body: JSON.stringify({
           enabled: document.getElementById("obfs-enabled").checked,
+          mode: document.getElementById("obfs-mode")?.value || "tls13-stealth",
           port: parseInt(document.getElementById("obfs-port").value, 10) || 8449,
+          decoy_host: document.getElementById("obfs-decoy-host")?.value.trim() || undefined,
           secret: document.getElementById("obfs-secret").value.trim() || undefined,
         }),
       });
       document.getElementById("obfs-secret").value = "";
-      msg.textContent = "TCP OBFUSCATION UPDATED.";
+      msg.textContent = "TLS 1.3 STEALTH / OBFUSCATION UPDATED.";
       await refreshAll();
     } catch (err) {
       msg.textContent = `ERR: ${err.message}`;

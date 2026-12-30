@@ -592,23 +592,25 @@
           <pre id="npm-snippet-box" class="code-box" style="min-height:90px"></pre>
         </div>
 
-        <!-- WIREGUARD UDP-OVER-TCP OBFUSCATION RELAY -->
+        <!-- WIREGUARD TLS 1.3 + ML-KEM-1024 STEALTH & TCP OBFUSCATION RELAY -->
         <div class="hud-panel">
           <span class="corner tl"></span><span class="corner tr"></span>
           <span class="corner bl"></span><span class="corner br"></span>
           <div class="panel-head">
             <div>
-              <div class="panel-eyebrow">DPI BYPASS // RESTRICTIVE FIREWALLS // TCP RELAY</div>
-              <h2>WIREGUARD UDP-OVER-TCP OBFUSCATION (:8449)</h2>
+              <div class="panel-eyebrow">DPI BYPASS // TLS 1.3 + ML-KEM-1024 // ANTI-ACTIVE-PROBING</div>
+              <h2>WIREGUARD TLS 1.3 STEALTH TUNNELING (:8449 / :443)</h2>
             </div>
             <span id="obfs-status-tag" class="hud-tag muted">DISABLED</span>
           </div>
           <form id="obfs-form" class="form-grid">
-            <label class="checkbox-row full-width"><input type="checkbox" id="obfs-enabled" /><span>ENABLE WIREGUARD-OVER-TCP OBFUSCATION LISTENER (FORWARDS TO WG0)</span></label>
+            <label class="checkbox-row full-width"><input type="checkbox" id="obfs-enabled" /><span>ENABLE WIREGUARD STEALTH / DPI-BYPASS LISTENER (FORWARDS TO WG0)</span></label>
+            <label class="hud-field"><span>STEALTH MODE</span><select id="obfs-mode"><option value="tls13-stealth" selected>TLS 1.3 + ML-KEM-1024 Stealth (Anti-DPI Decoy HTTP)</option><option value="xor-tcp">Legacy XOR-over-TCP Relay</option></select></label>
             <label class="hud-field"><span>TCP LISTEN PORT</span><input type="number" id="obfs-port" value="8449" min="1" max="65535" /></label>
-            <label class="hud-field"><span>OBFUSCATION SHARED KEY</span><input type="password" id="obfs-secret" placeholder="leave blank to keep current key" /></label>
+            <label class="hud-field"><span>DECOY HTTP HOSTNAME (ACTIVE PROBE RESPONSE)</span><input type="text" id="obfs-decoy-host" value="status.vardnet.local" placeholder="status.vardnet.local" /></label>
+            <label class="hud-field"><span>STEALTH AUTH SHARED KEY (HMAC-SHA256)</span><input type="password" id="obfs-secret" placeholder="leave blank to keep current key" /></label>
             <div class="full-width form-actions">
-              <button type="submit" class="hud-btn primary sm">APPLY TCP OBFUSCATION</button>
+              <button type="submit" class="hud-btn primary sm">APPLY STEALTH CONFIG</button>
               <span id="obfs-msg" class="panel-note"></span>
             </div>
           </form>
@@ -1961,7 +1963,7 @@
         </div>
       </section>
     <footer style="padding:18px 0 8px;text-align:center;font-family:var(--font-mono);font-size:10.5px;color:var(--muted)">
-      VARD网 (VARDNET) v2026.33.0.0 "KLARA KORVO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.34.0.0 "KLARA KORVO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
     </main>
     </div>

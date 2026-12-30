@@ -166,6 +166,7 @@ VardNet uses **`Year.Milestone.Shipment.Fix`** versioning (e.g. `2026.15.0.0`). 
 | `2026.31.0.0` | ***Indigo Ibis*** | 2026-12-30 | Indigo Ibis — Optional Post-Quantum WireGuard KEM-Daemon (OpenSSL 3.5 Native ML-KEM-1024 + ML-DSA-87 on UDP :51829) |
 | `2026.32.0.0` | ***Juna Jaguaro*** | 2026-12-30 | Young Jaguar — Ubiquiti UniFi Network OS Inspired UI Redesign (Left Sidebar Navigation, Dark & Light Mode, Rounded Cards & Pill Telemetry) |
 | `2026.33.0.0` | ***Klara Korvo*** | 2026-12-30 | Clear Raven — Site-to-Site IPsec (strongSwan IKEv2 / XFRM) for Hardware Routers & Cloud VPN Gateways |
+| `2026.34.0.0` | ***Luma Leono*** | 2026-12-30 | Luminous Lion — WireGuard DPI-Bypass: TLS 1.3 + ML-KEM-1024 Stealth Tunneling with Anti-Active-Probing Decoy HTTP |
 <!-- MILESTONES:END -->
 
 ---

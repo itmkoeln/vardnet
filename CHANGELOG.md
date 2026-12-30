@@ -7,6 +7,17 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.34.0.0] — *"Luma Leono"* (2026-12-30)
+*Luminous Lion — WireGuard DPI-Bypass: TLS 1.3 + ML-KEM-1024 Stealth Tunneling with Anti-Active-Probing Decoy HTTP*
+
+### Added
+- **TLS 1.3 + ML-KEM-1024 Stealth Tunneling (`hub/app/tcp_relay.mjs`, `GET/PUT /api/obfs`):**
+  - Upgraded the WireGuard DPI-Bypass relay to wrap WireGuard UDP frames inside genuine **TLS 1.3** (`minVersion/maxVersion: TLSv1.3`, `ALPN: h2/http/1.1`) using OpenSSL 3.5 hybrid Post-Quantum key exchange (`MLKEM1024:X25519MLKEM768:X25519`).
+  - **Anti-Active-Probing Defense:** Requires a timing-safe `VN-STEALTH1` HMAC-SHA256 preamble with a ±120s anti-replay window. Any unauthenticated DPI scanner, HTTP probe, or browser connecting to the stealth port (`:8449` or `:443`) immediately receives a realistic `HTTP/1.1 200 OK` nginx status page (`decoy_host`), making the tunnel indistinguishable from a standard HTTPS web server.
+  - Added `mode` (`tls13-stealth` / `xor-tcp`), `decoy_host`, live `decoy_responses` & `authenticated_sessions` counters, Audit Log tracking, and **Unit Test #29** verifying live TLS 1.3 decoy & tunneling end-to-end.
+
+---
+
 ## [2026.33.0.0] — *"Klara Korvo"* (2026-12-30)
 *Clear Raven — Site-to-Site IPsec (strongSwan IKEv2 / XFRM) for Hardware Routers & Cloud VPN Gateways*
 
