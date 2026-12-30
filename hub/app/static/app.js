@@ -4480,4 +4480,28 @@ document.getElementById("pm-form")?.addEventListener("submit", async (e) => {
   }
 });
 
+// UniFi OS Dark / Light Theme Toggle (persisted in localStorage)
+(function initThemeToggle() {
+  const saved = localStorage.getItem("vardnet-theme") || "dark";
+  if (saved === "light") document.documentElement.setAttribute("data-theme", "light");
+  const btn = document.getElementById("btn-theme-toggle");
+  const syncLabel = () => {
+    if (!btn) return;
+    const isLight = document.documentElement.getAttribute("data-theme") === "light";
+    btn.textContent = isLight ? "Dark" : "Light";
+  };
+  syncLabel();
+  btn?.addEventListener("click", () => {
+    const isLight = document.documentElement.getAttribute("data-theme") === "light";
+    if (isLight) {
+      document.documentElement.removeAttribute("data-theme");
+      localStorage.setItem("vardnet-theme", "dark");
+    } else {
+      document.documentElement.setAttribute("data-theme", "light");
+      localStorage.setItem("vardnet-theme", "light");
+    }
+    syncLabel();
+  });
+})();
+
 initAuth();

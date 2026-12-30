@@ -7,6 +7,17 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.32.0.0] — *"Juna Jaguaro"* (2026-12-30)
+*Young Jaguar — Ubiquiti UniFi Network OS Inspired UI Redesign (Left Sidebar Navigation, Dark & Light Mode, Rounded Cards & Pill Telemetry)*
+
+### UI / UX Redesign
+- **UniFi Network OS Design System (`hub/app/static/style.css`, `spoke/app/static/style.css`, `hub/app/static/index.html`, `hub/app/static/app.js`):**
+  - Replaced legacy horizontal HUD tabs & CRT scanlines with a sleek **UniFi OS Fixed Left Navigation Sidebar** grouped into `Network`, `VPN & Access`, and `System` (responsive horizontal collapse on tablet/mobile).
+  - Introduced the **UniFi Blue (`#006FFF`)** & clean Slate Dark palette (`#0E1116` canvas, `#161C27` elevated `12px` rounded cards, `#121620` sidebar, `999px` pill status tags, subtle shadows) PLUS a 1-click **Dark / Light Mode Toggle** persisted in `localStorage`.
+  - Applied matching UniFi OS styling to the **Spoke Web UI** while maintaining strict `script-src 'self'` CSP and zero inline `onclick=` handlers.
+
+---
+
 ## [2026.31.0.0] — *"Indigo Ibis"* (2026-12-30)
 *Indigo Ibis — Optional Post-Quantum WireGuard KEM-Daemon (OpenSSL 3.5 Native ML-KEM-1024 + ML-DSA-87 on UDP :51829)*
 

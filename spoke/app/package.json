@@ -1,6 +1,6 @@
 {
   "name": "vardnet-spoke",
-  "version": "2026.31.0.0",
+  "version": "2026.32.0.0",
   "type": "module",
   "private": true,
   "engines": {
