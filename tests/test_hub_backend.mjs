@@ -45,6 +45,7 @@ import { StateStore } from "../hub/app/storage.mjs";
 import { HubTCPObfuscationServer, MAX_RELAY_CLIENTS, MAX_RELAY_RECV_BUF } from "../hub/app/tcp_relay.mjs";
 import { computeSpokeToSpokePath, runKernelRouteGet, runTracePing } from "../hub/app/traffic_tracer.mjs";
 import { WireGuardManager, electSpokeFailoverWinners, generateKeypair, generatePsk } from "../hub/app/wg_manager.mjs";
+import { formatStressReport } from "../scripts/stress-failover-suite.mjs";
 
 function withTmpDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-n24-"));
@@ -878,4 +879,22 @@ test("25. Self-Service Client Portal Ownership Isolation & Safe Live Packet Moni
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("26. Multi-Node Stress & Failover Suite Report Formatting & Invariant Aggregation", () => {
+  const md = formatStressReport({
+    version: "2026.30.0.0",
+    startedAt: "2026-12-29T22:00:00Z",
+    finishedAt: "2026-12-29T22:00:25Z",
+    durationSec: 25.0,
+    metrics: { hubFailoverMs: 1200, hubRecoveryMs: 2400, pingV4Ms: 0.45, pingV6UlaMs: 0.52, regressionSummary: "10/10 PASS" },
+    checks: [
+      { phase: "BOOT", name: "5-Node Cluster Up", ok: true, detail: "OK" },
+      { phase: "HA-FAILOVER", name: "Kill Hub #1 -> Hub #2 Active", ok: true, detail: "1200 ms" },
+    ],
+  });
+  assert.match(md, /v2026\.30\.0\.0/);
+  assert.match(md, /2\/2 PASSED/);
+  assert.match(md, /1200 ms/);
+  assert.match(md, /10\/10 PASS/);
 });

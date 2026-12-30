@@ -22,6 +22,7 @@ services:
     environment:
       - ADMIN_USER=${ADMIN_USER:-admin}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-ChangeMePQC2026!}
+      - SKIP_INSTALL_WIZARD=${SKIP_INSTALL_WIZARD:-false}
       - WG_HUB_ENDPOINT=${WG_HUB_ENDPOINT:-wg-hub}
       - WG_HUB_FAILOVER_ENDPOINTS=${WG_HUB_FAILOVER_ENDPOINTS:-wg-hub-2,wg-hub-3}
       - WG_LISTEN_PORT=${WG_LISTEN_PORT:-51820}
@@ -86,6 +87,7 @@ services:
     environment:
       - ADMIN_USER=${ADMIN_USER:-admin}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-ChangeMePQC2026!}
+      - SKIP_INSTALL_WIZARD=${SKIP_INSTALL_WIZARD:-false}
       - WG_HUB_ENDPOINT=${WG_HUB_ENDPOINT:-wg-hub}
       - WG_HUB_FAILOVER_ENDPOINTS=${WG_HUB_FAILOVER_ENDPOINTS:-wg-hub-2,wg-hub-3}
       - WG_LISTEN_PORT=${WG_LISTEN_PORT:-51820}
@@ -146,6 +148,7 @@ services:
     environment:
       - ADMIN_USER=${ADMIN_USER:-admin}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-ChangeMePQC2026!}
+      - SKIP_INSTALL_WIZARD=${SKIP_INSTALL_WIZARD:-false}
       - WG_HUB_ENDPOINT=${WG_HUB_ENDPOINT:-wg-hub}
       - WG_HUB_FAILOVER_ENDPOINTS=${WG_HUB_FAILOVER_ENDPOINTS:-wg-hub-2,wg-hub-3}
       - WG_LISTEN_PORT=${WG_LISTEN_PORT:-51820}
@@ -205,6 +208,8 @@ services:
     environment:
       - SPOKE_NAME=spoke-berlin
       - SPOKE_ADMIN_PASSWORD=${SPOKE_ADMIN_PASSWORD:-ChangeMeSpoke2026!}
+      - ADMIN_PASSWORD=${SPOKE_ADMIN_PASSWORD:-ChangeMeSpoke2026!}
+      - SKIP_INSTALL_WIZARD=${SKIP_INSTALL_WIZARD:-false}
       - PQC_MODE=${PQC_MODE:-pqc-full}
       - PQC_CERT_ALGO=${PQC_CERT_ALGO:-ecdsa-p384}
       - LAN_INTERFACE=eth0
@@ -249,6 +254,8 @@ services:
     environment:
       - SPOKE_NAME=spoke-munich
       - SPOKE_ADMIN_PASSWORD=${SPOKE_ADMIN_PASSWORD:-ChangeMeSpoke2026!}
+      - ADMIN_PASSWORD=${SPOKE_ADMIN_PASSWORD:-ChangeMeSpoke2026!}
+      - SKIP_INSTALL_WIZARD=${SKIP_INSTALL_WIZARD:-false}
       - PQC_MODE=${PQC_MODE:-pqc-full}
       - PQC_CERT_ALGO=${PQC_CERT_ALGO:-ecdsa-p384}
       - LAN_INTERFACE=eth0

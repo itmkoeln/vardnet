@@ -7,6 +7,19 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.30.0.0] — *"Helpa Hieno"* (2026-12-29)
+*Helpful Hyena — Automated 3-Hub + 2-Spoke + Spoke A/B Live Stress & Failover Suite*
+
+### Added
+- **Automated Multi-Node Live Stress & Failover Suite (`scripts/stress-failover-suite.mjs`, `.ps1`, `.sh`):**
+  - Orchestrates the full 5-node Docker Compose cluster (`wg-hub`, `wg-hub-2`, `wg-hub-3`, `spoke-berlin`, `spoke-munich`) end-to-end:
+    - Verifies `/healthz` across all 5 containers, external WAN `/api/ha/sync` `HTTP 403` lockout, and Hub Admin login.
+    - Provisions real WireGuard Dual-Stack tunnels on `spoke-berlin` & `spoke-munich` and measures real **IPv4 (`10.100.0.1`)** & **IPv6 ULA (`fd10:100::1`)** RTT pings.
+    - Applies & verifies a live **L3/L4 Firewall `DROP` rule**, executes a live **Spoke A/B shared-LAN failover switch**, runs the **10-Point Production Regression Suite**, and performs a **live Hub #1 kill (`docker stop wg-hub`)** measuring exact Hub #2 continuity and Hub #1 recovery times.
+    - Generates a structured Markdown Verification Report (`stress-failover-report.md`).
+
+---
+
 ## [2026.29.0.0] — *"Granda Grifo"* (2026-12-29)
 *Grand Griffin — Self-Service Client Portal (Strict Ownership Isolation) & Live Packet Monitor (wg0 / wg-ha)*
 

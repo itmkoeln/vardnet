@@ -13,7 +13,7 @@ const DATA_DIR = process.env.DATA_DIR || "/data";
 const SETTINGS_FILE = path.join(DATA_DIR, "spoke-settings.json");
 const LAN_DEVICES_FILE = path.join(DATA_DIR, "lan-devices.json");
 const WG_CONF_PATH = process.env.WG_CONF_PATH || "/etc/wireguard/wg0.conf";
-const CURRENT_VERSION = "2026.29.0.0";
+const CURRENT_VERSION = "2026.30.0.0";
 const SPOKE_NAME = process.env.SPOKE_NAME || "spoke";
 const LAN_INTERFACE = process.env.LAN_INTERFACE || "eth0";
 const SPOKE_LAN_SUBNETS = String(process.env.SPOKE_LAN_SUBNETS || "").split(",").map((s) => s.trim()).filter(Boolean);
