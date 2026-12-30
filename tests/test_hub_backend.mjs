@@ -15,6 +15,7 @@ import { GatewayManager } from "../hub/app/gateway_manager.mjs";
 import { HAManager } from "../hub/app/ha_manager.mjs";
 import { InstallAndEnvManager, HUB_EDITABLE_ENV_KEYS } from "../hub/app/install_env.mjs";
 import { classifyCidr } from "../hub/app/ip_utils.mjs";
+import { renderSwanctlS2sConf, renderVendorExport } from "../hub/app/ipsec_s2s_manager.mjs";
 import { buildSafeBpfFilter, getUserOwnedProfiles, parseTcpdumpLine } from "../hub/app/packet_monitor.mjs";
 import { PqcKemDaemon, defaultPqcKemConfig, deriveWgPskFromKem, verifyMlDsa87 } from "../hub/app/pqc_kem_daemon.mjs";
 import { installCustomCert, issueCertbotCert } from "../hub/app/pqc_manager.mjs";
@@ -930,6 +931,43 @@ test("27. Optional Post-Quantum WireGuard KEM-Daemon (ML-KEM-1024 + ML-DSA-87 + 
     } finally {
       await daemon.stop();
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("28. Site-to-Site IPsec (strongSwan IKEv2/XFRM) Config Rendering & Hardware Router Vendor Exports", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vardnet-s2s-"));
+  try {
+    const store = new StateStore(path.join(dir, "state.json"), generateKeypair, generatePsk);
+    store.createSpoke({ name: "berlin", lan_subnets: ["172.30.10.0/24", "fd00:10::/64"] });
+    const tun = store.createIpsecS2s({
+      name: "branch-fg",
+      remote_host: "203.0.113.25",
+      remote_ts: "192.168.40.0/24, fd00:40::/64",
+      vendor: "fortigate",
+      dpd_delay_sec: 25,
+    });
+    assert.ok(tun.psk.length >= 24);
+    assert.deepEqual(tun.remote_ts, ["192.168.40.0/24", "fd00:40::/64"]);
+
+    const snap = store.snapshot();
+    const conf = renderSwanctlS2sConf(snap);
+    assert.match(conf, /version = 2/);
+    assert.match(conf, /remote_addrs = 203\.0\.113\.25/);
+    assert.match(conf, /192\.168\.40\.0\/24/);
+    assert.match(conf, /172\.30\.10\.0\/24/);
+    assert.match(conf, /dpd_delay = 25s/);
+
+    const fg = renderVendorExport(snap, tun, "fortigate");
+    assert.match(fg.content, /config vpn ipsec phase1-interface/);
+    assert.match(fg.content, /set ike-version 2/);
+    const opn = renderVendorExport(snap, tun, "opnsense");
+    assert.match(opn.content, /OPNSENSE/);
+    const fb = renderVendorExport(snap, tun, "fritzbox");
+    assert.match(fb.content, /FRITZ!Box/);
+    const aws = renderVendorExport(snap, tun, "aws");
+    assert.match(aws.content, /AWS VPN Gateway/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

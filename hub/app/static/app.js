@@ -93,6 +93,7 @@ document.addEventListener("click", (ev) => {
     toggleFwRule: () => toggleFwRule(a0, a1 === "true"),
     delFwRule: () => delFwRule(a0),
     delSiteGroup: () => delSiteGroup(a0),
+    delIpsecS2s: () => delIpsecS2s(a0),
   };
   if (handlers[act]) handlers[act]();
 });
@@ -4477,6 +4478,72 @@ document.getElementById("pm-form")?.addEventListener("submit", async (e) => {
   } catch (err) {
     if (badge) { badge.textContent = "ERROR"; badge.className = "hud-tag alarm"; }
     if (msg) msg.textContent = `ERR: ${err.message}`;
+  }
+});
+
+// ============================================================================
+// SITE-TO-SITE IPSEC (IKEV2 / XFRM FOR HARDWARE ROUTERS)
+// ============================================================================
+async function loadIpsecS2s() {
+  try {
+    const d = await api("/api/ipsec-s2s");
+    const list = d.tunnels || [];
+    const badge = document.getElementById("s2s-badge");
+    if (badge) {
+      badge.textContent = `${list.length} TUNNEL(S) · ${d.loaded ? "LOADED" : "READY"}`;
+      badge.className = `hud-tag ${d.loaded ? "cyan" : "muted"}`;
+    }
+    const tb = document.getElementById("s2s-tbody");
+    if (tb) {
+      tb.innerHTML = list.length
+        ? list
+            .map(
+              (t) => `<tr>
+                <td class="mono"><strong>${escapeHtml(t.name)}</strong></td>
+                <td class="mono">${escapeHtml(t.remote_host)}</td>
+                <td class="mono" style="font-size:10.5px">${escapeHtml((t.remote_ts || []).join(", "))}</td>
+                <td><span class="hud-tag cyan">${escapeHtml((t.vendor || "opnsense").toUpperCase())}</span></td>
+                <td><div class="action-group">
+                  <a class="hud-btn primary sm" href="/api/ipsec-s2s/${encodeURIComponent(t.id)}/export?vendor=${encodeURIComponent(t.vendor || "opnsense")}" download>EXPORT</a>
+                  <button class="hud-btn danger sm" data-action="delIpsecS2s" data-a0="${escapeHtml(t.id)}">DEL</button>
+                </div></td>
+              </tr>`
+            )
+            .join("")
+        : `<tr><td colspan="5" class="empty-cell">NO SITE-TO-SITE IPSEC TUNNELS CONFIGURED.</td></tr>`;
+    }
+  } catch (err) {
+    console.warn("IPsec S2S panel error:", err);
+  }
+}
+
+async function delIpsecS2s(id) {
+  await api(`/api/ipsec-s2s/${encodeURIComponent(id)}`, { method: "DELETE" });
+  loadIpsecS2s();
+}
+
+document.querySelector('.hud-tab[data-tab="protocols"]')?.addEventListener("click", loadIpsecS2s);
+document.getElementById("s2s-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById("s2s-msg");
+  msg.textContent = "APPLYING...";
+  try {
+    await api("/api/ipsec-s2s", {
+      method: "POST",
+      body: JSON.stringify({
+        name: document.getElementById("s2s-name").value.trim(),
+        remote_host: document.getElementById("s2s-remote-host").value.trim(),
+        remote_ts: document.getElementById("s2s-remote-ts").value.trim(),
+        vendor: document.getElementById("s2s-vendor").value,
+        psk: document.getElementById("s2s-psk").value.trim(),
+        dpd_delay_sec: Number(document.getElementById("s2s-dpd").value || 30),
+      }),
+    });
+    msg.textContent = "S2S IPSEC TUNNEL SAVED & LOADED.";
+    document.getElementById("s2s-form").reset();
+    loadIpsecS2s();
+  } catch (err) {
+    msg.textContent = `ERR: ${err.message}`;
   }
 });
 

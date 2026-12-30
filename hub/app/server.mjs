@@ -15,6 +15,7 @@ import { GatewayManager } from "./gateway_manager.mjs";
 import { HAManager } from "./ha_manager.mjs";
 import { HUB_EDITABLE_ENV_KEYS, InstallAndEnvManager } from "./install_env.mjs";
 import { cidrContainsIp, classifyCidr } from "./ip_utils.mjs";
+import { IpsecS2sManager, renderVendorExport } from "./ipsec_s2s_manager.mjs";
 import { getUserOwnedProfiles, readInterfaceAndDropCounters, runPacketCapture } from "./packet_monitor.mjs";
 import { PqcKemDaemon } from "./pqc_kem_daemon.mjs";
 import { applyPqcSettings, getCurrentPqcConfig, installCustomCert, issueCertbotCert } from "./pqc_manager.mjs";
@@ -71,7 +72,7 @@ const STATIC_DIR = path.join(__dirname, "static");
 const DATA_PATH = process.env.STATE_FILE || "/data/state.json";
 const DATA_DIR = path.dirname(DATA_PATH);
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || "/etc/wireguard";
-export const CURRENT_VERSION = "2026.32.0.0";
+export const CURRENT_VERSION = "2026.33.0.0";
 
 const envMgr = new InstallAndEnvManager(DATA_DIR, HUB_EDITABLE_ENV_KEYS, "hub");
 let ADMIN_USER = process.env.ADMIN_USER || "admin";
@@ -86,6 +87,7 @@ const gwMgr = new GatewayManager(path.join(DATA_DIR, "gateways"));
 const protoMgr = new MultiProtocolManager(path.join(DATA_DIR, "protocols"), path.join(DATA_DIR, "logs"));
 const dnsMgr = new DnsManager(path.join(DATA_DIR, "dns"), path.join(DATA_DIR, "logs"));
 const fwMgr = new FirewallManager();
+const ipsecS2sMgr = new IpsecS2sManager();
 const frrMgr = new FrrManager(path.join(DATA_DIR, "frr"));
 const qosMgr = new QosTrafficManager({
   historyPath: path.join(DATA_DIR, "traffic-ts.jsonl"),
@@ -249,6 +251,7 @@ function syncWireguard(activate = null) {
   protoMgr.applyAll(snap, shouldActivate);
   dnsMgr.apply(snap, shouldActivate, readSpokeLanCache());
   fwMgr.applyFirewall(snap, shouldActivate);
+  ipsecS2sMgr.applyS2s(snap, shouldActivate);
   qosMgr.applyQos(snap, shouldActivate);
   frrMgr.apply(snap, shouldActivate);
 }
@@ -1571,6 +1574,48 @@ async function handleRequest(req, res) {
         maxPackets: b.max_packets || 40,
       });
       return sendJson(res, 200, out);
+    }
+
+    // Site-to-Site IPsec (strongSwan IKEv2/XFRM for Hardware Routers)
+    if (m === "GET" && p === "/api/ipsec-s2s") {
+      return sendJson(res, 200, {
+        loaded: ipsecS2sMgr.loaded,
+        last_error: ipsecS2sMgr.lastError,
+        live_sas: ipsecS2sMgr.getLiveSas(),
+        tunnels: store.listIpsecS2s().map((t) => ({ ...t, psk: "********", has_psk: Boolean(t.psk) })),
+      });
+    }
+    if (m === "POST" && p === "/api/ipsec-s2s") {
+      requireOp(); requireQuorum();
+      const t = store.createIpsecS2s(await readJsonBody(req));
+      syncWireguard();
+      auditEvent({ actor: session.user, category: "config", action: "IPSEC_S2S_CREATED", target: t.name, detail: { remote_host: t.remote_host, remote_ts: t.remote_ts, vendor: t.vendor } });
+      return sendJson(res, 201, { ...t, psk: "********", has_psk: true });
+    }
+    const s2sExpMatch = p.match(/^\/api\/ipsec-s2s\/([^/]+)\/export$/);
+    if (m === "GET" && s2sExpMatch) {
+      requireOp();
+      const snap = store.snapshot();
+      const t = (snap.ipsec_s2s_tunnels || []).find((x) => x.id === s2sExpMatch[1]);
+      if (!t) return sendJson(res, 404, { detail: "Site-to-Site IPsec tunnel not found." });
+      const exp = renderVendorExport(snap, t, url.searchParams.get("vendor"));
+      return sendText(res, 200, exp.content, "text/plain; charset=utf-8", exp.filename);
+    }
+    const s2sIdMatch = p.match(/^\/api\/ipsec-s2s\/([^/]+)$/);
+    if (s2sIdMatch) {
+      if (m === "PUT") {
+        requireOp(); requireQuorum();
+        const t = store.updateIpsecS2s(s2sIdMatch[1], await readJsonBody(req));
+        syncWireguard();
+        return sendJson(res, 200, { ...t, psk: "********", has_psk: true });
+      }
+      if (m === "DELETE") {
+        requireOp(); requireQuorum();
+        const ok = store.deleteIpsecS2s(s2sIdMatch[1]);
+        syncWireguard();
+        auditEvent({ actor: session.user, category: "config", action: "IPSEC_S2S_DELETED", target: s2sIdMatch[1], severity: "warn" });
+        return sendJson(res, 200, { ok });
+      }
     }
 
     // Granular L3/L4 Firewall Rules & Site Groups (Tenants)

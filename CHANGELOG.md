@@ -7,6 +7,17 @@ Each Milestone carries a retrospective **Esperanto Animal Alliteration** codenam
 
 ---
 
+## [2026.33.0.0] — *"Klara Korvo"* (2026-12-30)
+*Clear Raven — Site-to-Site IPsec (strongSwan IKEv2 / XFRM) for Hardware Routers & Cloud VPN Gateways*
+
+### Added
+- **Site-to-Site IPsec Engine (`hub/app/ipsec_s2s_manager.mjs`, `GET/POST/PUT/DELETE /api/ipsec-s2s`, `GET /api/ipsec-s2s/:id/export`):**
+  - Renders injection-safe strongSwan `swanctl` IKEv2 configurations (`/etc/swanctl/conf.d/vardnet-s2s.conf`, `0600`) with strict AEAD/PFS proposals (`aes256gcm16-prfsha384-ecp384`), Dead Peer Detection (DPD), auto-generated 256-bit PSKs, and Dual-Stack IPv4/IPv6 traffic selectors bridging into `wg0`.
+  - Ready-to-import vendor configuration exports for **OPNsense**, **pfSense**, **FortiGate CLI**, **AVM FRITZ!Box**, **AWS Site-to-Site VPN**, and **Azure VPN Gateway**.
+  - Dedicated UniFi card in `Other Protocols` with live `swanctl --list-sas` status and 1-click vendor export downloads.
+
+---
+
 ## [2026.32.0.0] — *"Juna Jaguaro"* (2026-12-30)
 *Young Jaguar — Ubiquiti UniFi Network OS Inspired UI Redesign (Left Sidebar Navigation, Dark & Light Mode, Rounded Cards & Pill Telemetry)*
 

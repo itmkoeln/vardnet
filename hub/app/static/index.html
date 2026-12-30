@@ -1645,6 +1645,32 @@
           </div>
         </div>
 
+        <!-- Site-to-Site IPsec IKEv2/XFRM for Hardware Routers (OPNsense / pfSense / FortiGate / FRITZ!Box / AWS / Azure) -->
+        <div class="hud-panel">
+          <div class="panel-head">
+            <div>
+              <div class="panel-eyebrow">LAN-TO-LAN HARDWARE ROUTERS · OPNSENSE · PFSENSE · FORTIGATE · FRITZ!BOX · AWS / AZURE</div>
+              <h2>SITE-TO-SITE IPSEC (IKEV2 / XFRM)</h2>
+            </div>
+            <span id="s2s-badge" class="hud-tag muted">0 TUNNELS</span>
+          </div>
+          <form id="s2s-form" class="form-grid">
+            <label class="hud-field"><span>TUNNEL NAME</span><input type="text" id="s2s-name" placeholder="e.g. office-fortigate" required /></label>
+            <label class="hud-field"><span>REMOTE GATEWAY (IP / FQDN)</span><input type="text" id="s2s-remote-host" placeholder="203.0.113.10 or gw.branch.tld" required /></label>
+            <label class="hud-field"><span>REMOTE LAN SUBNETS (CSV IPV4/IPV6)</span><input type="text" id="s2s-remote-ts" placeholder="192.168.40.0/24, fd00:40::/64" required /></label>
+            <label class="hud-field"><span>ROUTER VENDOR PRESET</span><select id="s2s-vendor"><option value="opnsense">OPNsense (IKEv2)</option><option value="pfsense">pfSense (IKEv2)</option><option value="fortigate">FortiGate CLI</option><option value="fritzbox">AVM FRITZ!Box</option><option value="aws">AWS Site-to-Site VPN</option><option value="azure">Azure VPN Gateway</option></select></label>
+            <label class="hud-field"><span>PRE-SHARED KEY (LEAVE BLANK TO AUTO-GENERATE 256-BIT)</span><input type="text" id="s2s-psk" placeholder="auto-generated cryptographic PSK" /></label>
+            <label class="hud-field"><span>DPD INTERVAL (SEC)</span><input type="number" id="s2s-dpd" value="30" min="10" max="300" /></label>
+            <div class="full-width form-actions"><button type="submit" class="hud-btn primary sm">+ ADD SITE-TO-SITE IPSEC TUNNEL</button><span id="s2s-msg" class="panel-note"></span></div>
+          </form>
+          <div class="table-wrap compact-top">
+            <table class="hud-table">
+              <thead><tr><th>TUNNEL</th><th>REMOTE GW</th><th>REMOTE LANS</th><th>VENDOR</th><th>EXPORT / DEL</th></tr></thead>
+              <tbody id="s2s-tbody"><tr><td colspan="5" class="empty-cell">NO SITE-TO-SITE IPSEC TUNNELS CONFIGURED.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="grid-2">
           <!-- strongSwan IKEv2/IPsec -->
           <div class="hud-panel">
@@ -1935,7 +1961,7 @@
         </div>
       </section>
     <footer style="padding:18px 0 8px;text-align:center;font-family:var(--font-mono);font-size:10.5px;color:var(--muted)">
-      VARD网 (VARDNET) v2026.32.0.0 "JUNA JAGUARO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
+      VARD网 (VARDNET) v2026.33.0.0 "KLARA KORVO" (NODE.JS 24 LTS) · <span id="vardnet-copyright">&copy; 2026 Thomas Müller (itm)</span> · MIT LICENSE
     </footer>
     </main>
     </div>

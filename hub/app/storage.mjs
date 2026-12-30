@@ -4,6 +4,7 @@ import path from "node:path";
 import { defaultDnsConfig } from "./dns_manager.mjs";
 import { ALLOWED_FW_ACTIONS, ALLOWED_FW_PROTOS, defaultSiteGroups, sanitizePortSpec } from "./firewall_manager.mjs";
 import { cidrContainsIp, cidrsOverlap, classifyCidr, normalizeCidrs, nthHost, parseCidr } from "./ip_utils.mjs";
+import { ALLOWED_S2S_VENDORS, validateS2sCidrs } from "./ipsec_s2s_manager.mjs";
 import { defaultPqcKemConfig } from "./pqc_kem_daemon.mjs";
 import { defaultPskRotationConfig } from "./psk_rotation_manager.mjs";
 import { defaultQosConfig } from "./qos_traffic_manager.mjs";
@@ -1172,6 +1173,73 @@ export class StateStore {
     this._bumpRevision();
     this._save();
     return clone(cur);
+  }
+
+  listIpsecS2s() {
+    return clone(this._state.ipsec_s2s_tunnels || []);
+  }
+
+  createIpsecS2s(payload = {}) {
+    const name = String(payload.name || "").trim();
+    if (!name) throw new StateError("Site-to-Site IPsec tunnel name is required.");
+    const remoteHost = String(payload.remote_host || "").trim();
+    if (!remoteHost) throw new StateError("Remote gateway IP or FQDN is required.");
+    let remoteTs;
+    try { remoteTs = validateS2sCidrs(payload.remote_ts); } catch (e) { throw new StateError(`Invalid remote_ts: ${e.message}`); }
+    if (!remoteTs.length) throw new StateError("At least one remote LAN CIDR (remote_ts) is required.");
+    let localTs = [];
+    if (payload.local_ts && String(payload.local_ts).trim()) {
+      try { localTs = validateS2sCidrs(payload.local_ts); } catch (e) { throw new StateError(`Invalid local_ts: ${e.message}`); }
+    }
+    const vendor = ALLOWED_S2S_VENDORS.has(String(payload.vendor || "opnsense").toLowerCase())
+      ? String(payload.vendor || "opnsense").toLowerCase()
+      : "opnsense";
+    const entry = {
+      id: `s2s-${uid(8)}`,
+      name,
+      enabled: payload.enabled !== false,
+      remote_host: remoteHost,
+      remote_id: String(payload.remote_id || "").trim(),
+      local_id: String(payload.local_id || "").trim(),
+      psk: String(payload.psk || "").trim() || crypto.randomBytes(24).toString("base64"),
+      local_ts: localTs,
+      remote_ts: remoteTs,
+      ike_proposals: String(payload.ike_proposals || "aes256gcm16-prfsha384-ecp384,aes256-sha384-modp4096").trim(),
+      esp_proposals: String(payload.esp_proposals || "aes256gcm16-ecp384,aes256-sha256-modp2048").trim(),
+      dpd_delay_sec: Math.max(10, Math.min(Number(payload.dpd_delay_sec || 30), 300)),
+      vendor,
+      created_at: new Date().toISOString(),
+    };
+    (this._state.ipsec_s2s_tunnels ||= []).push(entry);
+    this._bumpRevision();
+    this._save();
+    return clone(entry);
+  }
+
+  updateIpsecS2s(id, payload = {}) {
+    const list = (this._state.ipsec_s2s_tunnels ||= []);
+    const t = list.find((x) => x.id === id);
+    if (!t) throw new StateError("Site-to-Site IPsec tunnel not found.");
+    if (payload.enabled !== undefined) t.enabled = Boolean(payload.enabled);
+    if (payload.remote_host) t.remote_host = String(payload.remote_host).trim();
+    if (payload.remote_ts !== undefined) t.remote_ts = validateS2sCidrs(payload.remote_ts);
+    if (payload.local_ts !== undefined) t.local_ts = payload.local_ts ? validateS2sCidrs(payload.local_ts) : [];
+    if (payload.psk) t.psk = String(payload.psk).trim();
+    if (payload.dpd_delay_sec !== undefined) t.dpd_delay_sec = Math.max(10, Math.min(Number(payload.dpd_delay_sec) || 30, 300));
+    if (payload.vendor && ALLOWED_S2S_VENDORS.has(String(payload.vendor).toLowerCase())) t.vendor = String(payload.vendor).toLowerCase();
+    this._bumpRevision();
+    this._save();
+    return clone(t);
+  }
+
+  deleteIpsecS2s(id) {
+    const list = (this._state.ipsec_s2s_tunnels ||= []);
+    const before = list.length;
+    this._state.ipsec_s2s_tunnels = list.filter((x) => x.id !== id);
+    if (this._state.ipsec_s2s_tunnels.length === before) return false;
+    this._bumpRevision();
+    this._save();
+    return true;
   }
 
   importBundle(bundle, opts = {}) {
